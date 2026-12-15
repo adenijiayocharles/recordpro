@@ -231,7 +231,8 @@ export function Explorer(props: Props) {
                             <span className="col-name">
                               <Icon d={kind.path} size={13} color={kind.color} width={1.8} />
                               <span className="ellipsis">{c.name}</span>
-                              {c.foreign_key && <span className="fk">FK</span>}
+                              {c.primary_key && <span className="pk" title="Primary key">PK</span>}
+                              {c.foreign_key && <span className="fk" title="Foreign key">FK</span>}
                             </span>
                             <span className="col-type">{c.data_type.toLowerCase()}</span>
                           </div>

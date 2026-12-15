@@ -1614,3 +1614,10 @@ button.seg:hover:not(.active) {
 .resize-handle:active {
   background: linear-gradient(to right, transparent 3px, var(--accent) 3px, var(--accent) 4px, transparent 4px);
 }
+.pk {
+  font-size: 10px;
+  padding: 0 4px;
+  border: 1px solid #5a4a22;
+  border-radius: 3px;
+  color: #e0af68;
+}
