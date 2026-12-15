@@ -421,7 +421,6 @@ p {
 }
 .table-row.active {
   background: #1b2332;
-  box-shadow: inset 2px 0 0 var(--accent);
 }
 .twisty {
   flex: none;
