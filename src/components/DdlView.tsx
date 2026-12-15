@@ -8,17 +8,19 @@ interface Props {
   schema: string;
   table: string;
   reloads: number;
-  onOpenInEditor: (sql: string) => void;
-  onLoaded: (lines: number | null) => void;
+  /** The full text shown, or null while loading or on error: the toolbar copies and opens it. */
+  onLoaded: (ddl: string | null) => void;
 }
 
-export function DdlView({ conn, schema, table, reloads, onOpenInEditor, onLoaded }: Props) {
+const DIALECT: Record<string, string> = { postgres: "PostgreSQL", mysql: "MySQL", sqlite: "SQLite" };
+
+export function DdlView({ conn, schema, table, reloads, onLoaded }: Props) {
   const [options, setOptions] = useState<DdlOptions>({ indexes: true, comments: true, qualify: true });
-  const [ddl, setDdl] = useState<string | null>(null);
+  const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const mysql = conn.config.driver === "mysql";
-  const sqlite = conn.config.driver === "sqlite";
+  const driver = conn.config.driver;
+  const mysql = driver === "mysql";
+  const sqlite = driver === "sqlite";
 
   useEffect(() => {
     let current = true;
@@ -27,12 +29,15 @@ export function DdlView({ conn, schema, table, reloads, onOpenInEditor, onLoaded
       .tableDdl(conn.id, schema, table, options)
       .then((t) => {
         if (!current) return;
-        setDdl(t);
-        onLoaded(t.trimEnd().split("\n").length);
+        const clock = new Date().toTimeString().slice(0, 5);
+        const full = `-- ${schema}.${table} · generated today ${clock}\n${t.trimEnd()}`;
+        setText(full);
+        onLoaded(full);
       })
       .catch((e) => {
         if (!current) return;
         setError(errorMessage(e));
+        setText(null);
         onLoaded(null);
       });
     return () => {
@@ -40,71 +45,72 @@ export function DdlView({ conn, schema, table, reloads, onOpenInEditor, onLoaded
     };
   }, [conn.id, schema, table, options, reloads, onLoaded]);
 
-  const lines = useMemo(() => (ddl ?? "").trimEnd().split("\n"), [ddl]);
+  const lines = useMemo(() => (text ?? "").split("\n"), [text]);
 
-  const copy = async () => {
-    if (!ddl) return;
-    try {
-      await navigator.clipboard.writeText(ddl);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      setError("The clipboard is not available here.");
-    }
-  };
-
-  const toggle = (key: keyof DdlOptions, label: string, disabled = false, why = "") => (
-    <label className={"check" + (disabled ? " off" : "")} title={disabled ? why : undefined}>
+  const box = (key: keyof DdlOptions, label: string, disabled = false, why = "") => (
+    <label className={"ddl-opt" + (disabled ? " off" : "")} title={disabled ? why : undefined}>
       <input type="checkbox" checked={options[key]} disabled={disabled} onChange={(e) => setOptions((o) => ({ ...o, [key]: e.target.checked }))} />
-      {label}
+      <span>{label}</span>
     </label>
   );
 
   return (
-    <div className="ddl-view">
-      <div className="ddl-bar">
-        <button type="button" className="btn small" onClick={copy} disabled={!ddl}>
-          {copied ? "Copied" : "Copy"}
-        </button>
-        <button type="button" className="btn small" disabled title="Saving to a file arrives with Export">
-          Save as .sql
-        </button>
-        <button type="button" className="btn small" disabled={!ddl} onClick={() => ddl && onOpenInEditor(ddl)}>
-          Open in editor
-        </button>
-        <div className="grow" />
-        <span className="dim small-text">Include</span>
-        {toggle("indexes", "Indexes", mysql, "MySQL writes indexes inside CREATE TABLE")}
-        {toggle("comments", "Comments", mysql || sqlite, mysql ? "MySQL writes comments inside CREATE TABLE" : "SQLite has no comments")}
-        {toggle("qualify", "Qualify names", sqlite, "SQLite names are not qualified")}
+    <div className="ddl-layout">
+      <div className="ddl-main">
+        {error ? (
+          <div className="grid-message error" role="alert">
+            <strong>Could not generate the DDL</strong>
+            <span>{error}</span>
+          </div>
+        ) : (
+          <div className="ddl-code" role="region" aria-label={`DDL for ${table}`} tabIndex={0}>
+            <div className="ln" aria-hidden="true">
+              {lines.map((_, i) => (
+                <div key={i}>{i + 1}</div>
+              ))}
+            </div>
+            <div className="code">
+              {text === null ? (
+                <span className="dim">Generating…</span>
+              ) : (
+                lines.map((line, i) => (
+                  <div key={i}>
+                    {tokenize(line).map((t, j) => (
+                      <span key={j} className={`tk-${t.kind}`}>
+                        {t.text}
+                      </span>
+                    ))}
+                    {line === "" && " "}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
       </div>
-      {error ? (
-        <div className="grid-message error" role="alert">
-          <strong>Could not generate the DDL</strong>
-          <span>{error}</span>
-        </div>
-      ) : (
-        <pre className="ddl-code" aria-label={`DDL for ${table}`} tabIndex={0}>
-          {ddl === null ? (
-            <span className="dim">Generating…</span>
-          ) : (
-            lines.map((line, i) => (
-              <div key={i} className="ddl-line">
-                <span className="ln" aria-hidden="true">
-                  {i + 1}
-                </span>
-                <span className="code">
-                  {tokenize(line).map((t, j) => (
-                    <span key={j} className={`tk-${t.kind}`}>
-                      {t.text}
-                    </span>
-                  ))}
-                </span>
-              </div>
-            ))
-          )}
-        </pre>
-      )}
+
+      <aside className="ddl-aside" aria-label="DDL options">
+        <span className="ddl-h">Include</span>
+        {box("indexes", "Indexes", mysql, "MySQL writes indexes inside CREATE TABLE")}
+        {box("comments", "Comments", mysql || sqlite, mysql ? "MySQL writes comments inside CREATE TABLE" : "SQLite has no comments")}
+        <label className="ddl-opt off" title="Grants and owner are not read yet">
+          <input type="checkbox" disabled />
+          <span>Grants and owner</span>
+        </label>
+        {box("qualify", "Qualify names with schema", sqlite, "SQLite names are not qualified")}
+        <label className="ddl-sel">
+          Dialect
+          <select disabled title="The DDL is written in the connected database's own dialect">
+            <option>{DIALECT[driver] ?? driver}</option>
+          </select>
+        </label>
+        <label className="ddl-sel">
+          Statement order
+          <select disabled title="Other orders are not built yet">
+            <option>Table, then indexes</option>
+          </select>
+        </label>
+      </aside>
     </div>
   );
 }

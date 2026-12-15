@@ -1,56 +1,68 @@
 import { useMemo, useState } from "react";
-import type { Plan, PlanNode } from "../lib/api";
+import type { Plan } from "../lib/api";
 import { flattenPlan, formatMs, missingIndexHint } from "../lib/schemaTools";
-import { Icon, PATHS } from "./Icon";
+import { Icon } from "./Icon";
 
 const fmt = (n: number | null) => (n == null ? "—" : Math.round(n).toLocaleString("en-US"));
+const WARN = "M12 3 2 21h20zM12 10v5M12 18h.01";
 
 interface Props {
   plan: Plan;
   /** Sends a statement to a console, for the index suggestion. */
   onOpenInEditor: (sql: string) => void;
   driver: string;
+  /** What was planned, shown under the title. */
+  sql: string;
 }
 
-export function PlanView({ plan, onOpenInEditor, driver }: Props) {
+export function PlanView({ plan, onOpenInEditor, driver, sql }: Props) {
   const [view, setView] = useState<"tree" | "raw">("tree");
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [selectedPath, setSelectedPath] = useState("0");
-  const rows = useMemo(() => flattenPlan(plan.root, collapsed), [plan.root, collapsed]);
+  const rows = useMemo(() => flattenPlan(plan.root), [plan.root]);
   const selected = rows.find((r) => r.path === selectedPath) ?? rows[0];
   const hint = selected ? missingIndexHint(selected.node) : null;
   const timed = plan.analyzed;
 
-  const toggle = (path: string) =>
-    setCollapsed((s) => {
-      const n = new Set(s);
-      if (!n.delete(path)) n.add(path);
-      return n;
-    });
-
-  const indexSql = hint ? `CREATE INDEX idx_${hint.table}_${hint.columns.join("_")} ON ${hint.table} (${hint.columns.join(", ")});` : null;
+  const method = driver === "postgres" ? (timed ? "EXPLAIN (ANALYZE, BUFFERS)" : "EXPLAIN") : driver === "mysql" ? (timed ? "EXPLAIN ANALYZE" : "EXPLAIN FORMAT=TREE") : "EXPLAIN QUERY PLAN";
   const stats: [string, string][] = [];
   if (timed) stats.push(["Execution", formatMs(plan.execution_ms)]);
   if (plan.planning_ms != null) stats.push(["Planning", formatMs(plan.planning_ms)]);
   stats.push(...plan.summary);
 
+  const indexName = hint ? `${hint.table}_${hint.columns.join("_")}_idx` : "";
+  const indexSql = hint ? `CREATE INDEX${driver === "postgres" ? " CONCURRENTLY" : ""} ${indexName} ON ${hint.table} (${hint.columns.join(", ")});` : null;
+  const tiles = selected?.node.extra.filter(([k]) => k !== "Filter") ?? [];
+  const filter = selected?.node.extra.find(([k]) => k === "Filter")?.[1];
+  const keep = selected?.node.actual_rows ?? selected?.node.est_rows;
+
   return (
     <div className="plan-view">
       <div className="plan-head">
-        <div className="segmented" role="tablist" aria-label="Plan views">
-          {(["tree", "raw"] as const).map((v) => (
-            <button key={v} type="button" role="tab" aria-selected={view === v} className={"seg" + (view === v ? " active" : "")} onClick={() => setView(v)}>
-              {v === "tree" ? "Tree" : "Raw"}
-            </button>
+        <div className="plan-title">
+          <h2>Explain plan</h2>
+          <span className="dim" title={sql}>
+            {sql.replace(/\s+/g, " ").slice(0, 70)} · {method}
+          </span>
+        </div>
+        <div className="plan-stats">
+          {stats.map(([k, v]) => (
+            <div key={k}>
+              <span>{k}</span>
+              <span className="mono">{v}</span>
+            </div>
           ))}
         </div>
-        <span className="dim small-text">{timed ? "Timed: the statement was run" : "Estimates only: the statement was not run"}</span>
-        <div className="grow" />
-        {stats.map(([k, v]) => (
-          <span key={k} className="plan-stat">
-            <span className="dim">{k}</span> <strong>{v}</strong>
-          </span>
-        ))}
+        <div className="segmented plan-seg" role="tablist" aria-label="Plan views">
+          <button type="button" role="tab" aria-selected={view === "tree"} className={"seg" + (view === "tree" ? " active" : "")} onClick={() => setView("tree")}>
+            Tree
+          </button>
+          <button type="button" role="tab" aria-selected="false" className="seg" disabled title="The flame graph is not built yet">
+            Flame graph
+          </button>
+          <button type="button" role="tab" aria-selected={view === "raw"} className={"seg" + (view === "raw" ? " active" : "")} onClick={() => setView("raw")}>
+            Raw
+          </button>
+        </div>
       </div>
 
       {view === "raw" || !plan.root ? (
@@ -59,76 +71,88 @@ export function PlanView({ plan, onOpenInEditor, driver }: Props) {
         </pre>
       ) : (
         <div className="plan-body">
-          <table className="info-table plan-table" role="treegrid" aria-label="Plan nodes">
-            <thead>
-              <tr>
-                <th>Node</th>
-                <th className="num">Est. rows</th>
-                <th className="num">Actual rows</th>
-                <th className="num">Self time</th>
-                <th className="num">Share</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => {
-                const has = r.node.children.length > 0;
-                return (
-                  <tr key={r.path} className={r.path === selected?.path ? "selected" : ""} onClick={() => setSelectedPath(r.path)} aria-selected={r.path === selected?.path} aria-level={r.depth + 1}>
-                    <td style={{ paddingLeft: 12 + r.depth * 18 }}>
-                      {has ? (
-                        <button type="button" className="twisty" aria-label={collapsed.has(r.path) ? "Expand" : "Collapse"} aria-expanded={!collapsed.has(r.path)} onClick={(e) => { e.stopPropagation(); toggle(r.path); }}>
-                          <Icon d={PATHS.chevron} size={11} width={2.5} />
-                        </button>
-                      ) : (
-                        <span className="twisty-gap" />
+          <div className="plan-tablewrap">
+            <table className="pt" aria-label="Plan nodes">
+              <thead>
+                <tr>
+                  <th scope="col" style={{ width: "44%" }}>Node</th>
+                  <th scope="col" className="r" style={{ width: "12%" }}>Est. rows</th>
+                  <th scope="col" className="r" style={{ width: "12%" }}>Actual rows</th>
+                  <th scope="col" className="r" style={{ width: "10%" }}>Self time</th>
+                  <th scope="col" style={{ width: "22%" }}>Share of total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.path} className={(r.slow ? "slow " : "") + (r.path === selected?.path ? "sel" : "")} onClick={() => setSelectedPath(r.path)} aria-selected={r.path === selected?.path}>
+                    <th scope="row">
+                      {r.depth > 0 && (
+                        <span className="glyph" style={{ paddingLeft: r.depth * 16 }}>
+                          {r.last ? "└ " : "├ "}
+                        </span>
                       )}
-                      <span className="strong">{r.node.label}</span>
-                      {r.node.detail && <span className="dim"> {r.node.detail}</span>}
+                      <span className="nm">{r.node.label}</span>
+                      {r.node.detail && <span className="det"> {r.node.detail}</span>}
                       {r.slow && <span className="slow-flag">slow</span>}
-                    </td>
-                    <td className="num mono">{fmt(r.node.est_rows)}</td>
-                    <td className="num mono">{fmt(r.node.actual_rows)}</td>
-                    <td className="num mono">{formatMs(r.node.self_ms)}</td>
-                    <td className="num share">
+                    </th>
+                    <td className="r">{fmt(r.node.est_rows)}</td>
+                    <td className="r">{fmt(r.node.actual_rows)}</td>
+                    <td className="r">{formatMs(r.node.self_ms)}</td>
+                    <td>
                       {r.share == null ? (
                         <span className="dim">—</span>
                       ) : (
-                        <>
-                          <span className="bar" aria-hidden="true">
-                            <span style={{ width: `${Math.min(100, r.share * 100)}%` }} className={r.slow ? "hot" : ""} />
-                          </span>
-                          {Math.round(r.share * 100)}%
-                        </>
+                        <div className="bar" role="img" aria-label={`${Math.round(r.share * 100)}% of the total`}>
+                          <div style={{ width: `${Math.max(1, Math.min(100, r.share * 100))}%`, background: r.slow ? "#f5a524" : r.share < 0.05 ? "#5c6370" : "#7aa2f7" }} />
+                        </div>
                       )}
                     </td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                ))}
+              </tbody>
+            </table>
+          </div>
 
           {selected && (
-            <aside className="plan-side" aria-label="Selected node">
-              <h3 className="section-h">{selected.node.label}</h3>
-              {selected.node.detail && <p className="mono small-text">{selected.node.detail}</p>}
-              <dl className="facts stacked">
-                {selected.node.extra.map(([k, v]) => (
-                  <div key={k}>
-                    <dt>{k}</dt>
-                    <dd className="mono">{v}</dd>
-                  </div>
-                ))}
-              </dl>
+            <aside className="plan-side" aria-label="Node details">
+              <div className="plan-sel">
+                <span className="ddl-h">Selected node</span>
+                <h3>
+                  {selected.node.label}
+                  {selected.node.detail ? ` ${selected.node.detail}` : ""}
+                </h3>
+              </div>
+              {tiles.length > 0 && (
+                <div className="plan-tiles">
+                  {tiles.map(([k, v]) => (
+                    <div key={k} className="st-tile">
+                      <span>{k}</span>
+                      <span className={"mono" + (k === "Rows removed by filter" ? " amber" : "")}>{v}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {filter && (
+                <div className="st-block">
+                  <span className="st-label">Filter</span>
+                  <code className="st-code">{filter}</code>
+                </div>
+              )}
               {hint && indexSql && driver !== "sqlite" && (
-                <div className="banner notice-box">
-                  <strong>Missing index?</strong>
-                  <span>This scan read the whole table and threw most rows away. An index on the filtered columns may help.</span>
-                  <code className="mono">{indexSql}</code>
+                <div className="idx-hint">
+                  <div className="idx-title">
+                    <Icon d={WARN} size={16} /> Missing index
+                  </div>
+                  <p>
+                    This scan reads the whole <b className="mono">{hint.table}</b> table{keep != null ? ` to keep ${fmt(keep)} rows` : ""}. An index on{" "}
+                    <code className="mono">{hint.columns.join(", ")}</code> may let it read far fewer.
+                  </p>
+                  <code className="st-code idx-code">{indexSql}</code>
                   <div className="row-gap">
-                    <button type="button" className="btn small" onClick={() => onOpenInEditor(indexSql)}>
+                    <button type="button" className="btn small primary-lite" onClick={() => onOpenInEditor(indexSql)}>
                       Open in editor
                     </button>
-                    <button type="button" className="btn small" onClick={() => void navigator.clipboard?.writeText(indexSql)}>
+                    <button type="button" className="btn small idx-copy" onClick={() => void navigator.clipboard?.writeText(indexSql)}>
                       Copy
                     </button>
                   </div>
@@ -141,5 +165,3 @@ export function PlanView({ plan, onOpenInEditor, driver }: Props) {
     </div>
   );
 }
-
-export type { PlanNode };

@@ -6,6 +6,7 @@ import { PlanView } from "./PlanView";
 import { api, errorMessage, type ColumnInfo, type Plan, type QueryError, type QueryResult } from "../lib/api";
 import { describeColumn } from "../lib/columnKind";
 import { statementAt } from "../lib/sql";
+import { countNodes } from "../lib/schemaTools";
 import type { Conn, Status } from "../lib/types";
 
 interface Props {
@@ -52,7 +53,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
   const [editorError, setEditorError] = useState<EditorError | null>(null);
   const [log, setLog] = useState<LogLine[]>([]);
   const [tab, setTab] = useState<"result" | "output" | "plan">("result");
-  const [plan, setPlan] = useState<{ kind: "none" } | { kind: "running" } | { kind: "ok"; plan: Plan; sql: string } | { kind: "error"; message: string }>({ kind: "none" });
+  const [plan, setPlan] = useState<{ kind: "none" } | { kind: "running" } | { kind: "ok"; plan: Plan; sql: string; at: number } | { kind: "error"; message: string }>({ kind: "none" });
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
   const doc = useRef(initialSql);
   const runs = useRef(0);
@@ -121,12 +122,14 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
   useEffect(() => {
     if (!active) return;
     let rows: string | undefined;
-    if (outcome.kind === "ok") {
+    if (tab === "plan") {
+      if (plan.kind === "ok") rows = `${countNodes(plan.plan.root)} plan nodes · Ran ${clock(new Date(plan.at)).slice(0, 5)}`;
+    } else if (outcome.kind === "ok") {
       const r = outcome.result;
       rows = r.affected != null ? `${fmt(r.affected)} rows affected` : `${fmt(r.rows.length)} rows · ${fmt(r.elapsed_ms)} ms`;
     }
     onStatus({ rows, column: selected ? describeColumn(selected) : undefined });
-  }, [active, onStatus, outcome, selected]);
+  }, [active, onStatus, outcome, selected, tab, plan]);
 
   // Plans the statement under the caret. Analyze runs it, so the server only allows that for a plain SELECT.
   const explain = useCallback(
@@ -141,7 +144,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
       const sql = text.slice(span.from, span.to);
       setPlan({ kind: "running" });
       try {
-        setPlan({ kind: "ok", plan: await api.explainQuery(conn.id, sql, analyze), sql });
+        setPlan({ kind: "ok", plan: await api.explainQuery(conn.id, sql, analyze), sql, at: Date.now() });
       } catch (e) {
         setPlan({ kind: "error", message: errorMessage(e) });
       }
@@ -218,7 +221,6 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
               >
                 Analyze
               </button>
-              {plan.kind === "ok" && <code className="mono dim plan-sql">{plan.sql.replace(/\s+/g, " ").slice(0, 120)}</code>}
             </div>
             {plan.kind === "running" ? (
               <p className="results-empty">Planning…</p>
@@ -227,7 +229,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
                 {plan.message}
               </div>
             ) : plan.kind === "ok" ? (
-              <PlanView plan={plan.plan} driver={conn.config.driver} onOpenInEditor={onOpenInEditor} />
+              <PlanView plan={plan.plan} sql={plan.sql} driver={conn.config.driver} onOpenInEditor={onOpenInEditor} />
             ) : (
               <p className="results-empty">Choose Explain to see how the database would run the statement under the cursor.</p>
             )}

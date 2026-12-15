@@ -32,7 +32,8 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   const [reloads, setReloads] = useState(0);
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
   const [detail, setDetail] = useState<TableDetail | null>(null);
-  const [ddlLines, setDdlLines] = useState<number | null>(null);
+  const [ddl, setDdl] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
 
   const offset = pageIndex * PAGE_SIZE;
 
@@ -73,14 +74,14 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
           : undefined,
       });
     } else if (view === "ddl") {
-      onStatus({ rows: ddlLines ? `${ddlLines} lines · read-only` : undefined });
+      onStatus({ rows: ddl ? `${ddl.split("\n").length} lines · read-only` : undefined });
     } else {
       onStatus({
         rows: page ? `${fmt(shown)} of ${fmt(total)} rows loaded` : undefined,
         column: selected ? describeColumn(selected) : undefined,
       });
     }
-  }, [active, onStatus, page, shown, total, selected, view, detail, ddlLines]);
+  }, [active, onStatus, page, shown, total, selected, view, detail, ddl]);
 
   // Click cycles a column: ascending, then descending, then back to table order.
   const cycleSort = useCallback((column: string) => {
@@ -118,6 +119,34 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
         <button type="button" className="icon-btn bordered" aria-label="Reload" onClick={() => setReloads((n) => n + 1)}>
           <Icon d={PATHS.reload} size={15} />
         </button>
+        {view === "ddl" && (
+          <>
+            <div className="toolbar-gap" />
+            <button
+              type="button"
+              className="btn small"
+              disabled={!ddl}
+              onClick={async () => {
+                if (!ddl) return;
+                try {
+                  await navigator.clipboard.writeText(ddl);
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1500);
+                } catch {
+                  /* the clipboard can be unavailable; nothing else to do */
+                }
+              }}
+            >
+              {copied ? "Copied" : "Copy"}
+            </button>
+            <button type="button" className="btn small" disabled title="Saving to a file arrives with Export">
+              Save as .sql
+            </button>
+            <button type="button" className="btn small primary-lite" disabled={!ddl} onClick={() => ddl && onOpenInEditor(ddl)}>
+              Open in editor
+            </button>
+          </>
+        )}
         {view === "structure" && (
           <>
             <div className="toolbar-gap" />
@@ -137,7 +166,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       {view === "structure" ? (
         <StructureView conn={conn} schema={schema} table={table.name} reloads={reloads} onLoaded={setDetail} />
       ) : view === "ddl" ? (
-        <DdlView conn={conn} schema={schema} table={table.name} reloads={reloads} onOpenInEditor={onOpenInEditor} onLoaded={setDdlLines} />
+        <DdlView conn={conn} schema={schema} table={table.name} reloads={reloads} onLoaded={setDdl} />
       ) : (
         <>
       <div className="orderbar">

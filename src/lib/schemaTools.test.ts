@@ -29,18 +29,27 @@ describe("tokenize", () => {
   const kinds = (s: string) => tokenize(s).filter((t) => t.kind !== "plain").map((t) => `${t.kind}:${t.text}`);
   it("tells keywords, names, strings and numbers apart", () => {
     expect(kinds(`CREATE TABLE "My Table" (id int NOT NULL DEFAULT 'it''s', n numeric(10,2))`)).toEqual([
-      "kw:CREATE", "kw:TABLE", 'ident:"My Table"', "kw:NOT", "kw:NULL", "kw:DEFAULT", "str:'it''s'", "num:10", "num:2",
+      "kw:CREATE", "kw:TABLE", 'ident:"My Table"', "type:int", "kw:NOT", "kw:NULL", "kw:DEFAULT", "str:'it''s'", "type:numeric", "num:10", "num:2",
     ]);
   });
   it("treats -- as a comment to the end of the line and keeps every character", () => {
     const line = "id int -- NOT NULL 'x";
-    expect(kinds(line)).toEqual(["comment:-- NOT NULL 'x"]);
+    expect(kinds(line)).toEqual(["type:int", "comment:-- NOT NULL 'x"]);
     expect(tokenize(line).map((t) => t.text).join("")).toBe(line);
   });
   it("does not split names containing digits and survives unterminated quotes", () => {
     expect(kinds("t1 col2")).toEqual([]);
     expect(tokenize("'open").map((t) => t.text).join("")).toBe("'open");
     expect(tokenize('"open').map((t) => t.text).join("")).toBe('"open');
+  });
+});
+
+describe("tokenize types", () => {
+  it("colours known types and called words, not plain names", () => {
+    const k = (s: string) => tokenize(s).filter((t) => t.kind === "type").map((t) => t.text);
+    expect(k("created_at timestamptz NOT NULL DEFAULT now(),")).toEqual(["timestamptz", "now"]);
+    expect(k("email varchar(255)")).toEqual(["varchar"]);
+    expect(k("name_text integer_x")).toEqual([]);
   });
 });
 
@@ -55,6 +64,12 @@ describe("layoutDiagram", () => {
     expect(at("orders").x).toBeLessThan(at("lines").x);
     expect(at("tags").x).toBe(at("customers").x);
   });
+  it("keeps a parent-only table next to its nearest child", () => {
+    const l = layoutDiagram([table("a"), table("b"), table("c"), table("p")], [fk("b", "a"), fk("c", "b"), fk("c", "p")]);
+    const x = (n: string) => l.cards.find((c) => c.name === n)!.x;
+    expect(x("p")).toBe(x("b"));
+    expect(x("a")).toBeLessThan(x("b"));
+  });
   it("never overlaps cards in one column", () => {
     const col0 = layout.cards.filter((c) => c.x === at("customers").x).sort((a, b) => a.y - b.y);
     for (let i = 1; i < col0.length; i++) expect(col0[i].y).toBeGreaterThanOrEqual(col0[i - 1].y + col0[i - 1].h);
@@ -62,7 +77,7 @@ describe("layoutDiagram", () => {
   it("points edges at the right rows", () => {
     const e = layout.edges.find((x) => x.from === "orders")!;
     const o = at("orders");
-    expect(o.rows[Math.round((e.fromY - o.y - 36 - 11) / 22)].name).toBe("customer_id");
+    expect(o.rows[Math.round((e.fromY - o.y - 34 - 11) / 22)].name).toBe("customer_id");
     expect(layout.width).toBeGreaterThan(at("lines").x + at("lines").w);
   });
   it("orders keys first and tolerates cycles, self references and unknown tables", () => {

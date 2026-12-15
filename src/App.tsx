@@ -356,7 +356,7 @@ export default function App() {
             if (t.kind === "diagram") {
               return (
                 <div key={t.key} className="tab-pane" hidden={!active}>
-                  <DiagramView conn={conn} schema={t.schema} focus={t.focus} />
+                  <DiagramView conn={conn} schema={t.schema} focus={t.focus} active={active} onStatus={setStatus} onBackToEditor={() => openConsole(conn, "", false)} />
                 </div>
               );
             }

@@ -1,5 +1,9 @@
 import type { ColumnInfo, ForeignKey, PlanNode, TableInfo } from "./api";
 
+export function countNodes(node: PlanNode | null): number {
+  return node ? 1 + node.children.reduce((n, c) => n + countNodes(c), 0) : 0;
+}
+
 /** 1,536 B → "1.5 KB". Sizes in the structure view are estimates, so one decimal is plenty. */
 export function formatBytes(n: number | null | undefined): string {
   if (n == null) return "—";
@@ -23,7 +27,7 @@ export function formatMs(ms: number | null | undefined): string {
 
 // ---- DDL highlighting ----
 
-export type TokenKind = "kw" | "str" | "num" | "ident" | "comment" | "plain";
+export type TokenKind = "kw" | "str" | "num" | "ident" | "comment" | "type" | "plain";
 export interface Token {
   text: string;
   kind: TokenKind;
@@ -35,6 +39,10 @@ const KEYWORDS = new Set(
     "GENERATED ALWAYS BY IDENTITY STORED COMMENT IS IF EXISTS CASCADE RESTRICT SET NO ACTION DELETE UPDATE AND OR IN SELECT FROM WHERE JOIN " +
     "DROP CONCURRENTLY AUTO_INCREMENT ENGINE CHARSET COLLATE ROWID WITHOUT TEMPORARY TEMP VIRTUAL"
   ).split(" "),
+);
+
+const TYPES = new Set(
+  "bigint int integer smallint tinyint mediumint text varchar char character numeric decimal real double float boolean bool date time timestamp timestamptz interval json jsonb uuid bytea blob serial bigserial smallserial money varying".split(" "),
 );
 
 /** Splits one line of SQL for colouring. Not a parser: only to tell keywords, strings and names apart. */
@@ -72,8 +80,12 @@ export function tokenize(line: string): Token[] {
       i += m[0].length;
     } else if (/[A-Za-z_]/.test(c)) {
       const m = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(line.slice(i))!;
-      push(m[0], KEYWORDS.has(m[0].toUpperCase()) ? "kw" : "plain");
-      i += m[0].length;
+      const word = m[0];
+      const upper = word.toUpperCase();
+      // A word that is not a keyword is a type or a function when it is a known type or is called: varchar(255), now().
+      const isType = !KEYWORDS.has(upper) && (TYPES.has(word.toLowerCase()) || line[i + word.length] === "(");
+      push(word, KEYWORDS.has(upper) ? "kw" : isType ? "type" : "plain");
+      i += word.length;
     } else {
       push(c, "plain");
       i++;
@@ -85,7 +97,7 @@ export function tokenize(line: string): Token[] {
 // ---- schema diagram ----
 
 export const CARD_W = 240;
-export const CARD_HEAD = 36;
+export const CARD_HEAD = 34;
 export const ROW_H = 22;
 const GAP_X = 120;
 const GAP_Y = 48;
@@ -141,6 +153,12 @@ export function layoutDiagram(tables: TableInfo[], relations: ForeignKey[], uniq
     return d;
   };
   tables.forEach((t) => depthOf(t.name));
+  // A table that only others point at sits just left of its nearest child, so its arrows stay short.
+  for (const t of tables) {
+    if (rels.some((r) => r.from_table === t.name)) continue;
+    const kids = rels.filter((r) => r.to_table === t.name).map((r) => depth.get(r.from_table) ?? 0);
+    if (kids.length) depth.set(t.name, Math.max(0, Math.min(...kids) - 1));
+  }
 
   const columns: TableInfo[][] = [];
   for (const t of [...tables].sort((a, b) => a.name.localeCompare(b.name))) {
@@ -227,6 +245,8 @@ export interface PlanRow {
   /** Share of the slowest path's time, 0–1, when the plan was timed. */
   share: number | null;
   slow: boolean;
+  /** Last child of its parent, for the └ / ├ glyph. */
+  last: boolean;
 }
 
 /** Depth-first rows for the tree table. `slow` marks the node with the most own time when it is over a fifth of the total. */
@@ -234,11 +254,11 @@ export function flattenPlan(root: PlanNode | null, collapsed: Set<string> = new 
   if (!root) return [];
   const total = root.total_ms ?? null;
   const all: PlanRow[] = [];
-  const walk = (node: PlanNode, depth: number, path: string) => {
-    all.push({ node, depth, path, share: total && node.self_ms != null ? node.self_ms / total : null, slow: false });
-    if (!collapsed.has(path)) node.children.forEach((c, i) => walk(c, depth + 1, `${path}.${i}`));
+  const walk = (node: PlanNode, depth: number, path: string, last: boolean) => {
+    all.push({ node, depth, path, share: total && node.self_ms != null ? node.self_ms / total : null, slow: false, last });
+    if (!collapsed.has(path)) node.children.forEach((c, i) => walk(c, depth + 1, `${path}.${i}`, i === node.children.length - 1));
   };
-  walk(root, 0, "0");
+  walk(root, 0, "0", true);
   const timed = all.filter((r) => r.share != null);
   if (timed.length) {
     const worst = timed.reduce((a, b) => (b.share! > a.share! ? b : a));
