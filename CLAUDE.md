@@ -6,9 +6,14 @@ The build plan (design tokens, stack, screens, phases, rules) is in `doc.md`:
 
 @doc.md
 
-## Current state
+## Commands
 
-No code yet. Phase 1 starts with the Tauri 2 scaffold. Once the scaffold exists, replace this section with the real build, lint and test commands, including how to run a single test.
+Package manager is pnpm. Run from the repo root unless noted.
+
+- `pnpm install`, then `pnpm tauri dev` runs the desktop app (Vite on port 1420 plus the Rust backend).
+- `pnpm build` type-checks (`tsc`) and builds the front end. `pnpm exec tsc --noEmit` is the type check alone.
+- In `src-tauri/`: `cargo test` runs the database-layer tests, `cargo test pages_and_counts` runs one test by name (a substring matches), `cargo clippy --all-targets` lints.
+- There are no front-end tests yet. To check UI layout without the Rust side, open `http://localhost:1420` from `pnpm dev` in a browser and define `window.__TAURI_INTERNALS__.invoke` as a stand-in for the commands in `src/lib/api.ts`. Computer use cannot drive the dev binary, because it is not a registered Mac app.
 
 ## Keeping `target/` small
 
@@ -18,9 +23,14 @@ Apply these when scaffolding, and keep to them afterwards:
 - Set `default-features = false` on `sqlx` and enable only the runtime, TLS and database features in use. Add the `mongodb` and `redis` crates only in phase 4.
 - Leave incremental builds on. Clear old builds with `cargo sweep --time 14 src-tauri` (needs `cargo install cargo-sweep`).
 
-## Architecture (planned)
+## Architecture
 
-- The Rust side of Tauri owns database connections, drivers and secrets. The React front end reaches them through Tauri commands.
-- Passwords go to the Keychain through `keyring` from the first connection dialog onwards. Phase 5 lists Keychain storage, but the rule against plain-text passwords applies in every phase.
+- Rust (`src-tauri/src`): `db/` holds the database layer (`sqlite.rs` for the driver, `sample.rs` for the built-in demo shop, `mod.rs` for the types the front end receives), `state.rs` holds open connections by id, and `commands.rs` is the thin Tauri command layer. Other drivers get a module next to `sqlite.rs` and return the same types.
+- Front end (`src`): `lib/api.ts` is the only place that calls `invoke`. `App.tsx` owns connections and open tabs. The grid is `DataGrid.tsx` (TanStack Table 9 for models, TanStack Virtual for rows); `TableView.tsx` owns paging and sorting.
+- sqlx is 0.9: dynamic SQL must be wrapped in `AssertSqlSafe(...)`. Table and column names that reach a statement are checked against the real schema first, then quoted with `quote_ident`. Keep it that way.
+- TanStack Table is 9.x, a different API from the 8.x most examples show. Features are registered with `tableFeatures`, and the table comes from `useTable`.
+- Paging and sorting happen in the database. Only one page of 500 rows is in memory, and the grid only displays the sort it is given.
+- Recent files are kept in `localStorage` (name and path only). Anything with a password must go through the Rust side and the Keychain, never `localStorage`.
+- Passwords go to the Keychain through `keyring` from the first connection dialog that has a password field. Phase 5 lists Keychain storage, but the rule against plain-text passwords applies in every phase.
 - SQL engines (SQLite, PostgreSQL, MySQL) share the SQL grid. MongoDB and Redis have their own results views, so the connection and results layers should not assume tabular data.
-- Header, tool rail, Database Explorer and status bar are one shell shared by every workspace screen.
+- Header, tool rail, Database Explorer and status bar are one shell shared by every workspace screen. Controls for later phases are drawn but disabled, with a tooltip.
