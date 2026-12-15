@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { api, errorMessage, type ForeignKey, type TableDetail } from "../lib/api";
+import { api, errorMessage, type Change, type ForeignKey, type TableDetail } from "../lib/api";
 import { KINDS, kindOf } from "../lib/columnKind";
 import { formatBytes, tokenize } from "../lib/schemaTools";
 import { Icon, PATHS } from "./Icon";
+import { SqlPreview } from "./SqlPreview";
 import type { Conn } from "../lib/types";
 
 interface Props {
@@ -11,6 +12,10 @@ interface Props {
   table: string;
   reloads: number;
   onLoaded: (detail: TableDetail | null) => void;
+  pending: Change[];
+  pendingSql: string[];
+  pendingProblem: string | null;
+  onDiscard: () => void;
 }
 
 const fmt = (n: number) => n.toLocaleString("en-US");
@@ -74,7 +79,7 @@ function relative(iso: string): string {
   return `${Math.round(mins / 1440)} d ago`;
 }
 
-export function StructureView({ conn, schema, table, reloads, onLoaded }: Props) {
+export function StructureView({ conn, schema, table, reloads, onLoaded, pending, pendingSql, pendingProblem, onDiscard }: Props) {
   const [detail, setDetail] = useState<TableDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -158,6 +163,28 @@ export function StructureView({ conn, schema, table, reloads, onLoaded }: Props)
                   </tr>
                 );
               })}
+              {pending.flatMap((c, i) =>
+                c.kind === "add_column"
+                  ? [
+                      <tr key={`new-${i}`} className="st-new">
+                        <th scope="row" className="r idx">{detail.columns.length + i + 1}</th>
+                        <td className="mono name">
+                          <span className="st-name">
+                            <Icon d={KINDS[kindOf(c.name, c.data_type)].path} size={14} color={KINDS[kindOf(c.name, c.data_type)].color} />
+                            {c.name}
+                          </span>
+                        </td>
+                        <td className="mono type">{c.data_type}</td>
+                        <td className="c">{c.not_null ? <Tick label="Yes" /> : <span className="st-muted">—</span>}</td>
+                        <td className="mono">
+                          <DefaultCell value={c.default} generated={null} />
+                        </td>
+                        <td>{c.key !== "none" && <Badge k={c.key === "primary_key" ? "PK" : c.key === "unique" ? "UQ" : "IDX"} />}</td>
+                        <td className="st-comment">{c.comment}</td>
+                      </tr>,
+                    ]
+                  : [],
+              )}
             </tbody>
           </table>
         </Section>
@@ -177,6 +204,19 @@ export function StructureView({ conn, schema, table, reloads, onLoaded }: Props)
                 </tr>
               </thead>
               <tbody>
+                {pending.flatMap((c, i) =>
+                  c.kind === "add_index"
+                    ? [
+                        <tr key={`newix-${i}`} className="st-new">
+                          <th scope="row" className="plain">{c.name}</th>
+                          <td className="soft">({c.columns.join(", ")})</td>
+                          <td className="soft">{c.method ?? "btree"}</td>
+                          <td className="c">{c.unique ? <Tick label="Yes" /> : <span className="st-muted">—</span>}</td>
+                          <td className="r soft">—</td>
+                        </tr>,
+                      ]
+                    : [],
+                )}
                 {detail.indexes.map((ix) => (
                   <tr key={ix.name}>
                     <th scope="row" className="plain">{ix.name}</th>
@@ -220,9 +260,20 @@ export function StructureView({ conn, schema, table, reloads, onLoaded }: Props)
         <div className="st-block">
           <div className="st-label-row">
             <span className="st-label">Pending change</span>
-            <span className="st-pending">0</span>
+            <span className="st-pending">{pending.length}</span>
           </div>
-          <code className="st-code st-muted">-- Nothing pending. Changing tables arrives in the next step.</code>
+          {pendingProblem ? (
+            <div className="banner error" role="alert">
+              {pendingProblem}
+            </div>
+          ) : (
+            <SqlPreview statements={pendingSql} empty="-- Nothing pending. Use Add column or Add index." />
+          )}
+          {pending.length > 0 && (
+            <button type="button" className="link" onClick={onDiscard}>
+              Discard pending changes
+            </button>
+          )}
         </div>
         {detail.checks.length > 0 && (
           <div className="st-block">

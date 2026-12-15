@@ -213,6 +213,49 @@ export interface Plan {
   summary: [string, string][];
 }
 
+export type ColumnKey = "none" | "primary_key" | "unique" | "index";
+export type ColumnPosition = { at: "last" } | { at: "first" } | { at: "after"; column: string };
+
+export interface AddColumn {
+  kind: "add_column";
+  name: string;
+  data_type: string;
+  default: string | null;
+  not_null: boolean;
+  key: ColumnKey;
+  comment: string | null;
+  position: ColumnPosition;
+}
+
+export interface AddIndex {
+  kind: "add_index";
+  name: string;
+  columns: string[];
+  method: string | null;
+  unique: boolean;
+  descending: boolean;
+  nulls_first: boolean | null;
+  partial: string | null;
+  concurrently: boolean;
+  if_not_exists: boolean;
+}
+
+export type Change = AddColumn | AddIndex;
+
+export interface Planned {
+  sql: string;
+  label: string;
+  change: number;
+  no_transaction: boolean;
+}
+
+export interface ApplyReport {
+  statements: { sql: string; ran: boolean; error: string | null }[];
+  committed: boolean;
+  rolled_back: boolean;
+  note: string | null;
+}
+
 export function errorMessage(e: unknown): string {
   if (typeof e === "string") return e;
   if (e instanceof Error) return e.message;
@@ -241,6 +284,10 @@ export const api = {
     invoke<string>("table_ddl", { id, schema, table, options }),
   schemaRelations: (id: string, schema: string) => invoke<ForeignKey[]>("schema_relations", { id, schema }),
   explainQuery: (id: string, sql: string, analyze: boolean) => invoke<Plan>("explain_query", { id, sql, analyze }),
+  previewChanges: (id: string, schema: string, table: string, changes: Change[]) =>
+    invoke<Planned[]>("preview_changes", { id, schema, table, changes }),
+  applyChanges: (id: string, schema: string, table: string, changes: Change[], oneTransaction: boolean) =>
+    invoke<ApplyReport>("apply_changes", { id, schema, table, changes, oneTransaction }),
   runQuery: (id: string, sql: string) => invoke<QueryRun>("run_query", { id, sql }),
   historyList: (search: string | null, limit: number) => invoke<HistoryEntry[]>("history_list", { search, limit }),
   historyClear: () => invoke<void>("history_clear"),

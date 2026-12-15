@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { DataGrid } from "./DataGrid";
 import { Icon, PATHS } from "./Icon";
-import { api, errorMessage, type ColumnInfo, type Page, type Sort, type TableDetail, type TableInfo } from "../lib/api";
+import { api, errorMessage, type ColumnInfo, type Page, type Sort, type Change, type TableDetail, type TableInfo } from "../lib/api";
 import { describeColumn } from "../lib/columnKind";
 import { DdlView } from "./DdlView";
 import { StructureView } from "./StructureView";
+import { AddColumnDialog } from "./AddColumnDialog";
+import { AddIndexDialog } from "./AddIndexDialog";
+import { ReviewChangesDialog } from "./ReviewChangesDialog";
 import type { Conn, Status, TableViewMode } from "../lib/types";
 
 export const PAGE_SIZE = 500;
@@ -19,11 +22,13 @@ interface Props {
   view: TableViewMode;
   onView: (view: TableViewMode) => void;
   onOpenInEditor: (sql: string) => void;
+  /** The table changed in the database: reload the explorer. */
+  onSchemaChanged: () => void;
 }
 
 const fmt = (n: number) => n.toLocaleString("en-US");
 
-export function TableView({ conn, schema, table, active, onStatus, view, onView, onOpenInEditor }: Props) {
+export function TableView({ conn, schema, table, active, onStatus, view, onView, onOpenInEditor, onSchemaChanged }: Props) {
   const [sort, setSort] = useState<Sort | null>(null);
   const [pageIndex, setPageIndex] = useState(0);
   const [page, setPage] = useState<Page | null>(null);
@@ -34,8 +39,29 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   const [detail, setDetail] = useState<TableDetail | null>(null);
   const [ddl, setDdl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [pending, setPending] = useState<Change[]>([]);
+  const [dialog, setDialog] = useState<"column" | "index" | "review" | null>(null);
+  const [pendingSql, setPendingSql] = useState<string[]>([]);
+  const [pendingProblem, setPendingProblem] = useState<string | null>(null);
 
   const offset = pageIndex * PAGE_SIZE;
+
+  // The backend's own SQL for what is pending, shown in the Structure side panel.
+  useEffect(() => {
+    if (pending.length === 0) {
+      setPendingSql([]);
+      setPendingProblem(null);
+      return;
+    }
+    let current = true;
+    api
+      .previewChanges(conn.id, schema, table.name, pending)
+      .then((p) => current && (setPendingSql(p.map((s) => s.sql + ";")), setPendingProblem(null)))
+      .catch((e) => current && (setPendingSql([]), setPendingProblem(errorMessage(e))));
+    return () => {
+      current = false;
+    };
+  }, [conn.id, schema, table.name, pending]);
 
   useEffect(() => {
     if (view !== "data") return;
@@ -150,21 +176,21 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
         {view === "structure" && (
           <>
             <div className="toolbar-gap" />
-            <button type="button" className="btn small" disabled title="Changing tables arrives in the next step of phase 3">
+            <button type="button" className="btn small" disabled={!detail || detail.kind === "view"} title={detail?.kind === "view" ? "Views cannot be changed here" : undefined} onClick={() => setDialog("column")}>
               <Icon d={PATHS.plus} size={13} width={2.5} /> Add column
             </button>
-            <button type="button" className="btn small" disabled title="Changing tables arrives in the next step of phase 3">
+            <button type="button" className="btn small" disabled={!detail || detail.kind === "view"} title={detail?.kind === "view" ? "Views cannot be changed here" : undefined} onClick={() => setDialog("index")}>
               Add index
             </button>
-            <button type="button" className="btn small primary-lite" disabled title="Reviewing and applying changes arrives in the next step of phase 3">
-              Review &amp; apply
+            <button type="button" className="btn small primary-lite" disabled={pending.length === 0} title={pending.length === 0 ? "Add a column or an index first" : undefined} onClick={() => setDialog("review")}>
+              Review &amp; apply{pending.length > 0 ? ` (${pending.length})` : ""}
             </button>
           </>
         )}
       </div>
 
       {view === "structure" ? (
-        <StructureView conn={conn} schema={schema} table={table.name} reloads={reloads} onLoaded={setDetail} />
+        <StructureView conn={conn} schema={schema} table={table.name} reloads={reloads} onLoaded={setDetail} pending={pending} pendingSql={pendingSql} pendingProblem={pendingProblem} onDiscard={() => setPending([])} />
       ) : view === "ddl" ? (
         <DdlView conn={conn} schema={schema} table={table.name} reloads={reloads} onLoaded={setDdl} />
       ) : (
@@ -212,6 +238,44 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
         </div>
       )}
         </>
+      )}
+      {dialog === "column" && detail && (
+        <AddColumnDialog
+          conn={conn}
+          schema={schema}
+          table={table.name}
+          existingColumns={detail.columns.map((c) => c.name)}
+          pending={pending}
+          onCancel={() => setDialog(null)}
+          onAdd={(c) => (setPending((p) => [...p, c]), setDialog(null))}
+        />
+      )}
+      {dialog === "index" && detail && (
+        <AddIndexDialog
+          conn={conn}
+          schema={schema}
+          table={table.name}
+          existingColumns={detail.columns.map((c) => c.name)}
+          pending={pending}
+          onCancel={() => setDialog(null)}
+          onAdd={(c) => (setPending((p) => [...p, c]), setDialog(null))}
+        />
+      )}
+      {dialog === "review" && (
+        <ReviewChangesDialog
+          conn={conn}
+          schema={schema}
+          table={table.name}
+          changes={pending}
+          onBack={() => setDialog(null)}
+          onApplied={(applied) => {
+            // Drop what is now in the database; keep what was left out or did not run.
+            setPending((p) => p.filter((c) => !applied.includes(c)));
+            setReloads((n) => n + 1);
+            onSchemaChanged();
+            if (applied.length === pending.length) setDialog(null);
+          }}
+        />
       )}
     </div>
   );

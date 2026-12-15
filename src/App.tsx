@@ -373,6 +373,7 @@ export default function App() {
                     view={t.view}
                     onView={(v) => setTableView(t.key, v)}
                     onOpenInEditor={(sql) => openConsole(conn, sql, false)}
+                    onSchemaChanged={() => void refresh(conn)}
                   />
                 ) : (
                   <div className="main-empty">

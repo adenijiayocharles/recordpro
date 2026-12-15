@@ -1,0 +1,163 @@
+import { useEffect, useId, useMemo, useState } from "react";
+import { api, errorMessage, type AddColumn, type Change, type ColumnKey, type ColumnPosition } from "../lib/api";
+import { TYPE_SUGGESTIONS, columnsAfter } from "../lib/changes";
+import { Icon, PATHS } from "./Icon";
+import { SqlPreview } from "./SqlPreview";
+import type { Conn } from "../lib/types";
+
+interface Props {
+  conn: Conn;
+  schema: string;
+  table: string;
+  existingColumns: string[];
+  pending: Change[];
+  onCancel: () => void;
+  onAdd: (change: AddColumn) => void;
+}
+
+export function AddColumnDialog({ conn, schema, table, existingColumns, pending, onCancel, onAdd }: Props) {
+  const driver = conn.config.driver;
+  const titleId = useId();
+  const [name, setName] = useState("");
+  const [type, setType] = useState(TYPE_SUGGESTIONS[driver][0]);
+  const [def, setDef] = useState("");
+  const [key, setKey] = useState<ColumnKey>("none");
+  const [after, setAfter] = useState("last"); // "last" | "first" | "after:<column>"
+  const [notNull, setNotNull] = useState(false);
+  const [comment, setComment] = useState("");
+  const [sql, setSql] = useState<string[]>([]);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const position: ColumnPosition = after === "first" ? { at: "first" } : after.startsWith("after:") ? { at: "after", column: after.slice(6) } : { at: "last" };
+  const change: AddColumn = useMemo(
+    () => ({ kind: "add_column", name: name.trim(), data_type: type.trim(), default: def.trim() || null, not_null: notNull, key, comment: comment || null, position }),
+    // position is derived from `after`
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [name, type, def, notNull, key, comment, after],
+  );
+
+  // The preview is the backend's own SQL for exactly this change.
+  useEffect(() => {
+    if (!change.name) {
+      setSql([]);
+      setProblem(null);
+      return;
+    }
+    let current = true;
+    const t = setTimeout(() => {
+      api
+        .previewChanges(conn.id, schema, table, [...pending, change])
+        .then((p) => {
+          if (!current) return;
+          setSql(p.filter((s) => s.change === pending.length).map((s) => s.sql + ";"));
+          setProblem(null);
+        })
+        .catch((e) => {
+          if (!current) return;
+          setSql([]);
+          setProblem(errorMessage(e).replace(/^Change \d+: /, ""));
+        });
+    }, 200);
+    return () => {
+      current = false;
+      clearTimeout(t);
+    };
+  }, [conn.id, schema, table, pending, change]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onCancel]);
+
+  const cols = columnsAfter(existingColumns, pending);
+  const ready = !!change.name && !!change.data_type && !problem && sql.length > 0;
+  const mysql = driver === "mysql";
+
+  return (
+    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
+      <form
+        className="dialog sm"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (ready) onAdd(change);
+        }}
+      >
+        <div className="dialog-head">
+          <h1 id={titleId}>
+            Add column to {driver === "sqlite" ? table : `${schema}.${table}`}
+          </h1>
+          <button type="button" className="icon-btn" aria-label="Close" onClick={onCancel}>
+            <Icon d={PATHS.close} size={16} />
+          </button>
+        </div>
+        <div className="sm-body">
+          <div className="field-grid two">
+            <label className="field">
+              Name
+              <input type="text" className="mono" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="last_login_at" />
+            </label>
+            <label className="field">
+              Type
+              <input type="text" className="mono" list="col-types" value={type} onChange={(e) => setType(e.target.value)} />
+              <datalist id="col-types">
+                {TYPE_SUGGESTIONS[driver].map((t) => (
+                  <option key={t} value={t} />
+                ))}
+              </datalist>
+            </label>
+          </div>
+          <div className="field-grid two">
+            <label className="field">
+              Default value
+              <input type="text" className="mono" value={def} onChange={(e) => setDef(e.target.value)} placeholder="none" />
+            </label>
+            <label className="field">
+              Key or constraint
+              <select value={key} onChange={(e) => setKey(e.target.value as ColumnKey)}>
+                <option value="none">None</option>
+                <option value="primary_key" disabled={driver === "sqlite"}>
+                  Primary key
+                </option>
+                <option value="unique">Unique</option>
+                <option value="index">Index</option>
+                <option disabled>CHECK… (not built yet)</option>
+                <option disabled>Foreign key… (not built yet)</option>
+              </select>
+            </label>
+          </div>
+          <div className="field-grid two">
+            <label className="field">
+              Position
+              <select value={after} onChange={(e) => setAfter(e.target.value)} disabled={!mysql} title={mysql ? undefined : "New columns go at the end in this database"}>
+                <option value="last">Last</option>
+                {mysql && <option value="first">First</option>}
+                {mysql && cols.map((c) => <option key={c} value={`after:${c}`}>After {c}</option>)}
+              </select>
+            </label>
+            <label className="check pad-top">
+              <input type="checkbox" checked={notNull} onChange={(e) => setNotNull(e.target.checked)} />
+              Not null
+            </label>
+          </div>
+          <label className="field">
+            Comment
+            <input type="text" value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Optional" disabled={driver === "sqlite"} title={driver === "sqlite" ? "SQLite has no column comments" : undefined} />
+          </label>
+          <SqlPreview statements={sql} problem={problem} empty="Name the column to see the SQL." />
+        </div>
+        <div className="dialog-foot">
+          <button type="button" className="btn" onClick={onCancel}>
+            Cancel
+          </button>
+          <button type="submit" className="btn primary" disabled={!ready}>
+            Add to pending changes
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
