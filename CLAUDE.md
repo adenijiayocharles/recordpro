@@ -17,6 +17,12 @@ Package manager is pnpm. Run from the repo root unless noted.
 - Live PostgreSQL and MySQL tests in `src-tauri` are skipped unless `RECORDPRO_TEST_PG_HOST` (+ `_PORT`, `_USER`, `_PASSWORD`, `_DB`) or `RECORDPRO_TEST_MYSQL_HOST` (+ the same suffixes) is set. Run with `--test-threads=1`; they create and drop a `rp_test` schema/tables. Docker `postgres:16` and a throwaway `mysqld --initialize-insecure` both work.
 - There are no component tests yet. To check UI layout without the Rust side, open `http://localhost:1420` from `pnpm dev` in a browser and define `window.__TAURI_INTERNALS__.invoke` as a stand-in for the commands in `src/lib/api.ts`. Computer use cannot drive the dev binary, because it is not a registered Mac app.
 
+## Git workflow
+
+- `main` takes pull requests from `development` only. `development` takes pull requests from feature branches only. Nobody pushes to either directly, and there are no GitHub Actions.
+- GitHub cannot enforce this on a private repo without a paid plan, so `.githooks/pre-push` refuses pushes to `main` and `development` from this machine. After cloning, run `git config core.hooksPath .githooks` once. `git push --no-verify` skips it, so do not use it for these branches.
+- Work on a feature branch off `development`, push that branch, and open a PR into `development`. Do not push, open PRs or merge unless asked.
+
 ## Keeping `target/` small
 
 Apply these when scaffolding, and keep to them afterwards:
