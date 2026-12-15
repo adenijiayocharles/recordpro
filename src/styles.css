@@ -1588,3 +1588,10 @@ button.seg:hover:not(.active) {
   color: var(--text-2);
   line-height: 1.5;
 }
+.banner.warn {
+  color: #f5c46b;
+  background: #3a2c12;
+  border-color: #6b4f1d;
+  font-size: 12px;
+  line-height: 1.5;
+}

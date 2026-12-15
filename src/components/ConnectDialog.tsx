@@ -140,6 +140,9 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
     ssh_secret: removeSshSecret ? "" : sshSecret === "" ? undefined : sshSecret,
   });
 
+  const local = /^(localhost|127\.\d+\.\d+\.\d+|::1|\[::1\])$/i.test(cfg.host.trim());
+  const unprotected = cfg.driver === "mysql" && !cfg.ssl.enabled && !cfg.ssh.enabled && !local && cfg.host.trim() !== "";
+
   const ready = cfg.driver === "sqlite" ? (cfg.file ?? "").trim() !== "" : cfg.host.trim() !== "" && cfg.port > 0;
 
   const runTest = async () => {
@@ -396,6 +399,14 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                       />
                     </label>
                   </>
+                )}
+
+                {unprotected && (
+                  <div className="banner warn" role="note">
+                    This connection is not encrypted. MySQL passwords are sent using a key fetched over the same open
+                    connection, so someone on the network path could intercept it. Turn on SSL or an SSH tunnel unless
+                    the server is on this machine.
+                  </div>
                 )}
 
                 <div className="url-preview">
