@@ -140,8 +140,10 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
     ssh_secret: removeSshSecret ? "" : sshSecret === "" ? undefined : sshSecret,
   });
 
+  // Mirrors ConnectionConfig::is_unprotected_remote in Rust, which is what enforces it.
   const local = /^(localhost|127\.\d+\.\d+\.\d+|::1|\[::1\])$/i.test(cfg.host.trim());
-  const unprotected = cfg.driver === "mysql" && !cfg.ssl.enabled && !cfg.ssh.enabled && !local && cfg.host.trim() !== "";
+  const tls = cfg.ssl.enabled && cfg.ssl.mode !== "disable" && cfg.ssl.mode !== "prefer";
+  const unprotected = cfg.driver === "mysql" && !cfg.ssh.enabled && !tls && !local && cfg.host.trim() !== "";
 
   const ready = cfg.driver === "sqlite" ? (cfg.file ?? "").trim() !== "" : cfg.host.trim() !== "" && cfg.port > 0;
 
@@ -403,9 +405,14 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
 
                 {unprotected && (
                   <div className="banner warn" role="note">
-                    This connection is not encrypted. MySQL passwords are sent using a key fetched over the same open
-                    connection, so someone on the network path could intercept it. Turn on SSL or an SSH tunnel unless
-                    the server is on this machine.
+                    <p>
+                      This connection is not encrypted. MySQL sends the password using a key fetched over the same open
+                      connection, so someone on the network path could intercept it. RecordPro will not connect until you
+                      turn on SSL (verify-ca or verify-full) or an SSH tunnel, or accept the risk.
+                    </p>
+                    <label className="check">
+                      <input type="checkbox" checked={cfg.advanced.allow_insecure} onChange={(e) => patchAdv({ allow_insecure: e.target.checked })} />I accept this risk
+                    </label>
                   </div>
                 )}
 

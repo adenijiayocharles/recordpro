@@ -84,6 +84,9 @@ pub struct AdvancedConfig {
     pub keep_alive: bool,
     /// SQL run on every new connection.
     pub on_connect: String,
+    /// The user accepts sending a MySQL password over an unencrypted, non-local
+    /// connection. Off unless they tick the box in the Connect dialog.
+    pub allow_insecure: bool,
 }
 
 impl Default for AdvancedConfig {
@@ -97,6 +100,7 @@ impl Default for AdvancedConfig {
             reconnect: true,
             keep_alive: false,
             on_connect: String::new(),
+            allow_insecure: false,
         }
     }
 }
@@ -141,6 +145,15 @@ impl ConnectionConfig {
             ssh: SshConfig::default(),
             advanced: AdvancedConfig::default(),
         }
+    }
+
+    /// A MySQL login that would cross a network with nothing protecting it: no
+    /// SSH tunnel, TLS off (or only "prefer", which an attacker can strip), and a
+    /// host that is not this machine. Without TLS the server's RSA key for the
+    /// password arrives over the same open connection, so it can be swapped.
+    pub fn is_unprotected_remote(&self) -> bool {
+        let tls = self.ssl.enabled && !matches!(self.ssl.mode, SslMode::Disable | SslMode::Prefer);
+        self.driver == Driver::Mysql && !self.ssh.enabled && !tls && !is_local_host(&self.host)
     }
 
     /// Reject settings that cannot work, with a message for the dialog.
@@ -216,6 +229,19 @@ pub struct Secrets {
 pub struct SecretStatus {
     pub password: bool,
     pub ssh_secret: bool,
+}
+
+/// `localhost`, any 127.x.x.x address, or `::1`.
+pub fn is_local_host(host: &str) -> bool {
+    let h = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    h == "localhost"
+        || h == "::1"
+        || h.parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 #[cfg(test)]
@@ -303,5 +329,68 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
         assert_eq!(back, c);
         assert!(serde_json::to_string(&c).unwrap().contains("\"verify-ca\""));
+    }
+
+    fn mysql(host: &str) -> ConnectionConfig {
+        let mut c = ConnectionConfig::sqlite("i".into(), "n".into(), String::new());
+        c.driver = Driver::Mysql;
+        c.file = None;
+        c.host = host.into();
+        c.port = 3306;
+        c
+    }
+
+    #[test]
+    fn local_hosts_are_recognised() {
+        for h in [
+            "localhost",
+            "LOCALHOST",
+            "127.0.0.1",
+            "127.9.9.9",
+            "::1",
+            "[::1]",
+            " localhost ",
+        ] {
+            assert!(is_local_host(h), "{h}");
+        }
+        for h in [
+            "db.internal",
+            "10.0.0.5",
+            "192.168.1.2",
+            "127.0.0.1.evil.com",
+            "localhost.evil.com",
+            "",
+        ] {
+            assert!(!is_local_host(h), "{h}");
+        }
+    }
+
+    #[test]
+    fn only_unprotected_remote_mysql_is_flagged() {
+        assert!(mysql("db.internal").is_unprotected_remote());
+        assert!(!mysql("localhost").is_unprotected_remote());
+
+        let mut c = mysql("db.internal");
+        c.ssh.enabled = true;
+        assert!(!c.is_unprotected_remote(), "an SSH tunnel protects it");
+
+        let mut c = mysql("db.internal");
+        c.ssl.enabled = true;
+        c.ssl.mode = SslMode::Require;
+        assert!(!c.is_unprotected_remote());
+        c.ssl.mode = SslMode::Prefer;
+        assert!(c.is_unprotected_remote(), "prefer can be downgraded");
+        c.ssl.mode = SslMode::Disable;
+        assert!(c.is_unprotected_remote());
+        c.ssl.enabled = false;
+        c.ssl.mode = SslMode::VerifyFull;
+        assert!(
+            c.is_unprotected_remote(),
+            "mode is ignored while SSL is unchecked"
+        );
+
+        let mut pg = mysql("db.internal");
+        pg.driver = Driver::Postgres;
+        assert!(!pg.is_unprotected_remote(), "only MySQL is covered");
     }
 }

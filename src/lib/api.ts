@@ -84,6 +84,8 @@ export interface ConnectionConfig {
     reconnect: boolean;
     keep_alive: boolean;
     on_connect: string;
+    /** Accepts a MySQL password over an unencrypted remote connection. */
+    allow_insecure: boolean;
   };
 }
 
@@ -185,6 +187,7 @@ export function blankConfig(driver: Driver): ConnectionConfig {
       reconnect: true,
       keep_alive: false,
       on_connect: "",
+      allow_insecure: false,
     },
   };
 }

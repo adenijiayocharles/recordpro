@@ -62,6 +62,13 @@ pub async fn open(
     askpass_dir: &Path,
 ) -> AppResult<OpenConn> {
     config.validate().map_err(AppError::Invalid)?;
+    if config.is_unprotected_remote() && !config.advanced.allow_insecure {
+        return Err(AppError::Invalid(format!(
+            "{} is a remote MySQL server and this connection is not encrypted, so the password could be intercepted. \
+             Turn on SSL (verify-ca or verify-full) or an SSH tunnel, or tick \"I accept this risk\" in the data source settings.",
+            config.host
+        )));
+    }
     let timeout = Duration::from_secs(config.advanced.connect_timeout_secs.max(1));
 
     let mut tunnel = None;
@@ -244,6 +251,34 @@ mod tests {
             test(&invalid, None, None, dir.path()).await,
             Err(AppError::Invalid(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn unprotected_remote_mysql_is_refused_until_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = ConnectionConfig::sqlite("id".into(), "m".into(), String::new());
+        cfg.driver = Driver::Mysql;
+        cfg.file = None;
+        cfg.host = "192.0.2.1".into(); // TEST-NET, never answers
+        cfg.port = 3306;
+        cfg.user = "u".into();
+        cfg.advanced.connect_timeout_secs = 1;
+
+        let refused = test(&cfg, Some("pw"), None, dir.path())
+            .await
+            .err()
+            .expect("refused")
+            .to_string();
+        assert!(refused.contains("not encrypted"), "{refused}");
+
+        // Accepting the risk lets it try; it then fails on the network, not on the check.
+        cfg.advanced.allow_insecure = true;
+        let tried = test(&cfg, Some("pw"), None, dir.path())
+            .await
+            .err()
+            .expect("no server")
+            .to_string();
+        assert!(!tried.contains("not encrypted"), "{tried}");
     }
 
     #[tokio::test]

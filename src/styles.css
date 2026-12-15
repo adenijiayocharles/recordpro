@@ -1595,3 +1595,9 @@ button.seg:hover:not(.active) {
   font-size: 12px;
   line-height: 1.5;
 }
+.banner.warn p {
+  margin: 0 0 8px;
+}
+.banner.warn .check {
+  color: #f5c46b;
+}
