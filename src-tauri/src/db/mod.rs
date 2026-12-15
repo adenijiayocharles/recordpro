@@ -3,6 +3,7 @@
 
 pub mod change;
 pub mod detail;
+pub mod edit;
 pub mod mysql;
 pub mod postgres;
 pub mod query_error;

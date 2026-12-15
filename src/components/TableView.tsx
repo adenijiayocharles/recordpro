@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
-import { DataGrid } from "./DataGrid";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { DataGrid, type GridEdit } from "./DataGrid";
 import { Icon, PATHS } from "./Icon";
-import { api, errorMessage, type ColumnInfo, type Page, type Sort, type Change, type TableDetail, type TableInfo } from "../lib/api";
+import { api, errorMessage, type Cell, type ColumnInfo, type Page, type Sort, type Change, type RowEdit, type TableDetail, type TableInfo, type Value } from "../lib/api";
+import { addInsert, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, summarizeEdit, toggleDelete } from "../lib/edits";
+import { badge as changeBadge, summarize as summarizeChange } from "../lib/changes";
 import { describeColumn } from "../lib/columnKind";
 import { DdlView } from "./DdlView";
 import { StructureView } from "./StructureView";
 import { AddColumnDialog } from "./AddColumnDialog";
 import { AddIndexDialog } from "./AddIndexDialog";
-import { ReviewChangesDialog } from "./ReviewChangesDialog";
+import { ReviewChangesDialog, type ReviewSource } from "./ReviewChangesDialog";
 import { ColumnEditDialog } from "./ColumnEditDialog";
 import type { RowAction } from "./StructureView";
 import type { Conn, Status, TableViewMode } from "../lib/types";
@@ -42,7 +44,10 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   const [ddl, setDdl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [pending, setPending] = useState<Change[]>([]);
-  const [dialog, setDialog] = useState<"column" | "index" | "review" | null>(null);
+  const [dialog, setDialog] = useState<"column" | "index" | "review" | "review-rows" | null>(null);
+  // Pending row edits, from the data grid.
+  const [rowEdits, setRowEdits] = useState<RowEdit[]>([]);
+  const [pickedRow, setPickedRow] = useState<number | null>(null);
   const [edit, setEdit] = useState<{ mode: "rename" | "type"; column: string } | null>(null);
   const queue = (c: Change) => setPending((p) => [...p, c]);
   const onRowAction = (a: RowAction) => {
@@ -54,6 +59,102 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   const [pendingProblem, setPendingProblem] = useState<string | null>(null);
 
   const offset = pageIndex * PAGE_SIZE;
+
+  const schemaSource = useMemo<ReviewSource<Change>>(
+    () => ({
+      noun: "change",
+      preview: (items) => api.previewChanges(conn.id, schema, table.name, items),
+      apply: (items, oneTx, confirm) => api.applyChanges(conn.id, schema, table.name, items, oneTx, confirm),
+      summarize: summarizeChange,
+      badge: changeBadge,
+    }),
+    [conn.id, schema, table.name],
+  );
+  const rowSource = useMemo<ReviewSource<RowEdit>>(
+    () => ({
+      noun: "edit",
+      preview: (items) => api.previewEdits(conn.id, schema, table.name, items),
+      apply: (items, oneTx) => api.applyEdits(conn.id, schema, table.name, items, oneTx),
+      summarize: summarizeEdit,
+      badge: (e) => (e.kind === "update" ? { text: "UPDATE", tone: "blue" } : e.kind === "insert" ? { text: "INSERT", tone: "green" } : { text: "DELETE", tone: "red" }),
+      currentRows: (items) => api.editCurrentRows(conn.id, schema, table.name, items),
+    }),
+    [conn.id, schema, table.name],
+  );
+
+  // Row editing needs the table's primary key, which the grid's own columns do not carry.
+  useEffect(() => {
+    if (view !== "data") return;
+    let live = true;
+    api
+      .tableDetail(conn.id, schema, table.name)
+      .then((d) => live && setDetail(d))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [conn.id, schema, table.name, view, reloads]);
+
+  const pkColumns = useMemo(() => detail?.columns.filter((c) => c.keys.includes("PK")).map((c) => c.name) ?? [], [detail]);
+  const readOnly = conn.config.advanced.read_only;
+  const whyNotEditable = !detail
+    ? "Loading the table's keys"
+    : detail.kind === "view"
+      ? "Views cannot be edited"
+      : readOnly
+        ? "This data source is read-only"
+        : pkColumns.length === 0
+          ? "Rows can only be edited in tables with a primary key"
+          : null;
+  const canEditRows = whyNotEditable === null;
+
+  const loaded = useMemo(() => page?.rows ?? [], [page]);
+  const inserts = useMemo(() => insertsOf(rowEdits), [rowEdits]);
+  const gridRows: Cell[][] = useMemo(() => [...loaded, ...inserts.map(() => table.columns.map(() => null as Cell))], [loaded, inserts, table.columns]);
+  const keyAt = useCallback(
+    (row: number): Value[] => pkColumns.map((c) => ({ column: c, value: cellText(loaded[row]?.[table.columns.findIndex((x) => x.name === c)] ?? null) })),
+    [loaded, pkColumns, table.columns],
+  );
+  const gridEdit: GridEdit | undefined = useMemo(() => {
+    if (!canEditRows) return undefined;
+    const updates = new Map<string, Extract<RowEdit, { kind: "update" }>>();
+    const deletes = new Set<string>();
+    for (const e of rowEdits) {
+      if (e.kind === "update") updates.set(keyOf(e.key), e);
+      else if (e.kind === "delete") deletes.add(keyOf(e.key));
+    }
+    const isNew = (row: number) => row >= loaded.length;
+    return {
+      loadedCount: loaded.length,
+      valueAt: (row, column, raw) => {
+        if (isNew(row)) {
+          const found = inserts[row - loaded.length]?.values.find((v) => v.column === column);
+          return found ? found.value : undefined;
+        }
+        const found = updates.get(keyOf(keyAt(row)))?.set.find((v) => v.column === column);
+        return found ? found.value : raw;
+      },
+      rowState: (row) => (isNew(row) ? "new" : deletes.has(keyOf(keyAt(row))) ? "deleted" : undefined),
+      isChanged: (row, column) => (isNew(row) ? !!inserts[row - loaded.length]?.values.some((v) => v.column === column) : !!updates.get(keyOf(keyAt(row)))?.set.some((v) => v.column === column)),
+      commit: (row, column, text) => {
+        if (isNew(row)) {
+          setRowEdits((e) => editInsertCell(e, row - loaded.length, column, text));
+          return;
+        }
+        const original = cellText(loaded[row][table.columns.findIndex((c) => c.name === column)] ?? null);
+        setRowEdits((e) => editCell(e, keyAt(row), column, original, text));
+      },
+      selectedRow: pickedRow,
+      onSelectRow: setPickedRow,
+    };
+  }, [canEditRows, rowEdits, loaded, inserts, keyAt, pickedRow, table.columns]);
+
+  const deleteRow = () => {
+    if (pickedRow === null) return;
+    if (pickedRow >= loaded.length) setRowEdits((e) => removeInsert(e, pickedRow - loaded.length));
+    else setRowEdits((e) => toggleDelete(e, keyAt(pickedRow)));
+    setPickedRow(null);
+  };
 
   // The backend's own SQL for what is pending, shown in the Structure side panel.
   useEffect(() => {
@@ -154,6 +255,20 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
         <button type="button" className="icon-btn bordered" aria-label="Reload" onClick={() => setReloads((n) => n + 1)}>
           <Icon d={PATHS.reload} size={15} />
         </button>
+        {view === "data" && (
+          <>
+            <div className="toolbar-gap" />
+            <button type="button" className="btn small" disabled={!canEditRows} title={whyNotEditable ?? "Add a row at the end of the grid"} onClick={() => setRowEdits((e) => addInsert(e))}>
+              <Icon d={PATHS.plus} size={13} width={2.5} /> Add row
+            </button>
+            <button type="button" className="btn small" disabled={!canEditRows || pickedRow === null} title={whyNotEditable ?? (pickedRow === null ? "Select a row by its number first" : undefined)} onClick={deleteRow}>
+              Delete row
+            </button>
+            <button type="button" className="btn small primary-lite" disabled={rowEdits.length === 0} title={rowEdits.length === 0 ? (whyNotEditable ?? "Double-click a cell to edit it") : undefined} onClick={() => setDialog("review-rows")}>
+              Review &amp; apply{rowEdits.length > 0 ? ` (${rowEdits.length})` : ""}
+            </button>
+          </>
+        )}
         {view === "ddl" && (
           <>
             <div className="toolbar-gap" />
@@ -235,8 +350,9 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
           {page && (
             <DataGrid
               columns={table.columns}
-              rows={page.rows}
+              rows={gridRows}
               offset={offset}
+              edit={gridEdit}
               sort={sort}
               onSort={cycleSort}
               selectedColumn={selected?.name ?? null}
@@ -282,9 +398,9 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       {dialog === "review" && (
         <ReviewChangesDialog
           conn={conn}
-          schema={schema}
-          table={table.name}
+          subject={conn.config.driver === "sqlite" ? table.name : `${schema}.${table.name}`}
           changes={pending}
+          source={schemaSource}
           onBack={() => setDialog(null)}
           onApplied={(applied) => {
             // Drop what is now in the database; keep what was left out or did not run.
@@ -292,6 +408,21 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
             setReloads((n) => n + 1);
             onSchemaChanged();
             if (applied.length === pending.length) setDialog(null);
+          }}
+        />
+      )}
+      {dialog === "review-rows" && (
+        <ReviewChangesDialog
+          conn={conn}
+          subject={conn.config.driver === "sqlite" ? table.name : `${schema}.${table.name}`}
+          changes={rowEdits}
+          source={rowSource}
+          onBack={() => setDialog(null)}
+          onApplied={(applied) => {
+            setRowEdits((e) => e.filter((x) => !applied.includes(x)));
+            setPickedRow(null);
+            setReloads((n) => n + 1);
+            if (applied.length === rowEdits.length) setDialog(null);
           }}
         />
       )}

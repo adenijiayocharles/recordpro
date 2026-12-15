@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use crate::db::change::{self, ApplyReport, Change, Planned};
 use crate::db::detail::{DdlOptions, ForeignKey, Plan, TableDetail};
+use crate::db::edit::{self, RowEdit};
 use serde::Serialize;
 use tauri::State;
 
@@ -312,6 +313,77 @@ pub async fn apply_changes(
         ));
     }
     conn.db.apply_planned(&planned, one_transaction).await
+}
+
+/// The SQL for pending row edits.
+#[tauri::command]
+pub async fn preview_edits(
+    id: String,
+    schema: String,
+    table: String,
+    edits: Vec<RowEdit>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<Planned>> {
+    let conn = state.conns.get(&id).await?;
+    let existing = conn.db.table_detail(&schema, &table).await?;
+    edit::plan_edits(conn.config.driver, &schema, &table, &existing, &edits)
+}
+
+/// Runs pending row edits, written again here from the structured edits.
+#[tauri::command]
+pub async fn apply_edits(
+    id: String,
+    schema: String,
+    table: String,
+    edits: Vec<RowEdit>,
+    one_transaction: bool,
+    state: State<'_, AppState>,
+) -> AppResult<ApplyReport> {
+    let conn = state.conns.get(&id).await?;
+    if conn.config.advanced.read_only {
+        return Err(AppError::Invalid("This data source is read-only".into()));
+    }
+    let existing = conn.db.table_detail(&schema, &table).await?;
+    let planned = edit::plan_edits(conn.config.driver, &schema, &table, &existing, &edits)?;
+    if planned.is_empty() {
+        return Err(AppError::Invalid("There is nothing to apply".into()));
+    }
+    conn.db.apply_planned(&planned, one_transaction).await
+}
+
+/// The row each update or delete would touch, as it is now ("show affected rows first").
+#[derive(serde::Serialize)]
+pub struct CurrentRow {
+    pub columns: Vec<String>,
+    pub row: Option<Vec<serde_json::Value>>,
+}
+
+#[tauri::command]
+pub async fn edit_current_rows(
+    id: String,
+    schema: String,
+    table: String,
+    edits: Vec<RowEdit>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<Option<CurrentRow>>> {
+    let conn = state.conns.get(&id).await?;
+    let existing = conn.db.table_detail(&schema, &table).await?;
+    let queries =
+        edit::current_row_queries(conn.config.driver, &schema, &table, &existing, &edits)?;
+    let mut out = Vec::new();
+    for q in queries {
+        out.push(match q {
+            None => None,
+            Some(sql) => match conn.db.run(&sql, 2).await {
+                QueryRun::Ok { result } => Some(CurrentRow {
+                    columns: result.columns.into_iter().map(|c| c.name).collect(),
+                    row: result.rows.into_iter().next(),
+                }),
+                QueryRun::Error { error } => return Err(AppError::Invalid(error.message)),
+            },
+        });
+    }
+    Ok(out)
 }
 
 // ---- the SQL editor ----

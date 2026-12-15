@@ -1831,3 +1831,18 @@ tr.st-row:hover .st-actions { display: inline-flex; }
 .st-actions button { background: #1d212a; border: 1px solid var(--line-2); color: var(--text-2); border-radius: 4px; font-size: 11px; padding: 1px 7px; cursor: pointer; }
 .st-actions button:hover { color: var(--text); border-color: var(--accent); }
 .st-actions button.danger:hover { color: #f7a1ae; border-color: #5a2a33; }
+
+/* Row editing in the data grid */
+.grid-row.row-deleted .cell { background: #2a1519; text-decoration: line-through; color: #9a6a73; }
+.grid-row.row-new .cell { background: #12261a; }
+.grid-row.row-selected .cell { box-shadow: inset 0 0 0 1px var(--accent); }
+.cell.cell-changed { background: #1d2b45; box-shadow: inset 2px 0 0 var(--accent); }
+.cell.rownum.pickable { cursor: pointer; }
+.cell.rownum.pickable:hover { color: var(--accent); }
+.cell.editing { display: flex; align-items: center; gap: 4px; padding: 0 4px; }
+.cell-input { flex: 1; min-width: 0; height: 22px; background: var(--bg); color: var(--text); border: 1px solid var(--accent); border-radius: 4px; padding: 0 6px; font-size: 12px; user-select: text; }
+.cell-input:focus { outline: none; }
+.cell-null { flex: none; height: 20px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--line-2); background: #1d212a; color: var(--text-3); font-size: 10px; cursor: pointer; }
+.cell-null:hover { color: var(--text); }
+.review-current, .review-missing { font-size: 12px; user-select: text; }
+.review-missing { color: #f7a1ae; }

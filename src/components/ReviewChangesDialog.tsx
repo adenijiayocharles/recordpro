@@ -1,33 +1,53 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { api, errorMessage, type ApplyReport, type Change, type Planned } from "../lib/api";
-import { badge, summarize } from "../lib/changes";
+import { errorMessage, type ApplyReport, type CurrentRow, type Planned } from "../lib/api";
 import { Icon, PATHS } from "./Icon";
 import { SqlPreview } from "./SqlPreview";
 import type { Conn } from "../lib/types";
 
-interface Props {
+export interface Badge {
+  text: string;
+  tone: "green" | "blue" | "red" | "amber";
+}
+
+/** What Review needs to know about the kind of change it lists. */
+export interface ReviewSource<T> {
+  preview: (items: T[]) => Promise<Planned[]>;
+  apply: (items: T[], oneTransaction: boolean, confirmDestructive: boolean) => Promise<ApplyReport>;
+  summarize: (item: T) => string;
+  badge: (item: T) => Badge;
+  /** Present for row edits: lets "Show affected rows first" read the rows as they are now. */
+  currentRows?: (items: T[]) => Promise<(CurrentRow | null)[]>;
+  /** "change" or "edit", for the footer and the button. */
+  noun: string;
+}
+
+interface Props<T extends object> {
   conn: Conn;
-  schema: string;
-  table: string;
-  changes: Change[];
+  /** `public.customers`, shown under the title. */
+  subject: string;
+  changes: T[];
+  source: ReviewSource<T>;
   onBack: () => void;
-  /** Called after any attempt, with the changes that are now in the database. */
-  onApplied: (applied: Change[]) => void;
+  /** Called after any attempt, with the items that are now in the database. */
+  onApplied: (applied: T[]) => void;
 }
 
 const WARN = "M12 3 2 20h20zM12 10v4M12 17h.01";
 
-export function ReviewChangesDialog({ conn, schema, table, changes, onBack, onApplied }: Props) {
+export function ReviewChangesDialog<T extends object>({ conn, subject, changes, source, onBack, onApplied }: Props<T>) {
   const driver = conn.config.driver;
   const titleId = useId();
   // Left-out changes are tracked by identity, so the list can shrink after a partial apply.
-  const [excluded, setExcluded] = useState<Set<Change>>(new Set());
-  const included = (c: Change) => !excluded.has(c);
+  const [excluded, setExcluded] = useState<Set<T>>(new Set());
+  const included = (c: T) => !excluded.has(c);
   const [oneTx, setOneTx] = useState(driver !== "mysql");
   const [planned, setPlanned] = useState<Planned[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
+  const [showRows, setShowRows] = useState(false);
+  const [current, setCurrent] = useState<(CurrentRow | null)[] | null>(null);
+  const [rowsProblem, setRowsProblem] = useState<string | null>(null);
   const [failure, setFailure] = useState<{ report: ApplyReport | null; message: string } | null>(null);
   const applyRef = useRef<HTMLButtonElement>(null);
 
@@ -41,8 +61,8 @@ export function ReviewChangesDialog({ conn, schema, table, changes, onBack, onAp
       return;
     }
     let current = true;
-    api
-      .previewChanges(conn.id, schema, table, selected)
+    source
+      .preview(selected)
       .then((p) => {
         if (!current) return;
         setPlanned(p);
@@ -56,7 +76,23 @@ export function ReviewChangesDialog({ conn, schema, table, changes, onBack, onAp
     return () => {
       current = false;
     };
-  }, [conn.id, schema, table, selected]);
+  }, [source, selected]);
+
+  // "Show affected rows first": read the rows these edits will touch, as they are now.
+  useEffect(() => {
+    if (!showRows || !source.currentRows || selected.length === 0) {
+      setCurrent(null);
+      return;
+    }
+    let live = true;
+    source
+      .currentRows(selected)
+      .then((r) => live && (setCurrent(r), setRowsProblem(null)))
+      .catch((e) => live && (setCurrent(null), setRowsProblem(errorMessage(e))));
+    return () => {
+      live = false;
+    };
+  }, [showRows, source, selected]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && !applying && onBack();
@@ -74,7 +110,7 @@ export function ReviewChangesDialog({ conn, schema, table, changes, onBack, onAp
     setApplying(true);
     setFailure(null);
     try {
-      const report = await api.applyChanges(conn.id, schema, table, selected, txOn, confirmed);
+      const report = await source.apply(selected, txOn, confirmed);
       // A change is in the database when every statement it produced ran.
       const ranBy = new Map<number, boolean>();
       planned.forEach((p, i) => ranBy.set(p.change, (ranBy.get(p.change) ?? true) && !!report.statements[i]?.ran));
@@ -92,9 +128,15 @@ export function ReviewChangesDialog({ conn, schema, table, changes, onBack, onAp
 
   const failed = failure?.report?.statements.findIndex((s) => s.error) ?? -1;
   const count = selected.length;
-  const adds = selected.filter((c) => c.kind === "add_column").length;
-  const idxs = selected.filter((c) => c.kind === "add_index").length;
-  const risky = selected.filter((c) => badge(c).tone === "red" || badge(c).tone === "amber").length;
+  // One pill per kind of change, in the order they appear.
+  const pills: { text: string; tone: Badge["tone"]; n: number }[] = [];
+  for (const c of selected) {
+    const b = source.badge(c);
+    const found = pills.find((p) => p.text === b.text);
+    if (found) found.n += 1;
+    else pills.push({ ...b, n: 1 });
+  }
+  const noun = source.noun;
 
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !applying && onBack()}>
@@ -109,12 +151,14 @@ export function ReviewChangesDialog({ conn, schema, table, changes, onBack, onAp
         <div className="review-body">
           <div className="review-top">
             <span className="dim">
-              {driver === "sqlite" ? table : `${schema}.${table}`} on {conn.config.name}
+              {subject} on {conn.config.name}
             </span>
             <div className="grow" />
-            {adds > 0 && <span className="pill green">{adds} {adds === 1 ? "column" : "columns"}</span>}
-            {idxs > 0 && <span className="pill blue">{idxs} {idxs === 1 ? "index" : "indexes"}</span>}
-            {risky > 0 && <span className="pill red">{risky} destructive</span>}
+            {pills.map((p) => (
+              <span key={p.text} className={"pill " + p.tone}>
+                {p.n} {p.text.toLowerCase()}
+              </span>
+            ))}
           </div>
 
           {problem && (
@@ -145,7 +189,7 @@ export function ReviewChangesDialog({ conn, schema, table, changes, onBack, onAp
                 <li key={i} className={included(c) ? "" : "off"}>
                   <input
                     type="checkbox"
-                    aria-label={`Include change ${i + 1}: ${summarize(c)}`}
+                    aria-label={`Include ${noun} ${i + 1}: ${source.summarize(c)}`}
                     checked={included(c)}
                     disabled={applying}
                     onChange={(e) =>
@@ -160,12 +204,15 @@ export function ReviewChangesDialog({ conn, schema, table, changes, onBack, onAp
                   <div className="review-item">
                     <div className="review-item-head">
                       <span className="dim">{i + 1}</span>
-                      <span className={"pill " + badge(c).tone}>{badge(c).text}</span>
+                      <span className={"pill " + source.badge(c).tone}>{source.badge(c).text}</span>
                     </div>
                     {included(c) && mine.length > 0 ? (
-                      <SqlPreview statements={mine.map((m) => m.sql + ";")} />
+                      <>
+                        <SqlPreview statements={mine.map((m) => m.sql + ";")} />
+                        {showRows && current && <CurrentRowLine row={current[selected.indexOf(c)] ?? null} insert={source.badge(c).text === "INSERT"} />}
+                      </>
                     ) : (
-                      <span className="dim">{included(c) ? "…" : summarize(c)}</span>
+                      <span className="dim">{included(c) ? "…" : source.summarize(c)}</span>
                     )}
                   </div>
                 </li>
@@ -187,27 +234,41 @@ export function ReviewChangesDialog({ conn, schema, table, changes, onBack, onAp
               <input type="checkbox" checked={txOn} disabled={txLocked || applying} onChange={(e) => setOneTx(e.target.checked)} />
               Run as one transaction
             </label>
-            <label className="check" title="This applies to data edits, which are not built yet">
-              <input type="checkbox" disabled />
+            <label className="check" title={source.currentRows ? undefined : "This applies to row edits"}>
+              <input type="checkbox" checked={showRows} disabled={!source.currentRows || applying} onChange={(e) => setShowRows(e.target.checked)} />
               Show affected rows first
             </label>
           </div>
-          {driver === "mysql" && <p className="dim review-note">MySQL commits every ALTER and CREATE INDEX as it runs. If one fails, the ones before it stay applied.</p>}
+          {rowsProblem && <p className="dim review-note" role="alert">Could not read the affected rows: {rowsProblem}</p>}
+          {driver === "mysql" && planned.some((p) => !["UPDATE", "INSERT", "DELETE"].includes(p.label)) && <p className="dim review-note">MySQL commits every ALTER and CREATE INDEX as it runs. If one fails, the ones before it stay applied.</p>}
         </div>
 
         <div className="dialog-foot review-foot">
           <span className="dim">
-            {count} of {changes.length} {changes.length === 1 ? "change" : "changes"} selected
+            {count} of {changes.length} {changes.length === 1 ? noun : `${noun}s`} selected
           </span>
           <div className="grow" />
           <button type="button" className="btn" disabled={applying} onClick={onBack}>
             Back to editing
           </button>
           <button ref={applyRef} type="button" className="btn primary" disabled={!canApply} onClick={() => void apply()}>
-            {applying ? "Applying…" : `Apply ${count} ${count === 1 ? "change" : "changes"}`}
+            {applying ? "Applying…" : `Apply ${count} ${count === 1 ? noun : `${noun}s`}`}
           </button>
         </div>
       </div>
     </div>
+  );
+}
+
+/** The row an update or delete will touch, as it is in the database now. */
+function CurrentRowLine({ row, insert }: { row: CurrentRow | null; insert: boolean }) {
+  if (insert) return <span className="dim">Adds a new row.</span>;
+  if (!row || !row.row) return <span className="dim review-missing">No row matches now. It may have been changed or deleted.</span>;
+  const shown = row.columns.slice(0, 8).map((c, i) => `${c} = ${row.row![i] === null ? "NULL" : String(row.row![i])}`);
+  return (
+    <span className="dim review-current">
+      Now: {shown.join(" · ")}
+      {row.columns.length > 8 ? " …" : ""}
+    </span>
   );
 }

@@ -141,11 +141,11 @@ pub struct ApplyReport {
     pub note: Option<String>,
 }
 
-fn invalid<T>(msg: impl Into<String>) -> AppResult<T> {
+pub(super) fn invalid<T>(msg: impl Into<String>) -> AppResult<T> {
     Err(AppError::Invalid(msg.into()))
 }
 
-fn check_name(what: &str, name: &str) -> AppResult<()> {
+pub(super) fn check_name(what: &str, name: &str) -> AppResult<()> {
     if name.trim().is_empty() {
         return invalid(format!("{what} cannot be empty"));
     }
@@ -238,16 +238,19 @@ pub fn check_fragment(what: &str, s: &str) -> AppResult<()> {
     Ok(())
 }
 
-fn literal(driver: Driver, s: &str) -> String {
+/// A string literal for `driver`. MySQL always treats the backslash as an
+/// escape. PostgreSQL only does when `standard_conforming_strings` is off, so
+/// a value with a backslash uses the `E''` form, which escapes it either way.
+pub(super) fn literal(driver: Driver, s: &str) -> String {
     let doubled = s.replace('\'', "''");
     match driver {
-        // MySQL treats the backslash as an escape in string literals.
         Driver::Mysql => format!("'{}'", doubled.replace('\\', "\\\\")),
+        Driver::Postgres if s.contains('\\') => format!("E'{}'", doubled.replace('\\', "\\\\")),
         _ => format!("'{doubled}'"),
     }
 }
 
-fn q(driver: Driver, name: &str) -> String {
+pub(super) fn q(driver: Driver, name: &str) -> String {
     match driver {
         Driver::Postgres => qi(name),
         Driver::Mysql => mysql::quote_ident(name),
@@ -255,7 +258,7 @@ fn q(driver: Driver, name: &str) -> String {
     }
 }
 
-fn qualified(driver: Driver, schema: &str, table: &str) -> String {
+pub(super) fn qualified(driver: Driver, schema: &str, table: &str) -> String {
     match driver {
         Driver::Sqlite => q(driver, table),
         _ => format!("{}.{}", q(driver, schema), q(driver, table)),
@@ -903,7 +906,7 @@ fn outcomes(planned: &[Planned]) -> Vec<StatementOutcome> {
 }
 
 macro_rules! run_on {
-    ($pool:expr, $planned:expr, $one_tx:expr, $begin:expr) => {{
+    ($pool:expr, $planned:expr, $one_tx:expr, $begin:expr, $mysql:expr) => {{
         let planned: &[Planned] = $planned;
         let mut report = ApplyReport {
             statements: outcomes(planned),
@@ -921,7 +924,16 @@ macro_rules! run_on {
                 .execute(&mut *conn)
                 .await
             {
-                Ok(_) => report.statements[i].ran = true,
+                Ok(done) => {
+                    match super::edit::row_count_problem(&p.label, done.rows_affected(), $mysql) {
+                        None => report.statements[i].ran = true,
+                        Some(problem) => {
+                            report.statements[i].error = Some(problem);
+                            failed = true;
+                            break;
+                        }
+                    }
+                }
                 Err(e) => {
                     report.statements[i].error = Some(e.to_string());
                     failed = true;
@@ -953,7 +965,7 @@ pub async fn apply_pg(pool: &PgPool, planned: &[Planned], one_tx: bool) -> AppRe
             "CREATE INDEX CONCURRENTLY cannot run inside a transaction. Turn off \"Run as one transaction\" or drop CONCURRENTLY.",
         );
     }
-    Ok(run_on!(pool, planned, one_tx, "BEGIN"))
+    Ok(run_on!(pool, planned, one_tx, "BEGIN", false))
 }
 
 pub async fn apply_sqlite(
@@ -961,18 +973,28 @@ pub async fn apply_sqlite(
     planned: &[Planned],
     one_tx: bool,
 ) -> AppResult<ApplyReport> {
-    Ok(run_on!(pool, planned, one_tx, "BEGIN"))
+    Ok(run_on!(pool, planned, one_tx, "BEGIN", false))
 }
 
 /// MySQL commits every ALTER and CREATE INDEX as it runs, so a transaction
-/// would not undo anything. They run one by one and the report says so.
+/// would not undo those: they run one by one and the report says so. Row edits
+/// (InnoDB) do run in a transaction when asked.
 pub async fn apply_mysql(
     pool: &MySqlPool,
     planned: &[Planned],
     one_tx: bool,
 ) -> AppResult<ApplyReport> {
-    let mut report = run_on!(pool, planned, false, "");
-    if one_tx && planned.len() > 1 {
+    let only_rows = planned
+        .iter()
+        .all(|p| matches!(p.label.as_str(), "UPDATE" | "INSERT" | "DELETE"));
+    let mut report = run_on!(
+        pool,
+        planned,
+        one_tx && only_rows,
+        "START TRANSACTION",
+        true
+    );
+    if one_tx && !only_rows && planned.len() > 1 {
         report.note = Some("MySQL commits each statement on its own, so statements that ran before a failure stay applied.".into());
     }
     Ok(report)
@@ -2078,5 +2100,388 @@ mod tests {
             !d.columns.iter().any(|c| c.name == "name")
                 && !d.indexes.iter().any(|i| i.name == "c_tier")
         );
+    }
+
+    // ---- row edits ----
+
+    use crate::db::edit::{RowEdit, Value, plan_edits};
+
+    fn val(c: &str, v: Option<&str>) -> Value {
+        Value {
+            column: c.into(),
+            value: v.map(str::to_string),
+        }
+    }
+
+    /// Insert, update and delete through the planner, then a failing batch that must change nothing.
+    async fn exercise_edits(db: &crate::db::Db, driver: Driver, schema: &str, table: &str) {
+        let id = |n: &str| vec![val("id", Some(n))];
+        let existing = db.table_detail(schema, table).await.unwrap();
+        let edits = vec![
+            RowEdit::Insert {
+                values: vec![val("id", Some("1")), val("name", Some("it's \\ me"))],
+            },
+            RowEdit::Insert {
+                values: vec![val("id", Some("2")), val("name", None)],
+            },
+            RowEdit::Update {
+                key: id("2"),
+                set: vec![val("name", Some("two"))],
+            },
+            RowEdit::Delete { key: id("1") },
+        ];
+        let planned = plan_edits(driver, schema, table, &existing, &edits).unwrap();
+        let r = db.apply_planned(&planned, true).await.unwrap();
+        assert!(r.committed, "{r:?}");
+        let q = |sql: String| async move {
+            match db.run(&sql, 10).await {
+                crate::db::QueryRun::Ok { result } => result.rows,
+                crate::db::QueryRun::Error { error } => panic!("{}", error.message),
+            }
+        };
+        let qt = crate::db::change::qualified(driver, schema, table);
+        let rows = q(format!("SELECT id, name FROM {qt} ORDER BY id")).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][1].as_str(), Some("two"));
+
+        // The odd value survives a round trip.
+        let p = plan_edits(
+            driver,
+            schema,
+            table,
+            &existing,
+            &[RowEdit::Update {
+                key: id("2"),
+                set: vec![val("name", Some("it's \\ me"))],
+            }],
+        )
+        .unwrap();
+        assert!(db.apply_planned(&p, true).await.unwrap().committed);
+        let rows = q(format!("SELECT name FROM {qt} WHERE id = 2")).await;
+        assert_eq!(rows[0][0].as_str(), Some("it's \\ me"));
+
+        // A delete of a row that is gone fails, and the earlier statement in the batch is undone.
+        let bad = plan_edits(
+            driver,
+            schema,
+            table,
+            &existing,
+            &[
+                RowEdit::Insert {
+                    values: vec![val("id", Some("3")), val("name", Some("x"))],
+                },
+                RowEdit::Delete { key: id("999") },
+            ],
+        )
+        .unwrap();
+        let r = db.apply_planned(&bad, true).await.unwrap();
+        assert!(
+            r.rolled_back && r.statements[1].error.as_deref().unwrap().contains("no row"),
+            "{r:?}"
+        );
+        assert_eq!(
+            q(format!("SELECT id FROM {qt}")).await.len(),
+            1,
+            "the insert was rolled back"
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_row_edits() {
+        let pool = crate::db::sqlite::open_memory().await.unwrap();
+        sqlx::query("CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        exercise_edits(
+            &crate::db::Db::Sqlite(pool),
+            Driver::Sqlite,
+            "main",
+            "people",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn live_postgres_row_edits() {
+        let Ok(host) = std::env::var("RECORDPRO_TEST_PG_HOST") else {
+            return;
+        };
+        let var = |k: &str, d: &str| {
+            std::env::var(format!("RECORDPRO_TEST_PG_{k}")).unwrap_or_else(|_| d.into())
+        };
+        let mut c = crate::config::ConnectionConfig::sqlite(
+            "pg-edit".into(),
+            "pg-edit".into(),
+            String::new(),
+        );
+        c.driver = Driver::Postgres;
+        c.file = None;
+        c.host = host;
+        c.port = var("PORT", "5432").parse().unwrap();
+        c.user = var("USER", "postgres");
+        c.database = var("DB", "postgres");
+        let pool = crate::db::postgres::connect(
+            &c,
+            std::env::var("RECORDPRO_TEST_PG_PASSWORD").ok().as_deref(),
+            None,
+        )
+        .await
+        .unwrap();
+        for s in [
+            "DROP SCHEMA IF EXISTS rp_edit CASCADE",
+            "CREATE SCHEMA rp_edit",
+            "CREATE TABLE rp_edit.people (id bigint PRIMARY KEY, name text)",
+        ] {
+            sqlx::raw_sql(AssertSqlSafe(s.to_string()))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        exercise_edits(
+            &crate::db::Db::Postgres(pool),
+            Driver::Postgres,
+            "rp_edit",
+            "people",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn live_mysql_row_edits() {
+        let Ok(host) = std::env::var("RECORDPRO_TEST_MYSQL_HOST") else {
+            return;
+        };
+        let var = |k: &str, d: &str| {
+            std::env::var(format!("RECORDPRO_TEST_MYSQL_{k}")).unwrap_or_else(|_| d.into())
+        };
+        let mut c = crate::config::ConnectionConfig::sqlite(
+            "my-edit".into(),
+            "my-edit".into(),
+            String::new(),
+        );
+        c.driver = Driver::Mysql;
+        c.file = None;
+        c.host = host;
+        c.port = var("PORT", "3306").parse().unwrap();
+        c.user = var("USER", "root");
+        c.database = var("DB", "rp_test");
+        let db_name = c.database.clone();
+        let pool = crate::db::mysql::connect(
+            &c,
+            std::env::var("RECORDPRO_TEST_MYSQL_PASSWORD")
+                .ok()
+                .filter(|p| !p.is_empty())
+                .as_deref(),
+            None,
+        )
+        .await
+        .unwrap();
+        for s in [
+            "DROP TABLE IF EXISTS rp_people",
+            "CREATE TABLE rp_people (id BIGINT PRIMARY KEY, name VARCHAR(40)) ENGINE=InnoDB",
+        ] {
+            sqlx::raw_sql(AssertSqlSafe(s.to_string()))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        exercise_edits(
+            &crate::db::Db::MySql(pool),
+            Driver::Mysql,
+            &db_name,
+            "rp_people",
+        )
+        .await;
+    }
+
+    // ---- live: constraints, drops, renames ----
+
+    async fn exercise_destructive(
+        db: &crate::db::Db,
+        driver: Driver,
+        schema: &str,
+        table: &str,
+        parent: &str,
+    ) {
+        let existing = db.table_detail(schema, table).await.unwrap();
+        let mut refs = RefColumns::new();
+        refs.insert(
+            crate::db::change::ref_key(driver, Some(schema), schema, parent),
+            vec!["id".into()],
+        );
+        let mut c = col("parent_id", "bigint");
+        c.check = Some("parent_id > 0".into());
+        let mut r = fk(parent, "id");
+        r.schema = Some(schema.into());
+        r.on_delete = Some("cascade".into());
+        c.references = Some(r);
+        let planned = plan(
+            driver,
+            schema,
+            table,
+            &existing,
+            &[
+                Change::AddColumn(c),
+                Change::AddIndex(index("t_name_idx", &["name"])),
+            ],
+            &refs,
+        )
+        .unwrap();
+        let rep = db.apply_planned(&planned, true).await.unwrap();
+        assert!(rep.committed, "{rep:?}");
+        let d = db.table_detail(schema, table).await.unwrap();
+        assert!(
+            d.foreign_keys
+                .iter()
+                .any(|f| f.to_table == parent && f.on_delete.to_uppercase().contains("CASCADE")),
+            "{:?}",
+            d.foreign_keys
+        );
+        assert!(
+            !d.checks.is_empty() || driver == Driver::Mysql,
+            "the CHECK exists"
+        );
+
+        // Rename, drop the index, drop the column: each is destructive.
+        let mut steps = vec![Change::RenameColumn {
+            from: "name".into(),
+            to: "label".into(),
+        }];
+        steps.insert(
+            0,
+            Change::DropIndex {
+                name: "t_name_idx".into(),
+            },
+        );
+        if driver == Driver::Postgres {
+            steps.push(Change::SetType {
+                name: "label".into(),
+                data_type: "varchar(50)".into(),
+                using: None,
+            });
+        }
+        // MySQL keeps an index (and the foreign key) on parent_id, which must be dropped first.
+        let dropped_fk_column = driver != Driver::Mysql;
+        if dropped_fk_column {
+            steps.push(Change::DropColumn {
+                name: "parent_id".into(),
+            });
+        }
+        let planned = plan(driver, schema, table, &d, &steps, &refs).unwrap();
+        assert!(planned.iter().all(|p| p.destructive));
+        let rep = db.apply_planned(&planned, true).await.unwrap();
+        assert!(rep.committed, "{rep:?}");
+        let d = db.table_detail(schema, table).await.unwrap();
+        let names: Vec<_> = d.columns.iter().map(|c| c.name.as_str()).collect();
+        assert!(
+            names.contains(&"label")
+                && !names.contains(&"name")
+                && names.contains(&"parent_id") != dropped_fk_column,
+            "{names:?}"
+        );
+        assert!(!d.indexes.iter().any(|i| i.name == "t_name_idx"));
+        if driver == Driver::Postgres {
+            assert!(
+                d.columns
+                    .iter()
+                    .find(|c| c.name == "label")
+                    .unwrap()
+                    .data_type
+                    .contains("character varying")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn live_postgres_destructive() {
+        let Ok(host) = std::env::var("RECORDPRO_TEST_PG_HOST") else {
+            return;
+        };
+        let var = |k: &str, d: &str| {
+            std::env::var(format!("RECORDPRO_TEST_PG_{k}")).unwrap_or_else(|_| d.into())
+        };
+        let mut c =
+            crate::config::ConnectionConfig::sqlite("pg-d".into(), "pg-d".into(), String::new());
+        c.driver = Driver::Postgres;
+        c.file = None;
+        c.host = host;
+        c.port = var("PORT", "5432").parse().unwrap();
+        c.user = var("USER", "postgres");
+        c.database = var("DB", "postgres");
+        let pool = crate::db::postgres::connect(
+            &c,
+            std::env::var("RECORDPRO_TEST_PG_PASSWORD").ok().as_deref(),
+            None,
+        )
+        .await
+        .unwrap();
+        for s in [
+            "DROP SCHEMA IF EXISTS rp_destroy CASCADE",
+            "CREATE SCHEMA rp_destroy",
+            "CREATE TABLE rp_destroy.parent (id bigint PRIMARY KEY)",
+            "CREATE TABLE rp_destroy.t (id bigint PRIMARY KEY, name text)",
+        ] {
+            sqlx::raw_sql(AssertSqlSafe(s.to_string()))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        exercise_destructive(
+            &crate::db::Db::Postgres(pool),
+            Driver::Postgres,
+            "rp_destroy",
+            "t",
+            "parent",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn live_mysql_destructive() {
+        let Ok(host) = std::env::var("RECORDPRO_TEST_MYSQL_HOST") else {
+            return;
+        };
+        let var = |k: &str, d: &str| {
+            std::env::var(format!("RECORDPRO_TEST_MYSQL_{k}")).unwrap_or_else(|_| d.into())
+        };
+        let mut c =
+            crate::config::ConnectionConfig::sqlite("my-d".into(), "my-d".into(), String::new());
+        c.driver = Driver::Mysql;
+        c.file = None;
+        c.host = host;
+        c.port = var("PORT", "3306").parse().unwrap();
+        c.user = var("USER", "root");
+        c.database = var("DB", "rp_test");
+        let db_name = c.database.clone();
+        let pool = crate::db::mysql::connect(
+            &c,
+            std::env::var("RECORDPRO_TEST_MYSQL_PASSWORD")
+                .ok()
+                .filter(|p| !p.is_empty())
+                .as_deref(),
+            None,
+        )
+        .await
+        .unwrap();
+        for s in [
+            "DROP TABLE IF EXISTS rp_dt",
+            "DROP TABLE IF EXISTS rp_dparent",
+            "CREATE TABLE rp_dparent (id BIGINT PRIMARY KEY) ENGINE=InnoDB",
+            "CREATE TABLE rp_dt (id BIGINT PRIMARY KEY, name VARCHAR(40)) ENGINE=InnoDB",
+        ] {
+            sqlx::raw_sql(AssertSqlSafe(s.to_string()))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        exercise_destructive(
+            &crate::db::Db::MySql(pool),
+            Driver::Mysql,
+            &db_name,
+            "rp_dt",
+            "rp_dparent",
+        )
+        .await;
     }
 }

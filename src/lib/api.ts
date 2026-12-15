@@ -272,6 +272,22 @@ export interface ChangeType {
 
 export type Change = AddColumn | AddIndex | DropColumn | DropIndex | RenameColumn | ChangeType;
 
+export interface Value {
+  column: string;
+  /** `null` is NULL. */
+  value: string | null;
+}
+
+export type RowEdit =
+  | { kind: "update"; key: Value[]; set: Value[] }
+  | { kind: "insert"; values: Value[] }
+  | { kind: "delete"; key: Value[] };
+
+export interface CurrentRow {
+  columns: string[];
+  row: Cell[] | null;
+}
+
 export interface Planned {
   sql: string;
   label: string;
@@ -320,6 +336,11 @@ export const api = {
     invoke<Planned[]>("preview_changes", { id, schema, table, changes }),
   applyChanges: (id: string, schema: string, table: string, changes: Change[], oneTransaction: boolean, confirmDestructive: boolean) =>
     invoke<ApplyReport>("apply_changes", { id, schema, table, changes, oneTransaction, confirmDestructive }),
+  previewEdits: (id: string, schema: string, table: string, edits: RowEdit[]) => invoke<Planned[]>("preview_edits", { id, schema, table, edits }),
+  applyEdits: (id: string, schema: string, table: string, edits: RowEdit[], oneTransaction: boolean) =>
+    invoke<ApplyReport>("apply_edits", { id, schema, table, edits, oneTransaction }),
+  editCurrentRows: (id: string, schema: string, table: string, edits: RowEdit[]) =>
+    invoke<(CurrentRow | null)[]>("edit_current_rows", { id, schema, table, edits }),
   /** `console` pins one connection to that console, so BEGIN and SET last between runs. */
   runQuery: (id: string, sql: string, console?: string) => invoke<QueryRun>("run_query", { id, sql, console: console ?? null }),
   endSession: (id: string, console: string) => invoke<void>("end_session", { id, console }),
