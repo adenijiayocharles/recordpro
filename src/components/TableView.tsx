@@ -125,13 +125,13 @@ export function TableView({ conn, schema, table, active, onStatus }: Props) {
             Try again
           </button>
         </div>
-      ) : page && page.total === 0 ? (
-        <div className="grid-message">
-          <strong>{table.name} is empty</strong>
-          <span>This {table.kind} has no rows.</span>
-        </div>
       ) : (
-        <div className={"grid-wrap" + (loading ? " loading" : "")} aria-busy={loading}>
+        <div className={"grid-wrap" + (loading ? " loading" : "")} aria-busy={loading} style={{ position: "relative" }}>
+          {page && page.total === 0 && (
+            <p className="results-empty overlay-note">
+              {table.name} has no rows.
+            </p>
+          )}
           {page && (
             <DataGrid
               columns={table.columns}
