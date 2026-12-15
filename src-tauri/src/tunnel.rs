@@ -8,9 +8,10 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 
@@ -117,6 +118,46 @@ fn free_local_port() -> AppResult<u16> {
     Ok(listener.local_addr()?.port())
 }
 
+/// Process ids listening on a loopback TCP port, or `None` if they cannot be
+/// found out (no `lsof`).
+async fn listeners_on(port: u16) -> Option<Vec<u32>> {
+    let out = Command::new("lsof")
+        .args([
+            "-nP",
+            "-t",
+            "-sTCP:LISTEN",
+            &format!("-iTCP@127.0.0.1:{port}"),
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    // lsof exits 1 when nothing matches, which is an answer, not a failure.
+    if !out.status.success() && out.status.code() != Some(1) {
+        return None;
+    }
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .collect(),
+    )
+}
+
+/// Whether `ssh_pid` is the only thing listening on `port`. The port was free
+/// when we picked it, but another local process could have taken it before ssh
+/// bound it; connecting to that process would hand it the database password.
+/// ssh itself exits on a failed bind (`ExitOnForwardFailure`), so this guards
+/// the narrow case where both end up listening.
+fn only_listener(found: Option<Vec<u32>>, ssh_pid: Option<u32>) -> bool {
+    match (found, ssh_pid) {
+        (Some(pids), Some(me)) => !pids.is_empty() && pids.iter().all(|p| *p == me),
+        // Cannot tell: rely on ssh's own bind check.
+        _ => true,
+    }
+}
+
 pub async fn open(
     ssh: &SshConfig,
     remote_host: &str,
@@ -152,19 +193,40 @@ pub async fn open(
         .spawn()
         .map_err(|e| AppError::Tunnel(format!("could not run ssh: {e}")))?;
 
-    // Wait for the forward to accept connections, or for ssh to give up.
+    // Keep draining ssh's stderr while it runs, so the pipe never fills; the
+    // text is kept (capped) for the error message if ssh gives up.
+    let stderr = child.stderr.take().expect("stderr is piped");
+    let log = Arc::new(Mutex::new(String::new()));
+    {
+        let log = Arc::clone(&log);
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let mut log = log.lock().unwrap();
+                if log.len() < 8192 {
+                    log.push_str(&line);
+                    log.push('\n');
+                }
+            }
+        });
+    }
+
     let deadline = Instant::now() + Duration::from_secs(connect_timeout + 5);
     loop {
         if let Some(status) = child.try_wait()? {
-            let mut stderr = String::new();
-            if let Some(mut pipe) = child.stderr.take() {
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(1), pipe.read_to_string(&mut stderr))
-                        .await;
-            }
-            return Err(AppError::Tunnel(describe_failure(&stderr, status.code())));
+            // Let the reader finish what ssh wrote before it exited.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let text = log.lock().unwrap().clone();
+            return Err(AppError::Tunnel(describe_failure(&text, status.code())));
         }
         if TcpStream::connect(("127.0.0.1", local_port)).await.is_ok() {
+            // The probe above opened and closed a connection to whoever is
+            // listening, so check who that is before anything real is sent.
+            if !only_listener(listeners_on(local_port).await, child.id()) {
+                return Err(AppError::Tunnel(format!(
+                    "port {local_port} on this machine is in use by another program; not using it. Try again."
+                )));
+            }
             return Ok(Tunnel {
                 _child: child,
                 local_port,
@@ -271,6 +333,38 @@ mod tests {
     }
 
     #[test]
+    fn only_ssh_may_be_listening() {
+        assert!(only_listener(Some(vec![42]), Some(42)));
+        assert!(
+            !only_listener(Some(vec![42, 7]), Some(42)),
+            "a second listener is refused"
+        );
+        assert!(
+            !only_listener(Some(vec![7]), Some(42)),
+            "someone else's listener is refused"
+        );
+        assert!(!only_listener(Some(vec![]), Some(42)));
+        assert!(
+            only_listener(None, Some(42)),
+            "no lsof: rely on ssh's bind check"
+        );
+    }
+
+    #[tokio::test]
+    async fn lsof_finds_a_listener_by_pid() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let found = listeners_on(port).await;
+        if let Some(pids) = found {
+            assert_eq!(pids, vec![std::process::id()]);
+        }
+        drop(l);
+        if let Some(pids) = listeners_on(port).await {
+            assert!(pids.is_empty());
+        }
+    }
+
+    #[test]
     fn failure_text_is_the_last_real_line() {
         let text = "Warning: Permanently added 'x' to the list of known hosts.\ndeploy@x: Permission denied (publickey).\n";
         assert_eq!(
@@ -317,5 +411,46 @@ mod tests {
         };
         assert!(err.starts_with("SSH tunnel: "), "{err}");
         assert!(started.elapsed() < Duration::from_secs(8));
+    }
+
+    /// Needs a real sshd: set RECORDPRO_TEST_SSH_PORT and RECORDPRO_TEST_SSH_KEY
+    /// (a key it accepts for the current user). Forwards to the sshd itself and
+    /// reads its banner back through the tunnel.
+    #[tokio::test]
+    async fn live_tunnel_forwards_to_the_remote_side() {
+        use tokio::io::AsyncReadExt;
+        let (Ok(port), Ok(key)) = (
+            std::env::var("RECORDPRO_TEST_SSH_PORT"),
+            std::env::var("RECORDPRO_TEST_SSH_KEY"),
+        ) else {
+            return;
+        };
+        let port: u16 = port.parse().unwrap();
+        let mut cfg = ssh(SshAuth::Key);
+        cfg.host = "127.0.0.1".into();
+        cfg.port = port;
+        cfg.user = std::env::var("USER").unwrap();
+        cfg.key_file = Some(key);
+        let dir = tempfile::tempdir().unwrap();
+        let t = open(&cfg, "127.0.0.1", port, None, dir.path(), 10)
+            .await
+            .expect("tunnel opens");
+        assert_ne!(t.local_port, 0);
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", t.local_port))
+            .await
+            .unwrap();
+        let mut buf = [0u8; 8];
+        s.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf[..4], b"SSH-", "the banner came through the tunnel");
+
+        // Dropping the tunnel closes the forward.
+        let p = t.local_port;
+        drop(t);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(
+            tokio::net::TcpStream::connect(("127.0.0.1", p))
+                .await
+                .is_err()
+        );
     }
 }
