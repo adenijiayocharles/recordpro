@@ -1631,7 +1631,6 @@ button.seg:hover:not(.active) {
 .row-gap { display: flex; gap: 8px; }
 .btn.apply { margin-left: auto; }
 
-.structure { flex: 1; min-height: 0; overflow: auto; padding: 4px 0 24px; }
 .section-h { display: flex; align-items: center; gap: 8px; margin: 18px 16px 8px; font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-3); }
 .info-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .info-table th { position: sticky; top: 0; text-align: left; font-weight: 500; font-size: 12px; color: var(--text-3); background: var(--panel-2); padding: 6px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
@@ -1710,3 +1709,47 @@ button.seg:hover:not(.active) {
 .diagram-stage .diagram-canvas { flex: 1; }
 .diagram-stage .legend { position: absolute; left: 12px; bottom: 12px; float: none; margin: 0; }
 .plan-table td { vertical-align: middle; }
+
+/* Structure, as in the design's Table structure screen */
+.st-layout { flex: 1; min-height: 0; display: flex; flex-wrap: wrap; overflow: auto; }
+.st-main { flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; gap: 22px; padding: 18px 20px 24px; box-sizing: border-box; }
+.st-section { display: flex; flex-direction: column; gap: 8px; }
+.st-sh { display: flex; align-items: baseline; gap: 8px; }
+.st-sh h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.st-sh span { color: var(--text-3); font-size: 12px; }
+.st-scroll { overflow-x: auto; }
+table.st { width: 100%; min-width: 700px; border-collapse: separate; border-spacing: 0; overflow: clip; font-size: 12px; border: 1px solid var(--line); border-radius: 8px; }
+table.st th, table.st td { padding: 8px 12px; text-align: left; border-bottom: 1px solid #1e222a; vertical-align: middle; user-select: text; }
+table.st thead th { background: #181c23; color: var(--text-3); font-weight: 500; border-bottom: 1px solid var(--line); white-space: nowrap; }
+table.st tbody tr:last-child th, table.st tbody tr:last-child td { border-bottom: none; }
+table.st .r { text-align: right; } table.st .c { text-align: center; }
+table.st th.idx { padding: 8px 10px; color: #7d8491; font-weight: 400; }
+table.st td.name { color: var(--text); }
+table.st td.type { color: #7dcfff; }
+table.st .st-comment { color: var(--text-3); }
+table.mono-body tbody { font-family: "JetBrains Mono", ui-monospace, monospace; }
+table.st th.plain { color: var(--text); font-weight: 400; }
+table.st td.soft { color: #c4c9d2; }
+table.st td.from { color: #7aa2f7; }
+.st-name { display: flex; align-items: center; gap: 8px; }
+.st-name svg { flex: none; }
+.st-muted { color: #7d8491; }
+.st-yes { color: #6ee7a0; }
+.st-yes svg { vertical-align: -2px; }
+.st-neutral { color: #c4c9d2; } .st-str { color: #9ece6a; } .st-num { color: #ff9e64; } .st-call { color: #7dcfff; }
+.st-badge { display: inline-block; margin-right: 4px; padding: 1px 6px; border: 1px solid var(--line-2); border-radius: 4px; color: #c4c9d2; font-size: 11px; }
+.st-badge.pk { border-color: #5a4a2a; color: #e0af68; }
+.st-empty { margin: 0; color: var(--text-3); }
+.st-aside { flex: 1 1 320px; max-width: 420px; box-sizing: border-box; border-left: 1px solid var(--line); background: var(--panel-2); padding: 18px 20px; display: flex; flex-direction: column; gap: 16px; }
+.st-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.st-tile { display: flex; flex-direction: column; gap: 2px; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+.st-tile span:first-child { font-size: 12px; color: var(--text-3); }
+.st-tile .mono { font-size: 14px; overflow-wrap: anywhere; }
+.st-block { display: flex; flex-direction: column; gap: 6px; }
+.st-block p { margin: 0; line-height: 20px; color: #c4c9d2; user-select: text; }
+.st-label { font-size: 12px; color: var(--text-3); }
+.st-label-row { display: flex; align-items: center; justify-content: space-between; }
+.st-pending { padding: 1px 8px; border-radius: 10px; background: #3a2c12; color: #f5c46b; font-size: 12px; }
+.st-code { display: block; padding: 10px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; font: 12px/1.6 "JetBrains Mono", ui-monospace, monospace; white-space: pre-wrap; user-select: text; }
+.toolbar .toolbar-gap { flex: 1 1 16px; }
+.btn.primary-lite { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }

@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api, errorMessage, type ForeignKey, type TableDetail } from "../lib/api";
-import { formatBytes } from "../lib/schemaTools";
+import { KINDS, kindOf } from "../lib/columnKind";
+import { formatBytes, tokenize } from "../lib/schemaTools";
+import { Icon, PATHS } from "./Icon";
 import type { Conn } from "../lib/types";
 
 interface Props {
@@ -13,12 +15,63 @@ interface Props {
 
 const fmt = (n: number) => n.toLocaleString("en-US");
 
-function KeyTag({ k }: { k: string }) {
-  return <span className={`key-tag key-${k.toLowerCase()}`}>{k}</span>;
+/** Defaults are coloured like the design: text green, numbers orange, calls blue, generated values neutral. */
+function DefaultCell({ value, generated }: { value: string | null; generated: string | null }) {
+  if (value == null) {
+    return generated ? <span className="st-neutral">{generated}</span> : <span className="st-muted">—</span>;
+  }
+  const cls = /^'/.test(value) ? "st-str" : /^-?[0-9.]+$/.test(value) ? "st-num" : /\(/.test(value) ? "st-call" : "st-neutral";
+  return <span className={cls}>{value}</span>;
 }
 
-function fkText(fk: ForeignKey, side: "from" | "to") {
-  return side === "from" ? `${fk.from_table}(${fk.from_columns.join(", ")})` : `${fk.to_table}(${fk.to_columns.join(", ")})`;
+function Tick({ label }: { label: string }) {
+  return (
+    <span className="st-yes" role="img" aria-label={label}>
+      <Icon d={PATHS.check} size={14} width={2.5} />
+    </span>
+  );
+}
+
+function Badge({ k }: { k: string }) {
+  return <span className={"st-badge" + (k === "PK" ? " pk" : "")}>{k}</span>;
+}
+
+function Section({ id, title, count, children }: { id: string; title: string; count: string; children: ReactNode }) {
+  return (
+    <section aria-labelledby={id} className="st-section">
+      <div className="st-sh">
+        <h2 id={id}>{title}</h2>
+        <span>{count}</span>
+      </div>
+      <div className="st-scroll">{children}</div>
+    </section>
+  );
+}
+
+function Code({ text }: { text: string }) {
+  return (
+    <code className="st-code">
+      {text.split("\n").map((line, i) => (
+        <div key={i}>
+          {tokenize(line).map((t, j) => (
+            <span key={j} className={`tk-${t.kind}`}>
+              {t.text}
+            </span>
+          ))}
+          {line === "" && " "}
+        </div>
+      ))}
+    </code>
+  );
+}
+
+function relative(iso: string): string {
+  const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (!Number.isFinite(mins)) return iso;
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  if (mins < 1440) return `${Math.round(mins / 60)} h ago`;
+  return `${Math.round(mins / 1440)} d ago`;
 }
 
 export function StructureView({ conn, schema, table, reloads, onLoaded }: Props) {
@@ -56,153 +109,154 @@ export function StructureView({ conn, schema, table, reloads, onLoaded }: Props)
   if (!detail) return <p className="results-empty">Reading structure…</p>;
 
   const { stats } = detail;
-  const facts: [string, string][] = [
+  const tiles: [string, string][] = [
     ["Rows (est.)", stats.rows_estimate == null ? "—" : fmt(stats.rows_estimate)],
     ["Total size", formatBytes(stats.total_bytes)],
   ];
-  if (stats.owner) facts.push(["Owner", stats.owner]);
-  if (stats.last_analyzed) facts.push(["Last analyzed", new Date(stats.last_analyzed).toLocaleString()]);
-  if (stats.comment) facts.push(["Comment", stats.comment]);
+  if (stats.owner) tiles.push(["Owner", stats.owner]);
+  if (stats.last_analyzed) tiles.push(["Last analyzed", relative(stats.last_analyzed)]);
 
   return (
-    <div className="structure">
-      <section aria-labelledby="st-cols">
-        <h2 id="st-cols" className="section-h">
-          Columns <span className="count">{detail.columns.length}</span>
-        </h2>
-        <table className="info-table">
-          <thead>
-            <tr>
-              <th className="num">#</th>
-              <th>Name</th>
-              <th>Type</th>
-              <th>Not null</th>
-              <th>Default</th>
-              <th>Key</th>
-              <th>Comment</th>
-            </tr>
-          </thead>
-          <tbody>
-            {detail.columns.map((c, i) => (
-              <tr key={c.name}>
-                <td className="num dim">{i + 1}</td>
-                <td className="mono strong">{c.name}</td>
-                <td className="mono type">{c.data_type || "—"}</td>
-                <td>{c.not_null ? "yes" : <span className="dim">no</span>}</td>
-                <td className="mono">
-                  {c.default ?? (c.generated ? <span className="dim">{c.generated}</span> : <span className="dim">—</span>)}
-                </td>
-                <td className="keys">{c.keys.map((k) => <KeyTag key={k} k={k} />)}</td>
-                <td className="dim">{c.comment ?? ""}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </section>
-
-      <section aria-labelledby="st-idx">
-        <h2 id="st-idx" className="section-h">
-          Indexes <span className="count">{detail.indexes.length}</span>
-        </h2>
-        {detail.indexes.length === 0 ? (
-          <p className="dim pad">No indexes.</p>
-        ) : (
-          <table className="info-table">
+    <div className="st-layout">
+      <div className="st-main">
+        <Section id="st-cols" title="Columns" count={String(detail.columns.length)}>
+          <table className="st">
             <thead>
               <tr>
-                <th>Name</th>
-                <th>Columns</th>
-                <th>Method</th>
-                <th>Unique</th>
-                <th className="num">Size</th>
+                <th scope="col" className="r" style={{ width: "4%" }}>#</th>
+                <th scope="col" style={{ width: "18%" }}>Name</th>
+                <th scope="col" style={{ width: "12%" }}>Type</th>
+                <th scope="col" className="c" style={{ width: "7%" }}>Not null</th>
+                <th scope="col" style={{ width: "17%" }}>Default</th>
+                <th scope="col" style={{ width: "9%" }}>Key</th>
+                <th scope="col" style={{ width: "30%" }}>Comment</th>
               </tr>
             </thead>
             <tbody>
-              {detail.indexes.map((ix) => (
-                <tr key={ix.name}>
-                  <td className="mono strong">
-                    {ix.name} {ix.primary && <KeyTag k="PK" />}
-                  </td>
-                  <td className="mono">{ix.columns.join(", ")}</td>
-                  <td className="mono">{ix.method}</td>
-                  <td>{ix.unique ? "yes" : <span className="dim">no</span>}</td>
-                  <td className="num">{formatBytes(ix.size_bytes)}</td>
-                </tr>
-              ))}
+              {detail.columns.map((c, i) => {
+                const k = KINDS[kindOf(c.name, c.data_type)];
+                return (
+                  <tr key={c.name}>
+                    <th scope="row" className="r idx">{i + 1}</th>
+                    <td className="mono name">
+                      <span className="st-name">
+                        <Icon d={k.path} size={14} color={k.color} />
+                        {c.name}
+                      </span>
+                    </td>
+                    <td className="mono type">{c.data_type || "—"}</td>
+                    <td className="c">{c.not_null ? <Tick label="Yes" /> : <span className="st-muted">—</span>}</td>
+                    <td className="mono">
+                      <DefaultCell value={c.default} generated={c.generated} />
+                    </td>
+                    <td>
+                      {c.keys.map((key) => (
+                        <Badge key={key} k={key} />
+                      ))}
+                    </td>
+                    <td className="st-comment">{c.comment}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
+        </Section>
+
+        <Section id="st-idx" title="Indexes" count={String(detail.indexes.length)}>
+          {detail.indexes.length === 0 ? (
+            <p className="st-empty">No indexes.</p>
+          ) : (
+            <table className="st mono-body">
+              <thead>
+                <tr>
+                  <th scope="col" style={{ width: "30%" }}>Name</th>
+                  <th scope="col" style={{ width: "28%" }}>Columns</th>
+                  <th scope="col" style={{ width: "12%" }}>Method</th>
+                  <th scope="col" className="c" style={{ width: "12%" }}>Unique</th>
+                  <th scope="col" className="r" style={{ width: "18%" }}>Size</th>
+                </tr>
+              </thead>
+              <tbody>
+                {detail.indexes.map((ix) => (
+                  <tr key={ix.name}>
+                    <th scope="row" className="plain">{ix.name}</th>
+                    <td className="soft">({ix.columns.join(", ")})</td>
+                    <td className="soft">{ix.method}</td>
+                    <td className="c">{ix.unique ? <Tick label="Yes" /> : <span className="st-muted">—</span>}</td>
+                    <td className="r soft">{formatBytes(ix.size_bytes)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Section>
+
+        <Section id="st-ref" title="Referenced by" count={`${detail.referenced_by.length} foreign key${detail.referenced_by.length === 1 ? "" : "s"}`}>
+          {detail.referenced_by.length === 0 ? <p className="st-empty">No other table references this one.</p> : <FkTable rows={detail.referenced_by} />}
+        </Section>
+
+        {detail.foreign_keys.length > 0 && (
+          <Section id="st-fk" title="References" count={`${detail.foreign_keys.length} foreign key${detail.foreign_keys.length === 1 ? "" : "s"}`}>
+            <FkTable rows={detail.foreign_keys} outgoing />
+          </Section>
         )}
-      </section>
+      </div>
 
-      <section aria-labelledby="st-fk">
-        <h2 id="st-fk" className="section-h">
-          Foreign keys <span className="count">{detail.foreign_keys.length}</span>
-        </h2>
-        {detail.foreign_keys.length === 0 ? <p className="dim pad">This table does not reference another table.</p> : <FkTable rows={detail.foreign_keys} show="to" />}
-      </section>
-
-      <section aria-labelledby="st-ref">
-        <h2 id="st-ref" className="section-h">
-          Referenced by <span className="count">{detail.referenced_by.length}</span>
-        </h2>
-        {detail.referenced_by.length === 0 ? <p className="dim pad">No other table references this one.</p> : <FkTable rows={detail.referenced_by} show="from" />}
-      </section>
-
-      {detail.checks.length > 0 && (
-        <section aria-labelledby="st-chk">
-          <h2 id="st-chk" className="section-h">
-            Constraints <span className="count">{detail.checks.length}</span>
-          </h2>
-          <table className="info-table">
-            <tbody>
-              {detail.checks.map((c) => (
-                <tr key={c.name}>
-                  <td className="mono strong">{c.name}</td>
-                  <td className="mono">{c.definition}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
-      )}
-
-      <section aria-labelledby="st-meta">
-        <h2 id="st-meta" className="section-h">
-          Details
-        </h2>
-        <dl className="facts">
-          {facts.map(([k, v]) => (
-            <div key={k}>
-              <dt>{k}</dt>
-              <dd>{v}</dd>
+      <aside className="st-aside" aria-label="Table details">
+        <div className="st-tiles">
+          {tiles.map(([k, v]) => (
+            <div key={k} className="st-tile">
+              <span>{k}</span>
+              <span className="mono">{v}</span>
             </div>
           ))}
-        </dl>
-      </section>
+        </div>
+        {stats.comment && (
+          <div className="st-block">
+            <span className="st-label">Comment</span>
+            <p>{stats.comment}</p>
+          </div>
+        )}
+        <div className="st-block">
+          <div className="st-label-row">
+            <span className="st-label">Pending change</span>
+            <span className="st-pending">0</span>
+          </div>
+          <code className="st-code st-muted">-- Nothing pending. Changing tables arrives in the next step.</code>
+        </div>
+        {detail.checks.length > 0 && (
+          <div className="st-block">
+            <span className="st-label">Constraints</span>
+            {detail.checks.map((c) => (
+              <Code key={c.name} text={`${c.name}\n${c.definition}`} />
+            ))}
+          </div>
+        )}
+      </aside>
     </div>
   );
 }
 
-function FkTable({ rows, show }: { rows: ForeignKey[]; show: "from" | "to" }) {
+function FkTable({ rows, outgoing = false }: { rows: ForeignKey[]; outgoing?: boolean }) {
   return (
-    <table className="info-table">
+    <table className="st mono-body">
       <thead>
         <tr>
-          <th>Constraint</th>
-          <th>{show === "to" ? "Columns" : "From"}</th>
-          <th>{show === "to" ? "References" : "To"}</th>
-          <th>On delete</th>
-          <th>On update</th>
+          <th scope="col" style={{ width: "30%" }}>Constraint</th>
+          <th scope="col" style={{ width: "28%" }}>{outgoing ? "Columns" : "From"}</th>
+          <th scope="col" style={{ width: "12%" }}>{outgoing ? "References" : "To"}</th>
+          <th scope="col" style={{ width: "30%" }}>On delete / update</th>
         </tr>
       </thead>
       <tbody>
         {rows.map((fk) => (
           <tr key={`${fk.from_table}.${fk.name}`}>
-            <td className="mono strong">{fk.name}</td>
-            <td className="mono">{show === "to" ? fk.from_columns.join(", ") : fkText(fk, "from")}</td>
-            <td className="mono">{show === "to" ? fkText(fk, "to") : fk.to_columns.join(", ")}</td>
-            <td className="mono">{fk.on_delete}</td>
-            <td className="mono">{fk.on_update}</td>
+            <th scope="row" className="plain">{fk.name}</th>
+            <td className="from">{outgoing ? fk.from_columns.join(", ") : fk.from_columns.map((c) => `${fk.from_table}.${c}`).join(", ")}</td>
+            <td className="soft">{outgoing ? `${fk.to_table}(${fk.to_columns.join(", ")})` : fk.to_columns.join(", ")}</td>
+            <td className="soft">
+              {fk.on_delete} / {fk.on_update}
+            </td>
           </tr>
         ))}
       </tbody>

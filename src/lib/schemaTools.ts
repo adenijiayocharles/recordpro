@@ -4,7 +4,7 @@ import type { ColumnInfo, ForeignKey, PlanNode, TableInfo } from "./api";
 export function formatBytes(n: number | null | undefined): string {
   if (n == null) return "—";
   if (n < 1024) return `${n} B`;
-  const units = ["KB", "MB", "GB", "TB"];
+  const units = ["kB", "MB", "GB", "TB"];
   let v = n / 1024;
   let i = 0;
   while (v >= 1024 && i < units.length - 1) {

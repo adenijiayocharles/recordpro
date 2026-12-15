@@ -94,7 +94,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   return (
     <div className="table-view">
       <div className="toolbar">
-        <h1 className="table-title">{table.name}</h1>
+        <h1 className="table-title">{schema}.{table.name}</h1>
         <div className="segmented" role="tablist" aria-label="Table view">
           {(["data", "structure", "ddl"] as const).map((v) => (
             <button key={v} type="button" role="tab" aria-selected={view === v} className={"seg" + (view === v ? " active" : "")} onClick={() => onView(v)}>
@@ -102,16 +102,6 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
             </button>
           ))}
         </div>
-        {view === "structure" && (
-          <>
-            <button type="button" className="btn small" disabled title="Changing tables arrives in the next step of phase 3">
-              Add column
-            </button>
-            <button type="button" className="btn small" disabled title="Changing tables arrives in the next step of phase 3">
-              Add index
-            </button>
-          </>
-        )}
         {view === "data" && (
           <div className="pager">
             <button type="button" aria-label="Previous page" disabled={pageIndex === 0} onClick={() => setPageIndex((i) => i - 1)}>
@@ -129,9 +119,18 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
           <Icon d={PATHS.reload} size={15} />
         </button>
         {view === "structure" && (
-          <button type="button" className="btn small apply" disabled title="Reviewing and applying changes arrives in the next step of phase 3">
-            Review &amp; apply
-          </button>
+          <>
+            <div className="toolbar-gap" />
+            <button type="button" className="btn small" disabled title="Changing tables arrives in the next step of phase 3">
+              <Icon d={PATHS.plus} size={13} width={2.5} /> Add column
+            </button>
+            <button type="button" className="btn small" disabled title="Changing tables arrives in the next step of phase 3">
+              Add index
+            </button>
+            <button type="button" className="btn small primary-lite" disabled title="Reviewing and applying changes arrives in the next step of phase 3">
+              Review &amp; apply
+            </button>
+          </>
         )}
       </div>
 
