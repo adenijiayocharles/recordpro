@@ -104,7 +104,8 @@ pub enum Change {
         to: String,
     },
     /// Destructive: values may be converted, or fail to convert.
-    ChangeType {
+    #[serde(rename = "change_type")]
+    SetType {
         name: String,
         data_type: String,
         #[serde(default)]
@@ -876,7 +877,7 @@ pub fn plan(
             Change::DropColumn { name } => plan_drop_column(driver, &qt, name, &mut known, i),
             Change::DropIndex { name } => plan_drop_index(driver, schema, &qt, name, &mut known, i),
             Change::RenameColumn { from, to } => plan_rename(driver, &qt, from, to, &mut known, i),
-            Change::ChangeType {
+            Change::SetType {
                 name,
                 data_type,
                 using,
@@ -1835,7 +1836,7 @@ mod tests {
                     from: "plan".into(),
                     to: "tier".into(),
                 },
-                Change::ChangeType {
+                Change::SetType {
                     name: "tier".into(),
                     data_type: "varchar(20)".into(),
                     using: Some("tier::varchar".into()),
@@ -1894,7 +1895,7 @@ mod tests {
         );
         assert!(e(Change::DropIndex { name: "zzz".into() }).contains("no index"));
         assert!(
-            e(Change::ChangeType {
+            e(Change::SetType {
                 name: "plan".into(),
                 data_type: "int; x".into(),
                 using: None
@@ -1902,7 +1903,7 @@ mod tests {
             .contains("not a type")
         );
         assert!(
-            e(Change::ChangeType {
+            e(Change::SetType {
                 name: "plan".into(),
                 data_type: "int".into(),
                 using: Some("1; DROP".into())
@@ -1912,7 +1913,7 @@ mod tests {
         for d in [Driver::Mysql, Driver::Sqlite] {
             let r = run_plan(
                 d,
-                vec![Change::ChangeType {
+                vec![Change::SetType {
                     name: "plan".into(),
                     data_type: "int".into(),
                     using: None,

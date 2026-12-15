@@ -142,12 +142,14 @@ pub async fn test(
 }
 
 /// Open connections by id.
+type SessionMap = HashMap<(String, String), Arc<tokio::sync::Mutex<db::Session>>>;
+
 #[derive(Default)]
 pub struct Connections {
     map: RwLock<HashMap<String, Arc<OpenConn>>>,
     /// Pinned console sessions by (connection id, console id). One query runs
     /// per session at a time.
-    sessions: tokio::sync::Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<db::Session>>>>,
+    sessions: tokio::sync::Mutex<SessionMap>,
 }
 
 impl Connections {
