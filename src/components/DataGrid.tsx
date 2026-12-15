@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { columnSizingFeature, createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Icon, PATHS } from "./Icon";
-import { KINDS, columnWidth, formatCell, kindOf, type Kind } from "../lib/columnKind";
+import { KINDS, MIN_COLUMN_WIDTH, columnWidth, formatCell, kindOf, type Kind } from "../lib/columnKind";
 import type { Cell, ColumnInfo, Sort } from "../lib/api";
 
 const ROW_HEIGHT = 29;
@@ -55,6 +55,28 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
     [columns, meta],
   );
 
+  // Widths the user has dragged. A different table starts from the defaults again.
+  const [dragged, setDragged] = useState<Record<string, number>>({});
+  useEffect(() => setDragged({}), [columns]);
+  const widthOf = (id: string, fallback: number) => dragged[id] ?? fallback;
+
+  const startResize = (e: React.PointerEvent<HTMLDivElement>, id: string, from: number) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) =>
+      setDragged((d) => ({ ...d, [id]: Math.max(MIN_COLUMN_WIDTH, Math.round(from + ev.clientX - startX)) }));
+    const stop = () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", stop);
+      el.removeEventListener("pointercancel", stop);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", stop);
+    el.addEventListener("pointercancel", stop);
+  };
+
   const table = useTable({ features, columns: defs, data: rows });
 
   const tableRows = table.getRowModel().rows;
@@ -70,7 +92,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   }, [resetKey]);
 
   const headers = table.getHeaderGroups()[0]?.headers ?? [];
-  const totalWidth = NUM_WIDTH + headers.reduce((sum, h) => sum + h.getSize(), 0);
+  const totalWidth = NUM_WIDTH + headers.reduce((sum, h) => sum + widthOf(h.id, h.getSize()), 0);
 
   return (
     <div className="grid-scroll" ref={scrollRef}>
@@ -95,7 +117,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                 role="columnheader"
                 aria-sort={dir === "asc" ? "ascending" : dir === "desc" ? "descending" : "none"}
                 className={"head-cell" + (selectedColumn === h.id ? " selected" : "")}
-                style={{ width: h.getSize() }}
+                style={{ width: widthOf(h.id, h.getSize()), position: "relative" }}
               >
                 <button
                   type="button"
@@ -115,6 +137,20 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                     </span>
                   )}
                 </button>
+                <div
+                  className="resize-handle"
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label={`Resize ${h.id}`}
+                  title="Drag to resize, double-click to reset"
+                  onPointerDown={(e) => startResize(e, h.id, widthOf(h.id, h.getSize()))}
+                  onDoubleClick={() =>
+                    setDragged((d) => {
+                      const { [h.id]: _gone, ...rest } = d;
+                      return rest;
+                    })
+                  }
+                />
               </div>
             );
           })}
@@ -142,7 +178,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                       key={cell.id}
                       role="gridcell"
                       className={"cell" + (k.right ? " right" : "")}
-                      style={{ width: cell.column.getSize(), color: value === null ? undefined : cellColor(m.kind, m.info) }}
+                      style={{ width: widthOf(cell.column.id, cell.column.getSize()), color: value === null ? undefined : cellColor(m.kind, m.info) }}
                       onClick={() => onSelectColumn(m.info)}
                       title={value === null ? "NULL" : String(value)}
                     >
