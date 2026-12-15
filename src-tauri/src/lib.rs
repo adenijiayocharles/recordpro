@@ -49,6 +49,8 @@ pub fn run() {
             commands::table_ddl,
             commands::schema_relations,
             commands::explain_query,
+            commands::preview_changes,
+            commands::apply_changes,
             commands::run_query,
             commands::history_list,
             commands::history_clear,

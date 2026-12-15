@@ -1,6 +1,7 @@
 //! Database layer. Each driver module has the same functions; `Db` picks one.
 //! Table data and editor results use the same row format, so one grid shows both.
 
+pub mod change;
 pub mod detail;
 pub mod mysql;
 pub mod postgres;

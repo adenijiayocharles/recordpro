@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::db::change::{self, ApplyReport, Change, Planned};
 use crate::db::detail::{DdlOptions, ForeignKey, Plan, TableDetail};
 use serde::Serialize;
 use tauri::State;
@@ -244,6 +245,43 @@ pub async fn explain_query(
     state: State<'_, AppState>,
 ) -> AppResult<Plan> {
     state.conns.get(&id).await?.db.explain(&sql, analyze).await
+}
+
+/// The SQL for pending structure changes, written and checked by the backend.
+#[tauri::command]
+pub async fn preview_changes(
+    id: String,
+    schema: String,
+    table: String,
+    changes: Vec<Change>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<Planned>> {
+    let conn = state.conns.get(&id).await?;
+    let existing = conn.db.table_detail(&schema, &table).await?;
+    change::plan(conn.config.driver, &schema, &table, &existing, &changes)
+}
+
+/// Runs pending structure changes. The statements are written again here from
+/// the structured changes; no SQL text from the front end is executed.
+#[tauri::command]
+pub async fn apply_changes(
+    id: String,
+    schema: String,
+    table: String,
+    changes: Vec<Change>,
+    one_transaction: bool,
+    state: State<'_, AppState>,
+) -> AppResult<ApplyReport> {
+    let conn = state.conns.get(&id).await?;
+    if conn.config.advanced.read_only {
+        return Err(AppError::Invalid("This data source is read-only".into()));
+    }
+    let existing = conn.db.table_detail(&schema, &table).await?;
+    let planned = change::plan(conn.config.driver, &schema, &table, &existing, &changes)?;
+    if planned.is_empty() {
+        return Err(AppError::Invalid("There is nothing to apply".into()));
+    }
+    conn.db.apply_planned(&planned, one_transaction).await
 }
 
 // ---- the SQL editor ----
