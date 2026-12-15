@@ -1819,3 +1819,15 @@ tr.st-new td.name { color: #fff; }
 .review-item .st-code { border: 0; padding: 0; background: none; }
 .review-note { margin: 0; font-size: 12px; }
 .review-foot { align-items: center; }
+.field-grid.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.pill.amber { background: #33290f; color: #f5c46b; }
+.confirm-row { cursor: pointer; align-items: flex-start; }
+.confirm-row input { width: 16px; height: 16px; margin: 2px 0 0; flex: none; accent-color: #f7768e; }
+tr.st-drop { background: #2a1519; }
+tr.st-drop td, tr.st-drop th { text-decoration: line-through; color: #9a6a73; }
+.st-renamed { color: #f5c46b; font-weight: 600; }
+.st-actions { float: right; display: none; gap: 4px; }
+tr.st-row:hover .st-actions { display: inline-flex; }
+.st-actions button { background: #1d212a; border: 1px solid var(--line-2); color: var(--text-2); border-radius: 4px; font-size: 11px; padding: 1px 7px; cursor: pointer; }
+.st-actions button:hover { color: var(--text); border-color: var(--accent); }
+.st-actions button.danger:hover { color: #f7a1ae; border-color: #5a2a33; }

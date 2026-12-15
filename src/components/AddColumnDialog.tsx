@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { api, errorMessage, type AddColumn, type Change, type ColumnKey, type ColumnPosition } from "../lib/api";
-import { TYPE_SUGGESTIONS, columnsAfter } from "../lib/changes";
+import { FK_ACTIONS, TYPE_SUGGESTIONS, columnsAfter } from "../lib/changes";
 import { Icon, PATHS } from "./Icon";
 import { SqlPreview } from "./SqlPreview";
 import type { Conn } from "../lib/types";
@@ -21,7 +21,18 @@ export function AddColumnDialog({ conn, schema, table, existingColumns, pending,
   const [name, setName] = useState("");
   const [type, setType] = useState(TYPE_SUGGESTIONS[driver][0]);
   const [def, setDef] = useState("");
-  const [key, setKey] = useState<ColumnKey>("none");
+  // "check" and "fk" are choices of this dialog; they become the check and references fields.
+  const [choice, setChoice] = useState<ColumnKey | "check" | "fk">("none");
+  const key: ColumnKey = choice === "check" || choice === "fk" ? "none" : choice;
+  const [checkExpr, setCheckExpr] = useState("");
+  const tables = useMemo(
+    () => conn.schema.schemas.flatMap((s) => s.tables.filter((t) => t.kind === "table").map((t) => ({ schema: s.name, name: t.name, columns: t.columns.map((c) => c.name) }))),
+    [conn.schema],
+  );
+  const [target, setTarget] = useState(""); // "schema.table"
+  const [targetCol, setTargetCol] = useState("");
+  const [onDelete, setOnDelete] = useState("NO ACTION");
+  const targetTable = tables.find((t) => `${t.schema}.${t.name}` === target);
   const [after, setAfter] = useState("last"); // "last" | "first" | "after:<column>"
   const [notNull, setNotNull] = useState(false);
   const [comment, setComment] = useState("");
@@ -30,10 +41,21 @@ export function AddColumnDialog({ conn, schema, table, existingColumns, pending,
 
   const position: ColumnPosition = after === "first" ? { at: "first" } : after.startsWith("after:") ? { at: "after", column: after.slice(6) } : { at: "last" };
   const change: AddColumn = useMemo(
-    () => ({ kind: "add_column", name: name.trim(), data_type: type.trim(), default: def.trim() || null, not_null: notNull, key, comment: comment || null, position }),
+    () => ({
+      kind: "add_column",
+      name: name.trim(),
+      data_type: type.trim(),
+      default: def.trim() || null,
+      not_null: notNull,
+      key,
+      comment: comment || null,
+      position,
+      check: choice === "check" ? checkExpr.trim() || null : null,
+      references: choice === "fk" && targetTable && targetCol ? { schema: driver === "sqlite" ? null : targetTable.schema, table: targetTable.name, column: targetCol, on_delete: onDelete, on_update: null } : null,
+    }),
     // position is derived from `after`
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [name, type, def, notNull, key, comment, after],
+    [name, type, def, notNull, key, comment, after, choice, checkExpr, targetTable, targetCol, onDelete, driver],
   );
 
   // The preview is the backend's own SQL for exactly this change.
@@ -71,7 +93,8 @@ export function AddColumnDialog({ conn, schema, table, existingColumns, pending,
   }, [onCancel]);
 
   const cols = columnsAfter(existingColumns, pending);
-  const ready = !!change.name && !!change.data_type && !problem && sql.length > 0;
+  const incomplete = (choice === "check" && !checkExpr.trim()) || (choice === "fk" && !(targetTable && targetCol));
+  const ready = !!change.name && !!change.data_type && !problem && sql.length > 0 && !incomplete;
   const mysql = driver === "mysql";
 
   return (
@@ -117,18 +140,62 @@ export function AddColumnDialog({ conn, schema, table, existingColumns, pending,
             </label>
             <label className="field">
               Key or constraint
-              <select value={key} onChange={(e) => setKey(e.target.value as ColumnKey)}>
+              <select value={choice} onChange={(e) => setChoice(e.target.value as ColumnKey | "check" | "fk")}>
                 <option value="none">None</option>
                 <option value="primary_key" disabled={driver === "sqlite"}>
                   Primary key
                 </option>
                 <option value="unique">Unique</option>
                 <option value="index">Index</option>
-                <option disabled>CHECK… (not built yet)</option>
-                <option disabled>Foreign key… (not built yet)</option>
+                <option value="check">CHECK…</option>
+                <option value="fk">Foreign key…</option>
               </select>
             </label>
           </div>
+          {choice === "check" && (
+            <label className="field">
+              CHECK expression
+              <input type="text" className="mono" value={checkExpr} onChange={(e) => setCheckExpr(e.target.value)} placeholder="price >= 0" />
+            </label>
+          )}
+          {choice === "fk" && (
+            <div className="field-grid three">
+              <label className="field">
+                References table
+                <select
+                  value={target}
+                  onChange={(e) => {
+                    setTarget(e.target.value);
+                    setTargetCol("");
+                  }}
+                >
+                  <option value="">Choose…</option>
+                  {tables.map((t) => (
+                    <option key={`${t.schema}.${t.name}`} value={`${t.schema}.${t.name}`}>
+                      {driver === "sqlite" ? t.name : `${t.schema}.${t.name}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                Column
+                <select value={targetCol} onChange={(e) => setTargetCol(e.target.value)} disabled={!targetTable}>
+                  <option value="">Choose…</option>
+                  {targetTable?.columns.map((c) => (
+                    <option key={c}>{c}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                On delete
+                <select value={onDelete} onChange={(e) => setOnDelete(e.target.value)}>
+                  {FK_ACTIONS.map((a) => (
+                    <option key={a}>{a}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
           <div className="field-grid two">
             <label className="field">
               Position

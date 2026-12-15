@@ -8,6 +8,8 @@ import { StructureView } from "./StructureView";
 import { AddColumnDialog } from "./AddColumnDialog";
 import { AddIndexDialog } from "./AddIndexDialog";
 import { ReviewChangesDialog } from "./ReviewChangesDialog";
+import { ColumnEditDialog } from "./ColumnEditDialog";
+import type { RowAction } from "./StructureView";
 import type { Conn, Status, TableViewMode } from "../lib/types";
 
 export const PAGE_SIZE = 500;
@@ -41,6 +43,13 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   const [copied, setCopied] = useState(false);
   const [pending, setPending] = useState<Change[]>([]);
   const [dialog, setDialog] = useState<"column" | "index" | "review" | null>(null);
+  const [edit, setEdit] = useState<{ mode: "rename" | "type"; column: string } | null>(null);
+  const queue = (c: Change) => setPending((p) => [...p, c]);
+  const onRowAction = (a: RowAction) => {
+    if (a.kind === "rename" || a.kind === "type") setEdit({ mode: a.kind, column: a.column });
+    else if (a.kind === "drop_column") queue({ kind: "drop_column", name: a.column });
+    else if (a.kind === "drop_index") queue({ kind: "drop_index", name: a.name });
+  };
   const [pendingSql, setPendingSql] = useState<string[]>([]);
   const [pendingProblem, setPendingProblem] = useState<string | null>(null);
 
@@ -190,7 +199,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       </div>
 
       {view === "structure" ? (
-        <StructureView conn={conn} schema={schema} table={table.name} reloads={reloads} onLoaded={setDetail} pending={pending} pendingSql={pendingSql} pendingProblem={pendingProblem} onDiscard={() => setPending([])} />
+        <StructureView conn={conn} schema={schema} table={table.name} reloads={reloads} onLoaded={setDetail} pending={pending} pendingSql={pendingSql} pendingProblem={pendingProblem} onDiscard={() => setPending([])} onAction={detail && detail.kind !== "view" && !conn.config.advanced.read_only ? onRowAction : null} canChangeType={conn.config.driver === "postgres"} />
       ) : view === "ddl" ? (
         <DdlView conn={conn} schema={schema} table={table.name} reloads={reloads} onLoaded={setDdl} />
       ) : (
@@ -259,6 +268,15 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
           pending={pending}
           onCancel={() => setDialog(null)}
           onAdd={(c) => (setPending((p) => [...p, c]), setDialog(null))}
+        />
+      )}
+      {edit && detail && (
+        <ColumnEditDialog
+          mode={edit.mode}
+          column={edit.column}
+          currentType={detail.columns.find((c) => c.name === edit.column)?.data_type ?? ""}
+          onCancel={() => setEdit(null)}
+          onAdd={(c) => (queue(c), setEdit(null))}
         />
       )}
       {dialog === "review" && (

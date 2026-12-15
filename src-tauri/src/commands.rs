@@ -257,8 +257,33 @@ pub async fn preview_changes(
     state: State<'_, AppState>,
 ) -> AppResult<Vec<Planned>> {
     let conn = state.conns.get(&id).await?;
-    let existing = conn.db.table_detail(&schema, &table).await?;
-    change::plan(conn.config.driver, &schema, &table, &existing, &changes)
+    plan_changes(&conn, &schema, &table, &changes).await
+}
+
+/// Look up what the changes depend on (the table, and tables a new foreign key
+/// points at), then plan.
+async fn plan_changes(
+    conn: &crate::state::OpenConn,
+    schema: &str,
+    table: &str,
+    changes: &[Change],
+) -> AppResult<Vec<Planned>> {
+    let existing = conn.db.table_detail(schema, table).await?;
+    let driver = conn.config.driver;
+    let mut refs = change::RefColumns::new();
+    for (s, t) in change::referenced_tables(driver, schema, changes) {
+        if t == table && s == schema {
+            continue;
+        }
+        // A missing table is reported by the planner, so a failed lookup is not fatal here.
+        if let Ok(d) = conn.db.table_detail(&s, &t).await {
+            refs.insert(
+                change::ref_key(driver, Some(&s), schema, &t),
+                d.columns.into_iter().map(|c| c.name).collect(),
+            );
+        }
+    }
+    change::plan(driver, schema, table, &existing, changes, &refs)
 }
 
 /// Runs pending structure changes. The statements are written again here from
@@ -270,16 +295,21 @@ pub async fn apply_changes(
     table: String,
     changes: Vec<Change>,
     one_transaction: bool,
+    confirm_destructive: bool,
     state: State<'_, AppState>,
 ) -> AppResult<ApplyReport> {
     let conn = state.conns.get(&id).await?;
     if conn.config.advanced.read_only {
         return Err(AppError::Invalid("This data source is read-only".into()));
     }
-    let existing = conn.db.table_detail(&schema, &table).await?;
-    let planned = change::plan(conn.config.driver, &schema, &table, &existing, &changes)?;
+    let planned = plan_changes(&conn, &schema, &table, &changes).await?;
     if planned.is_empty() {
         return Err(AppError::Invalid("There is nothing to apply".into()));
+    }
+    if planned.iter().any(|p| p.destructive) && !confirm_destructive {
+        return Err(AppError::Invalid(
+            "These changes drop or rename something, or convert data, and need to be confirmed first".into(),
+        ));
     }
     conn.db.apply_planned(&planned, one_transaction).await
 }

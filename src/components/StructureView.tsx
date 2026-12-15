@@ -16,7 +16,12 @@ interface Props {
   pendingSql: string[];
   pendingProblem: string | null;
   onDiscard: () => void;
+  /** Row actions queue a change; `null` hides them (views, read-only sources). */
+  onAction: ((a: RowAction) => void) | null;
+  canChangeType: boolean;
 }
+
+export type RowAction = { kind: "rename" | "type" | "drop_column"; column: string } | { kind: "drop_index"; name: string };
 
 const fmt = (n: number) => n.toLocaleString("en-US");
 
@@ -79,7 +84,7 @@ function relative(iso: string): string {
   return `${Math.round(mins / 1440)} d ago`;
 }
 
-export function StructureView({ conn, schema, table, reloads, onLoaded, pending, pendingSql, pendingProblem, onDiscard }: Props) {
+export function StructureView({ conn, schema, table, reloads, onLoaded, pending, pendingSql, pendingProblem, onDiscard, onAction, canChangeType }: Props) {
   const [detail, setDetail] = useState<TableDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -140,13 +145,16 @@ export function StructureView({ conn, schema, table, reloads, onLoaded, pending,
             <tbody>
               {detail.columns.map((c, i) => {
                 const k = KINDS[kindOf(c.name, c.data_type)];
+                const dropped = pending.some((p) => p.kind === "drop_column" && p.name === c.name);
+                const renamed = pending.find((p) => p.kind === "rename_column" && p.from === c.name);
                 return (
-                  <tr key={c.name}>
+                  <tr key={c.name} className={"st-row" + (dropped ? " st-drop" : "")}>
                     <th scope="row" className="r idx">{i + 1}</th>
                     <td className="mono name">
                       <span className="st-name">
                         <Icon d={k.path} size={14} color={k.color} />
                         {c.name}
+                        {renamed?.kind === "rename_column" && <span className="st-renamed"> → {renamed.to}</span>}
                       </span>
                     </td>
                     <td className="mono type">{c.data_type || "—"}</td>
@@ -159,7 +167,18 @@ export function StructureView({ conn, schema, table, reloads, onLoaded, pending,
                         <Badge key={key} k={key} />
                       ))}
                     </td>
-                    <td className="st-comment">{c.comment}</td>
+                    <td className="st-comment">
+                      {c.comment}
+                      {onAction && !dropped && (
+                        <span className="st-actions">
+                          <button type="button" onClick={() => onAction({ kind: "rename", column: c.name })}>Rename</button>
+                          {canChangeType && (
+                            <button type="button" onClick={() => onAction({ kind: "type", column: c.name })}>Type</button>
+                          )}
+                          <button type="button" className="danger" onClick={() => onAction({ kind: "drop_column", column: c.name })}>Drop</button>
+                        </span>
+                      )}
+                    </td>
                   </tr>
                 );
               })}
@@ -217,15 +236,25 @@ export function StructureView({ conn, schema, table, reloads, onLoaded, pending,
                       ]
                     : [],
                 )}
-                {detail.indexes.map((ix) => (
-                  <tr key={ix.name}>
+                {detail.indexes.map((ix) => {
+                  const dropped = pending.some((p) => p.kind === "drop_index" && p.name === ix.name);
+                  return (
+                  <tr key={ix.name} className={"st-row" + (dropped ? " st-drop" : "")}>
                     <th scope="row" className="plain">{ix.name}</th>
                     <td className="soft">({ix.columns.join(", ")})</td>
                     <td className="soft">{ix.method}</td>
                     <td className="c">{ix.unique ? <Tick label="Yes" /> : <span className="st-muted">—</span>}</td>
-                    <td className="r soft">{formatBytes(ix.size_bytes)}</td>
+                    <td className="r soft">
+                      {onAction && !dropped && !ix.primary && (
+                        <span className="st-actions">
+                          <button type="button" className="danger" onClick={() => onAction({ kind: "drop_index", name: ix.name })}>Drop</button>
+                        </span>
+                      )}
+                      {formatBytes(ix.size_bytes)}
+                    </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           )}

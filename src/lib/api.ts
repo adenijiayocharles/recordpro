@@ -225,6 +225,16 @@ export interface AddColumn {
   key: ColumnKey;
   comment: string | null;
   position: ColumnPosition;
+  check: string | null;
+  references: Reference | null;
+}
+
+export interface Reference {
+  schema: string | null;
+  table: string;
+  column: string;
+  on_delete: string | null;
+  on_update: string | null;
 }
 
 export interface AddIndex {
@@ -240,13 +250,35 @@ export interface AddIndex {
   if_not_exists: boolean;
 }
 
-export type Change = AddColumn | AddIndex;
+export interface DropColumn {
+  kind: "drop_column";
+  name: string;
+}
+export interface DropIndex {
+  kind: "drop_index";
+  name: string;
+}
+export interface RenameColumn {
+  kind: "rename_column";
+  from: string;
+  to: string;
+}
+export interface ChangeType {
+  kind: "change_type";
+  name: string;
+  data_type: string;
+  using: string | null;
+}
+
+export type Change = AddColumn | AddIndex | DropColumn | DropIndex | RenameColumn | ChangeType;
 
 export interface Planned {
   sql: string;
   label: string;
   change: number;
   no_transaction: boolean;
+  /** Drops or renames something, or converts data: needs an explicit confirmation. */
+  destructive: boolean;
 }
 
 export interface ApplyReport {
@@ -286,8 +318,8 @@ export const api = {
   explainQuery: (id: string, sql: string, analyze: boolean) => invoke<Plan>("explain_query", { id, sql, analyze }),
   previewChanges: (id: string, schema: string, table: string, changes: Change[]) =>
     invoke<Planned[]>("preview_changes", { id, schema, table, changes }),
-  applyChanges: (id: string, schema: string, table: string, changes: Change[], oneTransaction: boolean) =>
-    invoke<ApplyReport>("apply_changes", { id, schema, table, changes, oneTransaction }),
+  applyChanges: (id: string, schema: string, table: string, changes: Change[], oneTransaction: boolean, confirmDestructive: boolean) =>
+    invoke<ApplyReport>("apply_changes", { id, schema, table, changes, oneTransaction, confirmDestructive }),
   /** `console` pins one connection to that console, so BEGIN and SET last between runs. */
   runQuery: (id: string, sql: string, console?: string) => invoke<QueryRun>("run_query", { id, sql, console: console ?? null }),
   endSession: (id: string, console: string) => invoke<void>("end_session", { id, console }),
