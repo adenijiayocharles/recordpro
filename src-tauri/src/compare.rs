@@ -268,6 +268,12 @@ pub fn sync_script(
         }
     }
     let n = statements.len();
+    // The label is only a comment. A line break in it would end the comment and
+    // leave the rest as SQL, so keep it to one line of plain characters.
+    let label: String = label
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     let mut text = format!(
         "-- {label} · {n} statement{}\n",
         if n == 1 { "" } else { "s" }
@@ -526,5 +532,20 @@ mod tests {
         );
         assert!(s.text.contains("'x''; DROP TABLE t; --'"));
         assert_eq!(s.text.lines().count(), 2);
+    }
+
+    #[test]
+    fn a_line_break_in_the_label_cannot_escape_the_comment() {
+        let d = run(vec![], vec![]);
+        let s = sync_script(
+            &d,
+            &cols(&["id"]),
+            Driver::Postgres,
+            "t",
+            Target::Right,
+            "a\nDROP TABLE t;\r\nb",
+        );
+        assert_eq!(s.text.lines().count(), 1);
+        assert!(s.text.starts_with("-- a DROP TABLE t;"));
     }
 }

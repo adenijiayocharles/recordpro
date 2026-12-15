@@ -122,6 +122,10 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
   const lconn = conns.find((c) => c.id === left.connId);
   const rconn = conns.find((c) => c.id === right.connId);
   const name = (p: Pick, c?: Conn) => `${c?.config.name ?? p.connId}.${p.table}`;
+  // Two tables in one data source need their table names to be told apart.
+  const sameSource = left.connId === right.connId;
+  const lname = sameSource ? left.table : lconn?.config.name;
+  const rname = sameSource ? right.table : rconn?.config.name;
   const same = left.connId === right.connId && left.schema === right.schema && left.table === right.table;
 
   const run = async () => {
@@ -201,10 +205,10 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
       {result && (
         <>
           <div className="cmp-pills">
-            <span className="pill green">{fmt(result.identical)} identical</span>
+            <span className="pill grey">{fmt(result.identical)} identical</span>
             <span className="pill blue">{fmt(result.changed)} changed</span>
-            <span className="pill amber">{fmt(result.only_left)} only in {lconn?.config.name}</span>
-            <span className="pill red">{fmt(result.only_right)} only in {rconn?.config.name}</span>
+            <span className="pill green">{fmt(result.only_left)} only in {lname}</span>
+            <span className="pill red">{fmt(result.only_right)} only in {rname}</span>
             {(result.left_only_columns.length > 0 || result.right_only_columns.length > 0) && (
               <span className="dim cmp-cols">
                 Compared {result.columns.length} shared columns. Not compared: {[...result.left_only_columns, ...result.right_only_columns].join(", ")}
@@ -234,8 +238,8 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
                   {result.rows.map((r, i) => (
                     <tr key={i} className={"cmp-row " + r.kind}>
                       <td>
-                        <span className={"pill " + (r.kind === "changed" ? "blue" : r.kind === "only_left" ? "amber" : "red")}>
-                          {r.kind === "changed" ? "changed" : r.kind === "only_left" ? `only ${lconn?.config.name}` : `only ${rconn?.config.name}`}
+                        <span className={"pill " + (r.kind === "changed" ? "blue" : r.kind === "only_left" ? "green" : "red")}>
+                          {r.kind === "changed" ? "changed" : r.kind === "only_left" ? `only ${lname}` : `only ${rname}`}
                         </span>
                       </td>
                       {result.columns.map((c, ci) => (
@@ -256,10 +260,10 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
                 <span className="export-label">Sync script</span>
                 <div className="segmented" role="tablist" aria-label="Direction">
                   <button type="button" role="tab" aria-selected={direction === "lr"} className={"seg" + (direction === "lr" ? " active" : "")} onClick={() => setDirection("lr")}>
-                    {lconn?.config.name} → {rconn?.config.name}
+                    {lname} → {rname}
                   </button>
                   <button type="button" role="tab" aria-selected={direction === "rl"} className={"seg" + (direction === "rl" ? " active" : "")} onClick={() => setDirection("rl")}>
-                    {rconn?.config.name} → {lconn?.config.name}
+                    {rname} → {lname}
                   </button>
                 </div>
                 <div className="grow" />

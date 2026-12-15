@@ -1912,8 +1912,9 @@ tr.st-row:hover .st-actions { display: inline-flex; }
 .cmp-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .cmp-table th, .cmp-table td { text-align: left; padding: 7px 10px; border-bottom: 1px solid #1e222a; white-space: nowrap; font-weight: 400; }
 .cmp-table thead th { position: sticky; top: 0; background: #181c23; color: var(--text-3); font-weight: 500; }
-.cmp-row.only_left td:not(:first-child) { background: #33290f1a; }
-.cmp-row.only_right td:not(:first-child) { background: #2e1a1f33; }
+.cmp-row.only_left td { background: #11251a; }
+.cmp-row.only_right td { background: #241417; }
+.pill.grey { background: #22262e; color: #c4c9d2; }
 .cmp-diff { font-weight: 700; color: #9cc2ff; background: #1d2b4566; }
 .cmp-script { display: flex; flex-direction: column; gap: 8px; }
 .cmp-script-head { display: flex; align-items: center; gap: 10px; }
