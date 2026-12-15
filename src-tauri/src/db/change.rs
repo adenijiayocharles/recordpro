@@ -241,7 +241,7 @@ pub fn check_fragment(what: &str, s: &str) -> AppResult<()> {
 /// A string literal for `driver`. MySQL always treats the backslash as an
 /// escape. PostgreSQL only does when `standard_conforming_strings` is off, so
 /// a value with a backslash uses the `E''` form, which escapes it either way.
-pub(super) fn literal(driver: Driver, s: &str) -> String {
+pub(crate) fn literal(driver: Driver, s: &str) -> String {
     let doubled = s.replace('\'', "''");
     match driver {
         Driver::Mysql => format!("'{}'", doubled.replace('\\', "\\\\")),
@@ -250,7 +250,7 @@ pub(super) fn literal(driver: Driver, s: &str) -> String {
     }
 }
 
-pub(super) fn q(driver: Driver, name: &str) -> String {
+pub(crate) fn q(driver: Driver, name: &str) -> String {
     match driver {
         Driver::Postgres => qi(name),
         Driver::Mysql => mysql::quote_ident(name),
@@ -258,7 +258,7 @@ pub(super) fn q(driver: Driver, name: &str) -> String {
     }
 }
 
-pub(super) fn qualified(driver: Driver, schema: &str, table: &str) -> String {
+pub(crate) fn qualified(driver: Driver, schema: &str, table: &str) -> String {
     match driver {
         Driver::Sqlite => q(driver, table),
         _ => format!("{}.{}", q(driver, schema), q(driver, table)),

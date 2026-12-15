@@ -12,6 +12,7 @@ import { AddIndexDialog } from "./AddIndexDialog";
 import { ReviewChangesDialog, type ReviewSource } from "./ReviewChangesDialog";
 import { ColumnEditDialog } from "./ColumnEditDialog";
 import type { RowAction } from "./StructureView";
+import { save } from "@tauri-apps/plugin-dialog";
 import type { Conn, Status, TableViewMode } from "../lib/types";
 
 export const PAGE_SIZE = 500;
@@ -148,6 +149,17 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       onSelectRow: setPickedRow,
     };
   }, [canEditRows, rowEdits, loaded, inserts, keyAt, pickedRow, table.columns]);
+
+  // The system dialog asks about replacing a file, so a chosen path may be overwritten.
+  const saveDdl = async () => {
+    if (!ddl) return;
+    try {
+      const path = await save({ defaultPath: `${table.name}.sql`, filters: [{ name: "SQL", extensions: ["sql"] }] });
+      if (path) await api.saveText(path, ddl, true);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
 
   const deleteRow = () => {
     if (pickedRow === null) return;
@@ -289,7 +301,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
             >
               {copied ? "Copied" : "Copy"}
             </button>
-            <button type="button" className="btn small" disabled title="Saving to a file arrives with Export">
+            <button type="button" className="btn small" disabled={!ddl} onClick={() => void saveDdl()}>
               Save as .sql
             </button>
             <button type="button" className="btn small primary-lite" disabled={!ddl} onClick={() => ddl && onOpenInEditor(ddl)}>

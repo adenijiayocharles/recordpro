@@ -288,6 +288,27 @@ export interface CurrentRow {
   row: Cell[] | null;
 }
 
+export type ExportFormat = "csv" | "tsv" | "json" | "sql_insert" | "markdown";
+
+export interface ExportOptions {
+  format: ExportFormat;
+  delimiter: string;
+  quoting: "when_needed" | "always" | "never";
+  null_text: string;
+  encoding: "utf8" | "utf8_bom" | "latin1";
+  header: boolean;
+}
+
+export type Destination = { kind: "file"; path: string; overwrite: boolean } | { kind: "clipboard" };
+
+export interface ExportOutcome {
+  rows: number;
+  bytes: number;
+  path: string | null;
+  /** For the clipboard. */
+  text: string | null;
+}
+
 export interface Planned {
   sql: string;
   label: string;
@@ -341,6 +362,13 @@ export const api = {
     invoke<ApplyReport>("apply_edits", { id, schema, table, edits, oneTransaction }),
   editCurrentRows: (id: string, schema: string, table: string, edits: RowEdit[]) =>
     invoke<(CurrentRow | null)[]>("edit_current_rows", { id, schema, table, edits }),
+  exportTable: (id: string, schema: string, table: string, options: ExportOptions, to: Destination) =>
+    invoke<ExportOutcome>("export_table", { id, schema, table, options, to }),
+  exportRows: (id: string, name: string, columns: string[], rows: Cell[][], options: ExportOptions, to: Destination) =>
+    invoke<ExportOutcome>("export_rows", { id, name, columns, rows, options, to }),
+  exportPreview: (id: string, name: string, columns: string[], rows: Cell[][], options: ExportOptions) =>
+    invoke<string>("export_preview", { id, name, columns, rows, options }),
+  saveText: (path: string, text: string, overwrite: boolean) => invoke<string>("save_text", { path, text, overwrite }),
   /** `console` pins one connection to that console, so BEGIN and SET last between runs. */
   runQuery: (id: string, sql: string, console?: string) => invoke<QueryRun>("run_query", { id, sql, console: console ?? null }),
   endSession: (id: string, console: string) => invoke<void>("end_session", { id, console }),

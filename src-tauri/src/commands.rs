@@ -3,7 +3,8 @@ use std::time::Duration;
 use crate::db::change::{self, ApplyReport, Change, Planned};
 use crate::db::detail::{DdlOptions, ForeignKey, Plan, TableDetail};
 use crate::db::edit::{self, RowEdit};
-use serde::Serialize;
+use crate::export::{self, ExportOptions, Exporter};
+use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::config::{ConnectionConfig, Driver, SecretStatus, Secrets};
@@ -475,4 +476,156 @@ pub async fn history_list(
 #[tauri::command]
 pub async fn history_clear(state: State<'_, AppState>) -> AppResult<()> {
     state.history.clear().await
+}
+
+// ---- export ----
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Destination {
+    File { path: String, overwrite: bool },
+    Clipboard,
+}
+
+#[derive(Serialize)]
+pub struct ExportOutcome {
+    pub rows: u64,
+    pub bytes: u64,
+    /// Where the file went.
+    pub path: Option<String>,
+    /// The text, for the clipboard (the front end puts it there).
+    pub text: Option<String>,
+}
+
+const MAX_EXPORT_BYTES: usize = 256 * 1024 * 1024;
+const MAX_CLIPBOARD_BYTES: usize = 16 * 1024 * 1024;
+
+fn deliver(
+    text: String,
+    rows: u64,
+    options: &ExportOptions,
+    to: &Destination,
+) -> AppResult<ExportOutcome> {
+    match to {
+        Destination::File { path, overwrite } => {
+            let bytes = export::encode(&text, options.encoding);
+            let written = export::write_file(path, &bytes, *overwrite)?;
+            Ok(ExportOutcome {
+                rows,
+                bytes: bytes.len() as u64,
+                path: Some(written.display().to_string()),
+                text: None,
+            })
+        }
+        Destination::Clipboard => {
+            if text.len() > MAX_CLIPBOARD_BYTES {
+                return Err(AppError::Invalid(
+                    "That is too much to copy. Save it to a file instead.".into(),
+                ));
+            }
+            Ok(ExportOutcome {
+                rows,
+                bytes: text.len() as u64,
+                path: None,
+                text: Some(text),
+            })
+        }
+    }
+}
+
+/// Export a whole table, read a page at a time.
+#[tauri::command]
+pub async fn export_table(
+    id: String,
+    schema: String,
+    table: String,
+    options: ExportOptions,
+    to: Destination,
+    state: State<'_, AppState>,
+) -> AppResult<ExportOutcome> {
+    let conn = state.conns.get(&id).await?;
+    let detail = conn.db.table_detail(&schema, &table).await?;
+    let columns: Vec<String> = detail.columns.iter().map(|c| c.name.clone()).collect();
+    let driver = conn.config.driver;
+    let mut exporter = Exporter::new(
+        options.clone(),
+        columns,
+        driver,
+        crate::db::change::qualified(driver, &schema, &table),
+    )?;
+    let mut text = exporter.begin();
+    let (mut offset, mut count) = (0i64, 0u64);
+    loop {
+        let page = conn
+            .db
+            .page(&schema, &table, None, offset, crate::db::MAX_PAGE_SIZE)
+            .await?;
+        if page.rows.is_empty() {
+            break;
+        }
+        count += page.rows.len() as u64;
+        text.push_str(&exporter.rows(&page.rows));
+        if text.len() > MAX_EXPORT_BYTES {
+            return Err(AppError::Invalid(
+                "The export is larger than 256 MB. Export part of the table from a query instead."
+                    .into(),
+            ));
+        }
+        offset += page.rows.len() as i64;
+        if offset >= page.total {
+            break;
+        }
+    }
+    text.push_str(&exporter.end());
+    deliver(text, count, &options, &to)
+}
+
+/// Export rows the front end already has, such as a query result.
+#[tauri::command]
+pub async fn export_rows(
+    id: String,
+    name: String,
+    columns: Vec<String>,
+    rows: Vec<Vec<serde_json::Value>>,
+    options: ExportOptions,
+    to: Destination,
+    state: State<'_, AppState>,
+) -> AppResult<ExportOutcome> {
+    let driver = state.conns.get(&id).await?.config.driver;
+    let mut exporter = Exporter::new(
+        options.clone(),
+        columns,
+        driver,
+        crate::db::change::q(driver, &name),
+    )?;
+    let mut text = exporter.begin();
+    text.push_str(&exporter.rows(&rows));
+    text.push_str(&exporter.end());
+    deliver(text, rows.len() as u64, &options, &to)
+}
+
+/// What the first rows will look like, for the dialog's preview.
+#[tauri::command]
+pub async fn export_preview(
+    id: String,
+    name: String,
+    columns: Vec<String>,
+    rows: Vec<Vec<serde_json::Value>>,
+    options: ExportOptions,
+    state: State<'_, AppState>,
+) -> AppResult<String> {
+    let driver = state.conns.get(&id).await?.config.driver;
+    let mut exporter = Exporter::new(options, columns, driver, name)?;
+    let mut text = exporter.begin();
+    text.push_str(&exporter.rows(&rows));
+    text.push_str(&exporter.end());
+    Ok(text)
+}
+
+/// Save text the user asked to save (a table's DDL, for one), to a path they chose.
+#[tauri::command]
+pub async fn save_text(path: String, text: String, overwrite: bool) -> AppResult<String> {
+    Ok(export::write_file(&path, text.as_bytes(), overwrite)?
+        .display()
+        .to_string())
 }

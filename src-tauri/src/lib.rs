@@ -2,6 +2,7 @@ mod commands;
 mod config;
 mod db;
 mod error;
+mod export;
 mod history;
 mod secrets;
 mod state;
@@ -50,6 +51,10 @@ pub fn run() {
             commands::schema_relations,
             commands::explain_query,
             commands::end_session,
+            commands::export_table,
+            commands::export_rows,
+            commands::export_preview,
+            commands::save_text,
             commands::preview_edits,
             commands::apply_edits,
             commands::edit_current_rows,

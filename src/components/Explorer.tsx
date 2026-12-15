@@ -9,6 +9,7 @@ import { DRIVER_LABEL, connDetail, type Conn, type TableViewMode } from "../lib/
 export interface ExplorerActions {
   onOpenTable: (conn: Conn, schema: string, table: string, view?: TableViewMode) => void;
   onOpenDiagram: (conn: Conn, schema: string, focus?: string) => void;
+  onExport: (conn: Conn, schema: string, table: string) => void;
   onOpenConsole: (conn: Conn, sql: string, run: boolean) => void;
   onConnect: (config: ConnectionConfig) => void;
   onDisconnect: (conn: Conn) => void;
@@ -33,7 +34,7 @@ type Target =
   | { kind: "table"; conn: Conn; schema: SchemaInfo; table: TableInfo }
   | { kind: "column"; conn: Conn; schema: SchemaInfo; table: TableInfo; column: ColumnInfo };
 
-const PHASE3 = "Arrives in phase 3";
+const PHASE3 = "Not built yet";
 
 function Chevron({ open }: { open: boolean }) {
   return (
@@ -139,7 +140,7 @@ export function Explorer(props: Props) {
           { label: "Structure", onSelect: () => props.onOpenTable(t.conn, t.schema.name, t.table.name, "structure") },
           { label: "DDL", onSelect: () => props.onOpenTable(t.conn, t.schema.name, t.table.name, "ddl") },
           { label: "Schema diagram", onSelect: () => props.onOpenDiagram(t.conn, t.schema.name, t.table.name) },
-          { label: "Export…", ...later(PHASE3) },
+          { label: "Export…", onSelect: () => props.onExport(t.conn, t.schema.name, t.table.name) },
           { label: "Import data…", ...later(PHASE3) },
           { separator: true },
           { label: "Rename…", ...later(PHASE3) },

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ExportDialog } from "./ExportDialog";
 import { DataGrid } from "./DataGrid";
 import { Icon, PATHS } from "./Icon";
 import { SqlEditor, type EditorError } from "./SqlEditor";
@@ -57,6 +58,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
   const [tab, setTab] = useState<"result" | "output" | "plan">("result");
   const [plan, setPlan] = useState<{ kind: "none" } | { kind: "running" } | { kind: "ok"; plan: Plan; sql: string; at: number } | { kind: "error"; message: string }>({ kind: "none" });
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
+  const [exporting, setExporting] = useState(false);
   const doc = useRef(initialSql);
   const runs = useRef(0);
 
@@ -203,7 +205,13 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
                 : `${fmt(outcome.result.rows.length)} rows · ${fmt(outcome.result.elapsed_ms)} ms · ${outcome.result.truncated ? "More rows not fetched" : "Done"}`)}
             {outcome.kind === "error" && <span className="err-text">Failed</span>}
           </span>
-          <button type="button" className="btn small" disabled title="Export arrives in phase 3">
+          <button
+            type="button"
+            className="btn small"
+            disabled={outcome.kind !== "ok" || outcome.result.columns.length === 0}
+            title={outcome.kind === "ok" && outcome.result.columns.length > 0 ? undefined : "Run a query that returns rows first"}
+            onClick={() => setExporting(true)}
+          >
             Export
           </button>
         </div>
@@ -284,6 +292,13 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
           </div>
         )}
       </section>
+      {exporting && outcome.kind === "ok" && (
+        <ExportDialog
+          conn={conn}
+          source={{ kind: "rows", name: "result", label: "this result", columns: uniqueColumns(outcome.result.columns).map((c) => c.name), rows: outcome.result.rows }}
+          onClose={() => setExporting(false)}
+        />
+      )}
     </div>
   );
 }

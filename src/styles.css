@@ -1846,3 +1846,26 @@ tr.st-row:hover .st-actions { display: inline-flex; }
 .cell-null:hover { color: var(--text); }
 .review-current, .review-missing { font-size: 12px; user-select: text; }
 .review-missing { color: #f7a1ae; }
+
+/* Export */
+.dialog.export { width: 880px; height: 640px; }
+.export-body { flex: 1; min-height: 0; display: flex; }
+.export-formats { width: 220px; flex: none; padding: 16px 12px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; overflow: auto; }
+.export-label { font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); margin-bottom: 4px; display: block; }
+.export-format { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 9px 12px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--text-2); text-align: left; cursor: pointer; }
+.export-format b { font-size: 13px; font-weight: 600; color: var(--text); }
+.export-format span { font-size: 12px; color: var(--text-3); }
+.export-format:hover:not(:disabled) { background: #1a1e26; }
+.export-format.on { background: #1d2b45; border-color: #2c4670; }
+.export-format:disabled { opacity: 0.45; cursor: not-allowed; }
+.export-main { flex: 1; min-width: 0; padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; overflow: auto; }
+.export-summary { margin: 0; color: var(--text-2); font-size: 13px; }
+.export-summary b { color: var(--text); font-weight: 500; }
+.export-summary code { font-family: var(--font-mono); font-size: 12px; color: var(--text); }
+.export-save { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.export-path { display: flex; gap: 8px; width: 100%; }
+.export-path input { flex: 1; min-width: 0; height: 34px; padding: 0 10px; background: var(--bg); border: 1px solid var(--line-2); border-radius: 6px; color: var(--text); font-size: 12px; user-select: text; }
+.export-path input:focus { outline: none; border-color: var(--accent); }
+.export-preview-wrap { display: flex; flex-direction: column; min-height: 0; }
+.export-preview { margin: 0; padding: 12px 14px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; font-family: var(--font-mono); font-size: 12px; line-height: 20px; color: var(--text); overflow: auto; max-height: 150px; user-select: text; white-space: pre; }
+.banner.ok { background: #12261a; border: 1px solid #1f4a30; color: #6ee7a0; padding: 10px 12px; border-radius: 8px; font-size: 12px; user-select: text; }

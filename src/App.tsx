@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
 import { ConsoleView } from "./components/ConsoleView";
+import { ExportDialog, type ExportSource } from "./components/ExportDialog";
 import { Explorer } from "./components/Explorer";
 import { Header } from "./components/Header";
 import { HistoryView } from "./components/HistoryView";
@@ -25,6 +26,7 @@ export default function App() {
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ editing: ConnectionConfig | null } | null>(null);
   const [removing, setRemoving] = useState<ConnectionConfig | null>(null);
+  const [exporting, setExporting] = useState<{ conn: Conn; source: ExportSource } | null>(null);
   const [status, setStatus] = useState<Status>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -248,6 +250,8 @@ export default function App() {
     />
   );
 
+  const exportEl = exporting && <ExportDialog conn={exporting.conn} source={exporting.source} onClose={() => setExporting(null)} />;
+
   if (conns.length === 0) {
     return (
       <>
@@ -263,6 +267,7 @@ export default function App() {
         />
         {dialogEl}
         {confirmEl}
+{exportEl}
       </>
     );
   }
@@ -293,6 +298,7 @@ export default function App() {
           activeTable={activeTab?.kind === "table" ? { connId: activeTab.connId, schema: activeTab.schema, table: activeTab.table } : null}
           onOpenTable={openTable}
           onOpenDiagram={openDiagram}
+          onExport={(conn, schema, table) => setExporting({ conn, source: { kind: "table", schema, table, columns: conn.schema.schemas.find((s) => s.name === schema)?.tables.find((t) => t.name === table)?.columns.map((c) => c.name) ?? [] } })}
           onOpenConsole={openConsole}
           onConnect={(c) => void connectConfig(c)}
           onDisconnect={disconnect}
@@ -405,6 +411,7 @@ export default function App() {
       <StatusBar conn={activeConn} status={status} />
       {dialogEl}
       {confirmEl}
+{exportEl}
     </div>
   );
 }
