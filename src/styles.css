@@ -41,13 +41,16 @@ body {
   color: var(--text);
   font-family: var(--font-ui);
   font-size: 13px;
-  -webkit-font-smoothing: antialiased;
+  /* No -webkit-font-smoothing: antialiased. On macOS it thins light-on-dark text. */
+  text-rendering: optimizeLegibility;
   user-select: none;
   overflow: hidden;
 }
 
 button,
-input {
+input,
+select,
+textarea {
   font: inherit;
   color: inherit;
 }
