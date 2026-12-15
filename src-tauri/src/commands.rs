@@ -287,7 +287,12 @@ pub async fn apply_changes(
 // ---- the SQL editor ----
 
 #[tauri::command]
-pub async fn run_query(id: String, sql: String, state: State<'_, AppState>) -> AppResult<QueryRun> {
+pub async fn run_query(
+    id: String,
+    sql: String,
+    console: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<QueryRun> {
     let conn = state.conns.get(&id).await?;
     if sql.trim().is_empty() {
         return Ok(QueryRun::Error {
@@ -297,9 +302,19 @@ pub async fn run_query(id: String, sql: String, state: State<'_, AppState>) -> A
 
     let limit = Duration::from_secs(conn.config.advanced.query_timeout_secs.max(1));
     let started = std::time::Instant::now();
-    let run = match tokio::time::timeout(limit, conn.db.run(&sql, conn.config.advanced.fetch_size))
-        .await
-    {
+    let fetch_size = conn.config.advanced.fetch_size;
+    // A console runs on its own pinned connection, so BEGIN and SET last between runs.
+    let session = match &console {
+        Some(c) => Some(state.conns.session(&id, c).await?),
+        None => None,
+    };
+    let work = async {
+        match &session {
+            Some(s) => s.lock().await.run(&sql, fetch_size).await,
+            None => conn.db.run(&sql, fetch_size).await,
+        }
+    };
+    let run = match tokio::time::timeout(limit, work).await {
         Ok(run) => run,
         Err(_) => QueryRun::Error {
             error: QueryError::plain(format!(
@@ -337,6 +352,13 @@ pub async fn run_query(id: String, sql: String, state: State<'_, AppState>) -> A
         })
         .await;
     Ok(run)
+}
+
+/// Close a console's pinned connection. Anything left open in it is rolled back.
+#[tauri::command]
+pub async fn end_session(id: String, console: String, state: State<'_, AppState>) -> AppResult<()> {
+    state.conns.end_session(&id, &console).await;
+    Ok(())
 }
 
 #[tauri::command]

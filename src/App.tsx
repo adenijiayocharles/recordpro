@@ -161,6 +161,9 @@ export default function App() {
   const closeTab = (key: string) => {
     const index = tabs.findIndex((t) => t.key === key);
     const rest = tabs.filter((t) => t.key !== key);
+    const closing = tabs[index];
+    // Closing a console closes its pinned connection, rolling back anything left open.
+    if (closing?.kind === "console") void api.endSession(closing.connId, key).catch(() => undefined);
     setTabs(rest);
     if (activeKey === key) {
       setActiveKey(rest.length ? rest[Math.min(index, rest.length - 1)].key : null);
@@ -347,6 +350,7 @@ export default function App() {
                     onSql={noop}
                     onStatus={setStatus}
                     onOpenHistory={openHistory}
+                    session={t.key}
                     onOpenInEditor={(sql) => openConsole(conn, sql, false)}
                     registerRun={registerRun}
                   />

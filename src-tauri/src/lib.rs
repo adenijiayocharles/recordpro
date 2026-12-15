@@ -49,6 +49,7 @@ pub fn run() {
             commands::table_ddl,
             commands::schema_relations,
             commands::explain_query,
+            commands::end_session,
             commands::preview_changes,
             commands::apply_changes,
             commands::run_query,

@@ -126,6 +126,39 @@ pub enum QueryRun {
     Error { error: QueryError },
 }
 
+/// One pinned connection. Closed, not returned to the pool, when it is
+/// dropped, so an open transaction or a changed setting cannot leak to the
+/// next user of the pool.
+pub enum Session {
+    Sqlite(sqlx::pool::PoolConnection<sqlx::Sqlite>),
+    Postgres(sqlx::pool::PoolConnection<sqlx::Postgres>),
+    MySql(sqlx::pool::PoolConnection<sqlx::MySql>),
+}
+
+impl Session {
+    pub async fn run(&mut self, sql: &str, fetch_size: usize) -> QueryRun {
+        let outcome = match self {
+            Session::Sqlite(c) => sqlite::run_on(c, sql, fetch_size).await,
+            Session::Postgres(c) => postgres::run_on(c, sql, fetch_size).await,
+            Session::MySql(c) => mysql::run_on(c, sql, fetch_size).await,
+        };
+        match outcome {
+            Ok(result) => QueryRun::Ok { result },
+            Err(error) => QueryRun::Error { error },
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        match self {
+            Session::Sqlite(c) => c.close_on_drop(),
+            Session::Postgres(c) => c.close_on_drop(),
+            Session::MySql(c) => c.close_on_drop(),
+        }
+    }
+}
+
 /// Largest page of table data asked for in one go.
 pub const MAX_PAGE_SIZE: i64 = 1000;
 
@@ -180,6 +213,16 @@ impl Db {
             Ok(result) => QueryRun::Ok { result },
             Err(error) => QueryRun::Error { error },
         }
+    }
+
+    /// A connection kept for one console, so `BEGIN`, `SET` and temporary
+    /// tables last from one run to the next.
+    pub async fn open_session(&self) -> AppResult<Session> {
+        Ok(match self {
+            Db::Sqlite(p) => Session::Sqlite(p.acquire().await?),
+            Db::Postgres(p) => Session::Postgres(p.acquire().await?),
+            Db::MySql(p) => Session::MySql(p.acquire().await?),
+        })
     }
 
     pub async fn ping(&self) -> AppResult<()> {

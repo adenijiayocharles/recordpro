@@ -18,6 +18,8 @@ interface Props {
   onSql: (sql: string) => void;
   onStatus: (status: Status) => void;
   onOpenHistory: () => void;
+  /** Names this console's pinned connection. */
+  session: string;
   onOpenInEditor: (sql: string) => void;
   /** Gives the header's Run button a way in. */
   registerRun: (run: (() => void) | null) => void;
@@ -48,7 +50,7 @@ function uniqueColumns(columns: ColumnInfo[]): ColumnInfo[] {
   });
 }
 
-export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus, onOpenHistory, onOpenInEditor, registerRun }: Props) {
+export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus, onOpenHistory, session, onOpenInEditor, registerRun }: Props) {
   const [outcome, setOutcome] = useState<Outcome>({ kind: "none" });
   const [editorError, setEditorError] = useState<EditorError | null>(null);
   const [log, setLog] = useState<LogLine[]>([]);
@@ -66,7 +68,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
       setSelected(null);
       let line: LogLine;
       try {
-        const r = await api.runQuery(conn.id, text);
+        const r = await api.runQuery(conn.id, text, session);
         if (id !== runs.current) return;
         const first = text.trim().split(/\s+/).slice(0, 8).join(" ");
         if (r.status === "ok") {
@@ -92,7 +94,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
       }
       setLog((l) => [...l, line]);
     },
-    [conn.id],
+    [conn.id, session],
   );
 
   // The header's Run button runs the statement under the caret, like ⌘↵.

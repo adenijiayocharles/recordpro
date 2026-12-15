@@ -281,8 +281,21 @@ pub async fn run(
     sql: &str,
     fetch_size: usize,
 ) -> Result<QueryResult, QueryError> {
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| QueryError::plain(e.to_string()))?;
+    run_on(&mut conn, sql, fetch_size).await
+}
+
+/// Run on one given connection, so a pinned session keeps its transaction and settings.
+pub async fn run_on(
+    conn: &mut sqlx::MySqlConnection,
+    sql: &str,
+    fetch_size: usize,
+) -> Result<QueryResult, QueryError> {
     let started = Instant::now();
-    let mut stream = sqlx::raw_sql(AssertSqlSafe(sql.to_string())).fetch_many(pool);
+    let mut stream = sqlx::raw_sql(AssertSqlSafe(sql.to_string())).fetch_many(&mut *conn);
 
     let mut columns: Vec<ColumnInfo> = Vec::new();
     let mut rows = Vec::new();
@@ -312,7 +325,7 @@ pub async fn run(
 
     if columns.is_empty() && rows.is_empty() && saw_result {
         // Not every statement can be prepared; for those there is nothing to learn.
-        if let Ok(prepared) = pool
+        if let Ok(prepared) = (&mut *conn)
             .prepare(AssertSqlSafe(sql.to_string()).into_sql_str())
             .await
         {

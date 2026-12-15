@@ -288,7 +288,9 @@ export const api = {
     invoke<Planned[]>("preview_changes", { id, schema, table, changes }),
   applyChanges: (id: string, schema: string, table: string, changes: Change[], oneTransaction: boolean) =>
     invoke<ApplyReport>("apply_changes", { id, schema, table, changes, oneTransaction }),
-  runQuery: (id: string, sql: string) => invoke<QueryRun>("run_query", { id, sql }),
+  /** `console` pins one connection to that console, so BEGIN and SET last between runs. */
+  runQuery: (id: string, sql: string, console?: string) => invoke<QueryRun>("run_query", { id, sql, console: console ?? null }),
+  endSession: (id: string, console: string) => invoke<void>("end_session", { id, console }),
   historyList: (search: string | null, limit: number) => invoke<HistoryEntry[]>("history_list", { search, limit }),
   historyClear: () => invoke<void>("history_clear"),
 };
