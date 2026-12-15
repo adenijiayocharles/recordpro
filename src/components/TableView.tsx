@@ -9,13 +9,16 @@ export const PAGE_SIZE = 500;
 
 interface Props {
   conn: Conn;
+  schema: string;
   table: TableInfo;
+  /** Only the visible tab reports to the status bar. */
+  active: boolean;
   onStatus: (status: Status) => void;
 }
 
 const fmt = (n: number) => n.toLocaleString("en-US");
 
-export function TableView({ conn, table, onStatus }: Props) {
+export function TableView({ conn, schema, table, active, onStatus }: Props) {
   const [sort, setSort] = useState<Sort | null>(null);
   const [pageIndex, setPageIndex] = useState(0);
   const [page, setPage] = useState<Page | null>(null);
@@ -30,7 +33,7 @@ export function TableView({ conn, table, onStatus }: Props) {
     let current = true;
     setLoading(true);
     api
-      .tablePage(conn.id, table.name, sort, offset, PAGE_SIZE)
+      .tablePage(conn.id, schema, table.name, sort, offset, PAGE_SIZE)
       .then((p) => {
         if (!current) return;
         setPage(p);
@@ -45,7 +48,7 @@ export function TableView({ conn, table, onStatus }: Props) {
     return () => {
       current = false;
     };
-  }, [conn.id, table.name, sort, offset, reloads, pageIndex]);
+  }, [conn.id, schema, table.name, sort, offset, reloads, pageIndex]);
 
   const total = page?.total ?? 0;
   const shown = page?.rows.length ?? 0;
@@ -54,11 +57,12 @@ export function TableView({ conn, table, onStatus }: Props) {
   const lastPage = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1);
 
   useEffect(() => {
+    if (!active) return;
     onStatus({
       rows: page ? `${fmt(shown)} of ${fmt(total)} rows loaded` : undefined,
       column: selected ? describeColumn(selected) : undefined,
     });
-  }, [onStatus, page, shown, total, selected]);
+  }, [active, onStatus, page, shown, total, selected]);
 
   // Click cycles a column: ascending, then descending, then back to table order.
   const cycleSort = useCallback((column: string) => {
@@ -137,7 +141,7 @@ export function TableView({ conn, table, onStatus }: Props) {
               onSort={cycleSort}
               selectedColumn={selected?.name ?? null}
               onSelectColumn={setSelected}
-              resetKey={`${conn.id}/${table.name}/${offset}/${sort?.column}/${sort?.dir}`}
+              resetKey={`${conn.id}/${schema}/${table.name}/${offset}/${sort?.column}/${sort?.dir}`}
             />
           )}
         </div>

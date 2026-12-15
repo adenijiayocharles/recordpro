@@ -13,7 +13,9 @@ Package manager is pnpm. Run from the repo root unless noted.
 - `pnpm install`, then `pnpm tauri dev` runs the desktop app (Vite on port 1420 plus the Rust backend).
 - `pnpm build` type-checks (`tsc`) and builds the front end. `pnpm exec tsc --noEmit` is the type check alone.
 - In `src-tauri/`: `cargo test` runs the database-layer tests, `cargo test pages_and_counts` runs one test by name (a substring matches), `cargo clippy --all-targets` lints.
-- There are no front-end tests yet. To check UI layout without the Rust side, open `http://localhost:1420` from `pnpm dev` in a browser and define `window.__TAURI_INTERNALS__.invoke` as a stand-in for the commands in `src/lib/api.ts`. Computer use cannot drive the dev binary, because it is not a registered Mac app.
+- `pnpm test` runs the front-end unit tests (vitest, SQL statement splitting and generation in `src/lib/sql.test.ts`).
+- Live PostgreSQL and MySQL tests in `src-tauri` are skipped unless `RECORDPRO_TEST_PG_HOST` (+ `_PORT`, `_USER`, `_PASSWORD`, `_DB`) or `RECORDPRO_TEST_MYSQL_HOST` (+ the same suffixes) is set. Run with `--test-threads=1`; they create and drop a `rp_test` schema/tables. Docker `postgres:16` and a throwaway `mysqld --initialize-insecure` both work.
+- There are no component tests yet. To check UI layout without the Rust side, open `http://localhost:1420` from `pnpm dev` in a browser and define `window.__TAURI_INTERNALS__.invoke` as a stand-in for the commands in `src/lib/api.ts`. Computer use cannot drive the dev binary, because it is not a registered Mac app.
 
 ## Keeping `target/` small
 
@@ -25,6 +27,8 @@ Apply these when scaffolding, and keep to them afterwards:
 
 ## Architecture
 
+- Saved data sources: `config.rs` (no secrets), `store.rs` (`connections.json`, 0600), `secrets.rs` (Keychain via `keyring`; `None` keeps, `""` removes, text replaces), `tunnel.rs` (system `ssh -L`, secret via `SSH_ASKPASS`), `history.rs` (`history.sqlite`, 90 days). `state.rs` holds open connections by id with their tunnel.
+- User SQL runs through `sqlx::raw_sql` (text protocol), so PG/MySQL cells arrive as strings; errors carry a UTF-16 `position` that the editor underlines. Pools hold up to 4 connections, so `SET`/`BEGIN` do not stick between runs (phase 3 needs a pinned session).
 - Rust (`src-tauri/src`): `db/` holds the database layer (`sqlite.rs` for the driver, `sample.rs` for the built-in demo shop, `mod.rs` for the types the front end receives), `state.rs` holds open connections by id, and `commands.rs` is the thin Tauri command layer. Other drivers get a module next to `sqlite.rs` and return the same types.
 - Front end (`src`): `lib/api.ts` is the only place that calls `invoke`. `App.tsx` owns connections and open tabs. The grid is `DataGrid.tsx` (TanStack Table 9 for models, TanStack Virtual for rows); `TableView.tsx` owns paging and sorting.
 - sqlx is 0.9: dynamic SQL must be wrapped in `AssertSqlSafe(...)`. Table and column names that reach a statement are checked against the real schema first, then quoted with `quote_ident`. Keep it that way.

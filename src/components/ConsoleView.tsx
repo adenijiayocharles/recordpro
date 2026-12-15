@@ -1,0 +1,232 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DataGrid } from "./DataGrid";
+import { Icon, PATHS } from "./Icon";
+import { SqlEditor, type EditorError } from "./SqlEditor";
+import { api, errorMessage, type ColumnInfo, type QueryError, type QueryResult } from "../lib/api";
+import { describeColumn } from "../lib/columnKind";
+import { statementAt } from "../lib/sql";
+import type { Conn, Status } from "../lib/types";
+
+interface Props {
+  conn: Conn;
+  initialSql: string;
+  autoRun: boolean;
+  /** Only the visible console reports to the status bar and answers Run. */
+  active: boolean;
+  onSql: (sql: string) => void;
+  onStatus: (status: Status) => void;
+  onOpenHistory: () => void;
+  /** Gives the header's Run button a way in. */
+  registerRun: (run: (() => void) | null) => void;
+}
+
+type Outcome =
+  | { kind: "none" }
+  | { kind: "running" }
+  | { kind: "ok"; result: QueryResult; at: number }
+  | { kind: "error"; error: QueryError; at: number };
+
+interface LogLine {
+  time: string;
+  text: string;
+  ok: boolean;
+}
+
+const fmt = (n: number) => n.toLocaleString("en-US");
+const clock = (d = new Date()) => d.toTimeString().slice(0, 8);
+
+/** `SELECT id, id` has two columns with one name; the grid needs distinct ids. */
+function uniqueColumns(columns: ColumnInfo[]): ColumnInfo[] {
+  const seen = new Map<string, number>();
+  return columns.map((c) => {
+    const n = (seen.get(c.name) ?? 0) + 1;
+    seen.set(c.name, n);
+    return n === 1 ? c : { ...c, name: `${c.name} (${n})` };
+  });
+}
+
+export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus, onOpenHistory, registerRun }: Props) {
+  const [outcome, setOutcome] = useState<Outcome>({ kind: "none" });
+  const [editorError, setEditorError] = useState<EditorError | null>(null);
+  const [log, setLog] = useState<LogLine[]>([]);
+  const [tab, setTab] = useState<"result" | "output">("result");
+  const [selected, setSelected] = useState<ColumnInfo | null>(null);
+  const doc = useRef(initialSql);
+  const runs = useRef(0);
+
+  const run = useCallback(
+    async (text: string, from: number) => {
+      const id = ++runs.current;
+      setOutcome({ kind: "running" });
+      setEditorError(null);
+      setSelected(null);
+      let line: LogLine;
+      try {
+        const r = await api.runQuery(conn.id, text);
+        if (id !== runs.current) return;
+        const first = text.trim().split(/\s+/).slice(0, 8).join(" ");
+        if (r.status === "ok") {
+          const res = r.result;
+          setOutcome({ kind: "ok", result: res, at: Date.now() });
+          const what =
+            res.affected != null
+              ? `${fmt(res.affected)} row${res.affected === 1 ? "" : "s"} affected`
+              : `${fmt(res.rows.length)} row${res.rows.length === 1 ? "" : "s"}${res.truncated ? " (more not fetched)" : ""}`;
+          line = { time: clock(), text: `${first} → ${what} in ${fmt(res.elapsed_ms)} ms`, ok: true };
+          setTab("result");
+        } else {
+          setOutcome({ kind: "error", error: r.error, at: Date.now() });
+          setEditorError({ statementFrom: from, position: r.error.position, message: r.error.message, hint: r.error.hint });
+          line = { time: clock(), text: `${first} → ${r.error.message}`, ok: false };
+          setTab("result");
+        }
+      } catch (e) {
+        if (id !== runs.current) return;
+        const error: QueryError = { message: errorMessage(e), code: null, position: null, hint: null };
+        setOutcome({ kind: "error", error, at: Date.now() });
+        line = { time: clock(), text: error.message, ok: false };
+      }
+      setLog((l) => [...l, line]);
+    },
+    [conn.id],
+  );
+
+  // The header's Run button runs the statement under the caret, like ⌘↵.
+  const runCurrent = useCallback(() => {
+    const text = doc.current;
+    const span = statementAt(text, text.length);
+    if (span) void run(text.slice(span.from, span.to), span.from);
+  }, [run]);
+
+  const autoRan = useRef(false);
+  useEffect(() => {
+    // A ref, not just an empty dependency list: development double-mounts effects.
+    if (autoRun && !autoRan.current) {
+      autoRan.current = true;
+      runCurrent();
+    }
+    // Once, when the tab is created.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    registerRun(runCurrent);
+    return () => registerRun(null);
+  }, [active, runCurrent, registerRun]);
+
+  useEffect(() => {
+    if (!active) return;
+    let rows: string | undefined;
+    if (outcome.kind === "ok") {
+      const r = outcome.result;
+      rows = r.affected != null ? `${fmt(r.affected)} rows affected` : `${fmt(r.rows.length)} rows · ${fmt(r.elapsed_ms)} ms`;
+    }
+    onStatus({ rows, column: selected ? describeColumn(selected) : undefined });
+  }, [active, onStatus, outcome, selected]);
+
+  const columns = useMemo(() => (outcome.kind === "ok" ? uniqueColumns(outcome.result.columns) : []), [outcome]);
+
+  const onChange = useCallback(
+    (text: string) => {
+      doc.current = text;
+      onSql(text);
+    },
+    [onSql],
+  );
+
+  return (
+    <div className="console">
+      <div className="console-editor">
+        <SqlEditor
+          initialDoc={initialSql}
+          driver={conn.config.driver}
+          schema={conn.schema}
+          error={editorError}
+          onChange={onChange}
+          onRun={run}
+        />
+      </div>
+
+      <section className="results" aria-label="Results">
+        <div className="results-head">
+          <div className="segmented" role="tablist" aria-label="Result views">
+            <button type="button" role="tab" aria-selected={tab === "result"} className={"seg" + (tab === "result" ? " active" : "")} onClick={() => setTab("result")}>
+              Result 1
+            </button>
+            <button type="button" role="tab" aria-selected={tab === "output"} className={"seg" + (tab === "output" ? " active" : "")} onClick={() => setTab("output")}>
+              Output
+              {log.some((l) => !l.ok) && <span className="pill-dot" aria-label="has errors" />}
+            </button>
+            <span role="tab" aria-selected="false" aria-disabled="true" className="seg" title="Explain plan arrives in phase 3">
+              Explain plan
+            </span>
+            <button type="button" role="tab" aria-selected="false" className="seg" onClick={onOpenHistory}>
+              History
+            </button>
+          </div>
+          <div className="grow" />
+          <span className="results-stats" role="status" aria-live="polite">
+            {outcome.kind === "running" && "Running…"}
+            {outcome.kind === "ok" &&
+              (outcome.result.affected != null
+                ? `${fmt(outcome.result.affected)} rows affected · ${fmt(outcome.result.elapsed_ms)} ms · Done`
+                : `${fmt(outcome.result.rows.length)} rows · ${fmt(outcome.result.elapsed_ms)} ms · ${outcome.result.truncated ? "More rows not fetched" : "Done"}`)}
+            {outcome.kind === "error" && <span className="err-text">Failed</span>}
+          </span>
+          <button type="button" className="btn small" disabled title="Export arrives in phase 3">
+            Export
+          </button>
+        </div>
+
+        {tab === "output" ? (
+          <div className="output-log" role="log" aria-label="Output">
+            {log.length === 0 ? (
+              <p className="results-empty">Nothing has run yet.</p>
+            ) : (
+              log.map((l, i) => (
+                <div key={i} className={"log-line" + (l.ok ? "" : " bad")}>
+                  <span className="log-time">[{l.time}]</span>
+                  {!l.ok && <span className="log-pill">error</span>}
+                  <span>{l.text}</span>
+                </div>
+              ))
+            )}
+          </div>
+        ) : outcome.kind === "none" ? (
+          <p className="results-empty">Press ⌘↵ to run the statement under the cursor.</p>
+        ) : outcome.kind === "running" ? (
+          <p className="results-empty">Running…</p>
+        ) : outcome.kind === "error" ? (
+          <div className="query-error" role="alert">
+            <strong>{outcome.error.message}</strong>
+            {outcome.error.hint && <span>{outcome.error.hint}</span>}
+            {outcome.error.code && <span className="mono-text">Code {outcome.error.code}</span>}
+          </div>
+        ) : outcome.result.columns.length === 0 ? (
+          <div className="query-done" role="status">
+            <Icon d={PATHS.check} size={16} width={2.5} />
+            {outcome.result.affected != null
+              ? `${fmt(outcome.result.affected)} row${outcome.result.affected === 1 ? "" : "s"} affected`
+              : "Statement ran"}
+          </div>
+        ) : (
+          <div className="grid-wrap">
+            {outcome.result.rows.length === 0 && <p className="results-empty overlay-note">No rows matched.</p>}
+            <DataGrid
+              columns={columns}
+              rows={outcome.result.rows}
+              offset={0}
+              selectedColumn={selected?.name ?? null}
+              onSelectColumn={setSelected}
+              resetKey={String(outcome.at)}
+            />
+            {outcome.result.truncated && (
+              <p className="trunc-note">Showing the first {fmt(outcome.result.rows.length)} rows. Narrow the query or raise the fetch size under Advanced.</p>
+            )}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

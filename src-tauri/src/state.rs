@@ -1,29 +1,156 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use sqlx::sqlite::SqlitePool;
 use tokio::sync::RwLock;
+use tokio::task::JoinHandle;
 
+use crate::config::{ConnectionConfig, Driver};
+use crate::db::{self, Db};
 use crate::error::{AppError, AppResult};
+use crate::history::History;
+use crate::secrets::SecretStore;
+use crate::store::ConnectionStore;
+use crate::tunnel::{self, Tunnel};
 
-/// Open connections, keyed by an id handed to the front end. Pools are cheap
-/// to clone (they are reference counted), so callers get a copy and the lock
-/// is never held across a query.
+/// Everything the commands share.
+pub struct AppState {
+    pub dir: PathBuf,
+    pub store: ConnectionStore,
+    pub secrets: Arc<dyn SecretStore>,
+    pub history: History,
+    pub conns: Connections,
+}
+
+/// A connected data source: the pool, and the things that must live as long as
+/// it does (the SSH tunnel, the keep-alive task).
+pub struct OpenConn {
+    pub db: Db,
+    pub config: ConnectionConfig,
+    _tunnel: Option<Tunnel>,
+    keepalive: Option<JoinHandle<()>>,
+}
+
+impl OpenConn {
+    /// A connection with no tunnel and no keep-alive, for built-in data.
+    pub fn new(db: Db, config: ConnectionConfig) -> Self {
+        Self {
+            db,
+            config,
+            _tunnel: None,
+            keepalive: None,
+        }
+    }
+}
+
+impl Drop for OpenConn {
+    fn drop(&mut self) {
+        if let Some(task) = &self.keepalive {
+            task.abort();
+        }
+    }
+}
+
+const KEEPALIVE_EVERY: Duration = Duration::from_secs(30);
+
+/// Connect to a data source, opening its SSH tunnel first when it has one.
+pub async fn open(
+    config: &ConnectionConfig,
+    password: Option<&str>,
+    ssh_secret: Option<&str>,
+    askpass_dir: &Path,
+) -> AppResult<OpenConn> {
+    config.validate().map_err(AppError::Invalid)?;
+    let timeout = Duration::from_secs(config.advanced.connect_timeout_secs.max(1));
+
+    let mut tunnel = None;
+    let mut port = None;
+    if config.ssh.enabled {
+        let t = tunnel::open(
+            &config.ssh,
+            &config.host,
+            config.port,
+            ssh_secret,
+            askpass_dir,
+            timeout.as_secs(),
+        )
+        .await?;
+        port = Some(t.local_port);
+        tunnel = Some(t);
+    }
+
+    let db = match config.driver {
+        Driver::Sqlite => {
+            let file = config.file.as_deref().unwrap_or_default();
+            Db::Sqlite(
+                db::sqlite::open_file(
+                    &tunnel::expand_home(file),
+                    config.advanced.read_only,
+                    timeout,
+                    config.advanced.reconnect,
+                )
+                .await?,
+            )
+        }
+        Driver::Postgres => Db::Postgres(db::postgres::connect(config, password, port).await?),
+        Driver::Mysql => Db::MySql(db::mysql::connect(config, password, port).await?),
+    };
+
+    let keepalive = config.advanced.keep_alive.then(|| {
+        let db = db.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(KEEPALIVE_EVERY).await;
+                let _ = db.ping().await;
+            }
+        })
+    });
+    Ok(OpenConn {
+        db,
+        config: config.clone(),
+        _tunnel: tunnel,
+        keepalive,
+    })
+}
+
+/// What "Test connection" reports.
+pub struct TestOutcome {
+    pub version: String,
+    pub millis: u128,
+}
+
+pub async fn test(
+    config: &ConnectionConfig,
+    password: Option<&str>,
+    ssh_secret: Option<&str>,
+    askpass_dir: &Path,
+) -> AppResult<TestOutcome> {
+    let started = Instant::now();
+    let conn = open(config, password, ssh_secret, askpass_dir).await?;
+    let version = conn.db.version().await?;
+    let millis = started.elapsed().as_millis();
+    conn.db.close().await;
+    Ok(TestOutcome { version, millis })
+}
+
+/// Open connections by id.
 #[derive(Default)]
 pub struct Connections {
-    next_id: AtomicU64,
-    pools: RwLock<HashMap<String, SqlitePool>>,
+    map: RwLock<HashMap<String, Arc<OpenConn>>>,
 }
 
 impl Connections {
-    pub async fn add(&self, pool: SqlitePool) -> String {
-        let id = format!("conn-{}", self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
-        self.pools.write().await.insert(id.clone(), pool);
-        id
+    /// Register a connection, replacing (and closing) any earlier one with the same id.
+    pub async fn insert(&self, id: String, conn: OpenConn) {
+        let previous = self.map.write().await.insert(id, Arc::new(conn));
+        if let Some(old) = previous {
+            old.db.close().await;
+        }
     }
 
-    pub async fn get(&self, id: &str) -> AppResult<SqlitePool> {
-        self.pools
+    pub async fn get(&self, id: &str) -> AppResult<Arc<OpenConn>> {
+        self.map
             .read()
             .await
             .get(id)
@@ -32,9 +159,9 @@ impl Connections {
     }
 
     pub async fn remove(&self, id: &str) {
-        let pool = self.pools.write().await.remove(id);
-        if let Some(pool) = pool {
-            pool.close().await;
+        let conn = self.map.write().await.remove(id);
+        if let Some(conn) = conn {
+            conn.db.close().await;
         }
     }
 }
@@ -44,20 +171,101 @@ mod tests {
     use super::*;
     use crate::db::sqlite;
 
-    #[tokio::test]
-    async fn ids_are_unique_and_removal_closes_the_connection() {
-        let conns = Connections::default();
-        let a = conns.add(sqlite::open_memory().await.unwrap()).await;
-        let b = conns.add(sqlite::open_memory().await.unwrap()).await;
-        assert_ne!(a, b);
+    async fn memory_conn(name: &str) -> OpenConn {
+        OpenConn {
+            db: Db::Sqlite(sqlite::open_memory().await.unwrap()),
+            config: ConnectionConfig::sqlite(name.into(), name.into(), String::new()),
+            _tunnel: None,
+            keepalive: None,
+        }
+    }
 
-        let pool = conns.get(&a).await.unwrap();
-        conns.remove(&a).await;
+    #[tokio::test]
+    async fn remove_closes_the_connection_and_forgets_the_id() {
+        let conns = Connections::default();
+        conns.insert("a".into(), memory_conn("a").await).await;
+        let held = conns.get("a").await.unwrap();
+        conns.remove("a").await;
+        let Db::Sqlite(pool) = &held.db else {
+            unreachable!()
+        };
         assert!(pool.is_closed());
         assert!(matches!(
-            conns.get(&a).await,
+            conns.get("a").await,
             Err(AppError::UnknownConnection(_))
         ));
-        assert!(conns.get(&b).await.is_ok());
+        conns.remove("a").await; // removing twice is harmless
+    }
+
+    #[tokio::test]
+    async fn inserting_the_same_id_again_closes_the_old_connection() {
+        let conns = Connections::default();
+        conns.insert("a".into(), memory_conn("one").await).await;
+        let first = conns.get("a").await.unwrap();
+        conns.insert("a".into(), memory_conn("two").await).await;
+        let Db::Sqlite(pool) = &first.db else {
+            unreachable!()
+        };
+        assert!(pool.is_closed());
+        assert_eq!(conns.get("a").await.unwrap().config.name, "two");
+    }
+
+    #[tokio::test]
+    async fn opening_a_sqlite_file_through_open_works_and_a_bad_path_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.sqlite");
+        let rw = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE t (x)")
+            .execute(&rw)
+            .await
+            .unwrap();
+        rw.close().await;
+
+        let cfg =
+            ConnectionConfig::sqlite("id".into(), "x".into(), path.to_string_lossy().into_owned());
+        let outcome = test(&cfg, None, None, dir.path()).await.unwrap();
+        assert!(!outcome.version.is_empty());
+
+        let missing = ConnectionConfig::sqlite(
+            "id".into(),
+            "x".into(),
+            dir.path().join("nope").to_string_lossy().into_owned(),
+        );
+        assert!(test(&missing, None, None, dir.path()).await.is_err());
+        let invalid = ConnectionConfig::sqlite("id".into(), "".into(), "f".into());
+        assert!(matches!(
+            test(&invalid, None, None, dir.path()).await,
+            Err(AppError::Invalid(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_server_connection_through_a_dead_tunnel_reports_the_tunnel_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = ConnectionConfig::sqlite("id".into(), "pg".into(), String::new());
+        cfg.driver = Driver::Postgres;
+        cfg.file = None;
+        cfg.host = "db.internal".into();
+        cfg.port = 5432;
+        cfg.user = "u".into();
+        cfg.ssh.enabled = true;
+        cfg.ssh.host = "127.0.0.1".into();
+        cfg.ssh.port = 1;
+        cfg.ssh.user = "deploy".into();
+        cfg.ssh.auth = crate::config::SshAuth::Agent;
+        cfg.advanced.connect_timeout_secs = 5;
+        let err = test(&cfg, None, None, dir.path())
+            .await
+            .err()
+            .expect("must fail")
+            .to_string();
+        assert!(err.starts_with("SSH tunnel: "), "{err}");
     }
 }

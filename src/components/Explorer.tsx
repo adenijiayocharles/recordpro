@@ -1,16 +1,38 @@
-import { useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { Icon, PATHS } from "./Icon";
 import { KINDS, kindOf } from "../lib/columnKind";
-import type { TableInfo } from "../lib/api";
-import type { Conn } from "../lib/types";
+import type { ColumnInfo, ConnectionConfig, SchemaInfo, TableInfo } from "../lib/api";
+import { qualifiedName, quoteIdent, selectDistinct, selectTop } from "../lib/sql";
+import { DRIVER_LABEL, connDetail, type Conn } from "../lib/types";
 
-interface Props {
-  conns: Conn[];
-  activeTable: { connId: string; table: string } | null;
-  onOpenTable: (connId: string, table: string) => void;
+export interface ExplorerActions {
+  onOpenTable: (conn: Conn, schema: string, table: string) => void;
+  onOpenConsole: (conn: Conn, sql: string, run: boolean) => void;
+  onConnect: (config: ConnectionConfig) => void;
+  onDisconnect: (conn: Conn) => void;
+  onRefresh: (conn: Conn) => void;
+  onEdit: (config: ConnectionConfig) => void;
+  onRemove: (config: ConnectionConfig) => void;
   onAdd: () => void;
-  onDisconnect: (connId: string) => void;
 }
+
+interface Props extends ExplorerActions {
+  saved: ConnectionConfig[];
+  conns: Conn[];
+  activeTable: { connId: string; schema: string; table: string } | null;
+  /** Ids being connected right now. */
+  connecting: Set<string>;
+}
+
+type Target =
+  | { kind: "source"; config: ConnectionConfig; conn: Conn | null }
+  | { kind: "schema"; conn: Conn; schema: SchemaInfo }
+  | { kind: "folder"; conn: Conn; schema: SchemaInfo; folder: "tables" | "views" }
+  | { kind: "table"; conn: Conn; schema: SchemaInfo; table: TableInfo }
+  | { kind: "column"; conn: Conn; schema: SchemaInfo; table: TableInfo; column: ColumnInfo };
+
+const PHASE3 = "Arrives in phase 3";
 
 function Chevron({ open }: { open: boolean }) {
   return (
@@ -20,142 +42,288 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
-export function Explorer({ conns, activeTable, onOpenTable, onAdd, onDisconnect }: Props) {
-  const [filter, setFilter] = useState("");
-  // Nodes are open unless closed. Closed ids: "<conn>", "<conn>/tables", "<conn>/views".
-  // Open tables are the opposite: a table's columns show only once it is in this set.
-  const [closed, setClosed] = useState<Set<string>>(new Set());
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+const copy = (text: string) => void navigator.clipboard?.writeText(text).catch(() => undefined);
+const later = (hint: string) => ({ disabled: true, hint });
 
-  const flip = (set: Set<string>, key: string) => {
-    const next = new Set(set);
-    if (!next.delete(key)) next.add(key);
-    return next;
-  };
-  const toggleClosed = (key: string) => setClosed((s) => flip(s, key));
-  const toggleExpanded = (key: string) => setExpanded((s) => flip(s, key));
+/** Show a schema level for server databases only: a SQLite file has just "main". */
+const hasSchemaLevel = (conn: Conn) => conn.config.driver !== "sqlite";
+
+export function Explorer(props: Props) {
+  const { saved, conns, activeTable, connecting } = props;
+  const [filter, setFilter] = useState("");
+  const [menu, setMenu] = useState<{ x: number; y: number; target: Target } | null>(null);
+  // What the user has opened or closed; anything absent follows its default.
+  const [overrides, setOverrides] = useState<Map<string, boolean>>(new Map());
+
+  const isOpen = (key: string, fallback: boolean) => overrides.get(key) ?? fallback;
+  const toggle = (key: string, fallback: boolean) =>
+    setOverrides((m) => new Map(m).set(key, !(m.get(key) ?? fallback)));
+
+  const collapse = useCallback((conn: Conn, schema?: string) => {
+    setOverrides((m) => {
+      const next = new Map(m);
+      const prefix = schema === undefined ? conn.id : `${conn.id}/${schema}`;
+      for (const s of conn.schema.schemas) {
+        if (schema !== undefined && s.name !== schema) continue;
+        next.set(`${conn.id}/${s.name}`, false);
+        next.set(`${conn.id}/${s.name}/tables`, false);
+        next.set(`${conn.id}/${s.name}/views`, false);
+        for (const t of s.tables) next.set(`${conn.id}/${s.name}/${t.name}`, false);
+      }
+      if (schema === undefined) next.set(prefix, true); // stay on the connection itself
+      return next;
+    });
+  }, []);
 
   const needle = filter.trim().toLowerCase();
   const filtering = needle !== "";
+
+  // Saved sources first, then anything open that is not saved (the sample).
+  const rows = useMemo(() => {
+    const out = saved.map((config) => ({ config, conn: conns.find((c) => c.id === config.id) ?? null }));
+    for (const conn of conns) if (!saved.some((s) => s.id === conn.id)) out.push({ config: conn.config, conn });
+    return out;
+  }, [saved, conns]);
+
+  const menuItems = (t: Target): MenuItem[] => {
+    switch (t.kind) {
+      case "source": {
+        const { config, conn } = t;
+        return [
+          conn
+            ? { label: "Open query console", onSelect: () => props.onOpenConsole(conn, "", false) }
+            : { label: "Connect", onSelect: () => props.onConnect(config) },
+          { label: "Refresh", disabled: !conn, hint: conn ? undefined : "Connect first", onSelect: () => conn && props.onRefresh(conn) },
+          { separator: true },
+          { label: "Edit data source…", disabled: !!conn?.sample, onSelect: () => props.onEdit(config) },
+          { label: "Copy name", onSelect: () => copy(config.name) },
+          { label: "Collapse all", disabled: !conn, onSelect: () => conn && collapse(conn) },
+          { separator: true },
+          { label: "New schema…", ...later(PHASE3) },
+          { label: "Export…", ...later(PHASE3) },
+          { label: "Compare…", ...later(PHASE3) },
+          { separator: true },
+          { label: "Disconnect", disabled: !conn, hint: conn ? undefined : "Not connected", onSelect: () => conn && props.onDisconnect(conn) },
+          { label: "Remove data source…", danger: true, disabled: !!conn?.sample, hint: conn?.sample ? "The sample is not saved" : undefined, onSelect: () => props.onRemove(config) },
+        ];
+      }
+      case "schema":
+        return [
+          { label: "Open query console", onSelect: () => props.onOpenConsole(t.conn, "", false) },
+          { label: "Refresh", onSelect: () => props.onRefresh(t.conn) },
+          { separator: true },
+          { label: "Copy name", onSelect: () => copy(t.schema.name) },
+          { label: "Collapse all", onSelect: () => collapse(t.conn, t.schema.name) },
+          { separator: true },
+          { label: "New table…", ...later(PHASE3) },
+          { label: "Schema diagram", ...later(PHASE3) },
+          { label: "Export…", ...later(PHASE3) },
+        ];
+      case "folder":
+        return [
+          { label: "Refresh", onSelect: () => props.onRefresh(t.conn) },
+          { label: "Collapse all", onSelect: () => collapse(t.conn, t.schema.name) },
+          { separator: true },
+          { label: t.folder === "tables" ? "New table…" : "New view…", ...later(PHASE3) },
+        ];
+      case "table": {
+        const d = t.conn.config.driver;
+        return [
+          { label: "Open data", onSelect: () => props.onOpenTable(t.conn, t.schema.name, t.table.name) },
+          { label: "Select top 100 rows", onSelect: () => props.onOpenConsole(t.conn, selectTop(d, t.schema.name, t.table.name), true) },
+          { separator: true },
+          { label: "Copy name", onSelect: () => copy(t.table.name) },
+          { label: "Copy qualified name", onSelect: () => copy(qualifiedName(d, t.schema.name, t.table.name)) },
+          { separator: true },
+          { label: "Structure", ...later(PHASE3) },
+          { label: "DDL", ...later(PHASE3) },
+          { label: "Schema diagram", ...later(PHASE3) },
+          { label: "Export…", ...later(PHASE3) },
+          { label: "Import data…", ...later(PHASE3) },
+          { separator: true },
+          { label: "Rename…", ...later(PHASE3) },
+          { label: "Truncate…", ...later(PHASE3) },
+          { label: "Drop…", danger: true, ...later(PHASE3) },
+        ];
+      }
+      case "column": {
+        const d = t.conn.config.driver;
+        const q = `${qualifiedName(d, t.schema.name, t.table.name)}.${quoteIdent(d, t.column.name)}`;
+        return [
+          { label: "Select distinct values", onSelect: () => props.onOpenConsole(t.conn, selectDistinct(d, t.schema.name, t.table.name, t.column.name), true) },
+          { separator: true },
+          { label: "Copy name", onSelect: () => copy(t.column.name) },
+          { label: "Copy qualified name", onSelect: () => copy(q) },
+          { separator: true },
+          { label: "Add index…", ...later(PHASE3) },
+          { label: "Rename…", ...later(PHASE3) },
+          { label: "Drop column…", danger: true, ...later(PHASE3) },
+        ];
+      }
+    }
+  };
+
+  const onMenu = (e: React.MouseEvent, target: Target) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({ x: e.clientX, y: e.clientY, target });
+  };
+
+  const renderTables = (conn: Conn, schema: SchemaInfo) => {
+    const groups = [
+      { key: "tables" as const, label: "tables", items: schema.tables.filter((t) => t.kind === "table") },
+      { key: "views" as const, label: "views", items: schema.tables.filter((t) => t.kind === "view") },
+    ];
+    return groups.map((g) => {
+      const items = g.items.filter((t) => !filtering || t.name.toLowerCase().includes(needle));
+      if (items.length === 0 && (g.key === "views" || filtering)) return null;
+      const gKey = `${conn.id}/${schema.name}/${g.key}`;
+      const gOpen = filtering || isOpen(gKey, true);
+      return (
+        <div key={g.key} role="none">
+          <button
+            type="button"
+            className="row folder"
+            role="treeitem"
+            aria-expanded={gOpen}
+            onClick={() => toggle(gKey, true)}
+            onContextMenu={(e) => onMenu(e, { kind: "folder", conn, schema, folder: g.key })}
+          >
+            <Chevron open={gOpen} />
+            <span>{g.label}</span>
+            <span className="count">{items.length}</span>
+          </button>
+          {gOpen &&
+            items.map((t) => {
+              const tKey = `${conn.id}/${schema.name}/${t.name}`;
+              const tOpen = isOpen(tKey, false);
+              const active = activeTable?.connId === conn.id && activeTable.schema === schema.name && activeTable.table === t.name;
+              return (
+                <div key={t.name} role="none">
+                  <div
+                    className={"row table-row" + (active ? " active" : "")}
+                    role="treeitem"
+                    aria-expanded={tOpen}
+                    aria-selected={active}
+                    onContextMenu={(e) => onMenu(e, { kind: "table", conn, schema, table: t })}
+                  >
+                    <button type="button" className="twisty" aria-label={`${tOpen ? "Hide" : "Show"} columns of ${t.name}`} onClick={() => toggle(tKey, false)}>
+                      <Chevron open={tOpen} />
+                    </button>
+                    <button type="button" className="row-main" onClick={() => props.onOpenTable(conn, schema.name, t.name)}>
+                      <Icon d={t.kind === "view" ? PATHS.view : PATHS.table} size={14} color="var(--text-3)" />
+                      <span className="ellipsis">{t.name}</span>
+                    </button>
+                  </div>
+                  {tOpen && (
+                    <div className="cols" role="group">
+                      {t.columns.map((c) => {
+                        const kind = KINDS[kindOf(c.name, c.data_type)];
+                        return (
+                          <div
+                            key={c.name}
+                            className="col-row"
+                            role="treeitem"
+                            style={{ color: c.primary_key ? "#E0AF68" : c.foreign_key ? "#7AA2F7" : "var(--text-2)" }}
+                            title={`${c.name} · ${c.data_type || "any type"} · ${kind.label}`}
+                            onContextMenu={(e) => onMenu(e, { kind: "column", conn, schema, table: t, column: c })}
+                          >
+                            <span className="col-name">
+                              <Icon d={kind.path} size={13} color={kind.color} width={1.8} />
+                              <span className="ellipsis">{c.name}</span>
+                              {c.foreign_key && <span className="fk">FK</span>}
+                            </span>
+                            <span className="col-type">{c.data_type.toLowerCase()}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+        </div>
+      );
+    });
+  };
+
+  const anyMatch = conns.some((c) => c.schema.schemas.some((s) => s.tables.some((t) => t.name.toLowerCase().includes(needle))));
 
   return (
     <nav className="explorer" aria-label="Database explorer">
       <div className="explorer-head">
         <span className="section-label">Database Explorer</span>
-        <button type="button" className="icon-btn small" aria-label="Add data source" onClick={onAdd}>
+        <button type="button" className="icon-btn small" aria-label="Add data source" onClick={props.onAdd}>
           <Icon d={PATHS.plus} size={16} />
         </button>
       </div>
-      <input
-        type="text"
-        className="filter"
-        aria-label="Filter objects"
-        placeholder="Filter"
-        value={filter}
-        onChange={(e) => setFilter(e.target.value)}
-      />
+      <input type="text" className="filter" aria-label="Filter objects" placeholder="Filter" value={filter} onChange={(e) => setFilter(e.target.value)} />
       <div className="tree" role="tree">
-        {conns.map((conn) => {
-          const connOpen = filtering || !closed.has(conn.id);
-          const match = (t: TableInfo) => !filtering || t.name.toLowerCase().includes(needle);
-          const groups = [
-            { key: "tables", label: "tables", items: conn.schema.tables.filter((t) => t.kind === "table" && match(t)) },
-            { key: "views", label: "views", items: conn.schema.tables.filter((t) => t.kind === "view" && match(t)) },
-          ];
+        {rows.map(({ config, conn }) => {
+          const busy = connecting.has(config.id);
+          const connOpen = !!conn && (filtering || isOpen(conn.id, true));
           return (
-            <div key={conn.id} role="none">
-              <div className="row conn-row" role="treeitem" aria-expanded={connOpen}>
-                <button type="button" className="row-main" onClick={() => toggleClosed(conn.id)}>
-                  <Chevron open={connOpen} />
-                  <Icon d={PATHS.database} size={14} color="#7AA2F7" />
-                  <span className="conn-name">{conn.name}</span>
-                  <span className="count">{conn.version}</span>
-                </button>
+            <div key={config.id} role="none">
+              <div
+                className="row conn-row"
+                role="treeitem"
+                aria-expanded={conn ? connOpen : undefined}
+                onContextMenu={(e) => onMenu(e, { kind: "source", config, conn })}
+              >
                 <button
                   type="button"
-                  className="row-action"
-                  aria-label={`Disconnect ${conn.name}`}
-                  title="Disconnect"
-                  onClick={() => onDisconnect(conn.id)}
+                  className="row-main"
+                  disabled={busy}
+                  title={conn ? `${DRIVER_LABEL[config.driver]} ${conn.version} · ${connDetail(config, conn.sample)}` : `Connect to ${config.name}`}
+                  onClick={() => (conn ? toggle(conn.id, true) : props.onConnect(config))}
                 >
-                  <Icon d={PATHS.disconnect} size={14} />
+                  {conn ? <Chevron open={connOpen} /> : <span className="chev-space" />}
+                  <Icon d={config.driver === "sqlite" ? PATHS.sqlite : PATHS.database} size={14} color={conn ? "#7AA2F7" : "var(--null)"} />
+                  <span className={"conn-name" + (conn ? "" : " off")}>{config.name}</span>
+                  <span className="count">{busy ? "connecting…" : conn ? conn.version : "not connected"}</span>
                 </button>
+                {conn && (
+                  <button type="button" className="row-action" aria-label={`Disconnect ${config.name}`} title="Disconnect" onClick={() => props.onDisconnect(conn)}>
+                    <Icon d={PATHS.disconnect} size={14} />
+                  </button>
+                )}
               </div>
-              {connOpen &&
-                groups.map((g) => {
-                  if (g.items.length === 0 && (g.key === "views" || filtering)) return null;
-                  const gKey = `${conn.id}/${g.key}`;
-                  const gOpen = filtering || !closed.has(gKey);
-                  return (
-                    <div key={g.key} role="none">
-                      <button
-                        type="button"
-                        className="row folder"
-                        role="treeitem"
-                        aria-expanded={gOpen}
-                        onClick={() => toggleClosed(gKey)}
-                      >
-                        <Chevron open={gOpen} />
-                        <span>{g.label}</span>
-                        <span className="count">{g.items.length}</span>
-                      </button>
-                      {gOpen &&
-                        g.items.map((t) => {
-                          const tKey = `${conn.id}/${t.name}`;
-                          const tOpen = expanded.has(tKey);
-                          const active = activeTable?.connId === conn.id && activeTable.table === t.name;
-                          return (
-                            <div key={t.name} role="none">
-                              <div className={"row table-row" + (active ? " active" : "")} role="treeitem" aria-expanded={tOpen} aria-selected={active}>
-                                <button
-                                  type="button"
-                                  className="twisty"
-                                  aria-label={`${tOpen ? "Hide" : "Show"} columns of ${t.name}`}
-                                  onClick={() => toggleExpanded(tKey)}
-                                >
-                                  <Chevron open={tOpen} />
-                                </button>
-                                <button type="button" className="row-main" onClick={() => onOpenTable(conn.id, t.name)}>
-                                  <Icon d={t.kind === "view" ? PATHS.view : PATHS.table} size={14} color="var(--text-3)" />
-                                  <span className="ellipsis">{t.name}</span>
-                                </button>
-                              </div>
-                              {tOpen && (
-                                <div className="cols" role="group">
-                                  {t.columns.map((c) => {
-                                    const kind = KINDS[kindOf(c.name, c.data_type)];
-                                    return (
-                                      <div
-                                        key={c.name}
-                                        className="col-row"
-                                        role="treeitem"
-                                        style={{ color: c.primary_key ? "#E0AF68" : c.foreign_key ? "#7AA2F7" : "var(--text-2)" }}
-                                        title={`${c.name} · ${c.data_type || "any type"} · ${kind.label}`}
-                                      >
-                                        <span className="col-name">
-                                          <Icon d={kind.path} size={13} color={kind.color} width={1.8} />
-                                          <span className="ellipsis">{c.name}</span>
-                                          {c.foreign_key && <span className="fk">FK</span>}
-                                        </span>
-                                        <span className="col-type">{c.data_type.toLowerCase()}</span>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                    </div>
-                  );
-                })}
+              {conn &&
+                connOpen &&
+                (hasSchemaLevel(conn)
+                  ? conn.schema.schemas
+                      .filter((s) => !filtering || s.tables.some((t) => t.name.toLowerCase().includes(needle)))
+                      .map((s) => {
+                        const sKey = `${conn.id}/${s.name}`;
+                        const def = conn.schema.schemas.length === 1 || s.name === conn.schema.database || s.name === "public";
+                        const sOpen = filtering || isOpen(sKey, def);
+                        return (
+                          <div key={s.name} role="none" className="schema-group">
+                            <button
+                              type="button"
+                              className="row folder schema-row"
+                              role="treeitem"
+                              aria-expanded={sOpen}
+                              onClick={() => toggle(sKey, def)}
+                              onContextMenu={(e) => onMenu(e, { kind: "schema", conn, schema: s })}
+                            >
+                              <Chevron open={sOpen} />
+                              <Icon d={PATHS.layers} size={13} color="var(--text-3)" />
+                              <span className="ellipsis">{s.name}</span>
+                              <span className="count">{s.tables.length}</span>
+                            </button>
+                            {sOpen && <div className="nested">{renderTables(conn, s)}</div>}
+                          </div>
+                        );
+                      })
+                  : conn.schema.schemas.map((s) => <div key={s.name} role="none">{renderTables(conn, s)}</div>))}
             </div>
           );
         })}
-        {filtering && conns.every((c) => !c.schema.tables.some((t) => t.name.toLowerCase().includes(needle))) && (
-          <p className="tree-empty">Nothing matches “{filter}”.</p>
-        )}
+        {rows.length === 0 && <p className="tree-empty">No data sources yet. Use + to add one.</p>}
+        {filtering && conns.length > 0 && !anyMatch && <p className="tree-empty">Nothing matches “{filter}”.</p>}
       </div>
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.target)} onClose={() => setMenu(null)} />}
     </nav>
   );
 }

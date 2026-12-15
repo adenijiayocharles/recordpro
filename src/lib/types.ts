@@ -1,22 +1,30 @@
-import type { Schema } from "./api";
+import type { ConnectionConfig, Schema } from "./api";
 
-/** An open data source. `id` is the handle the Rust side knows it by. */
+/** A connected data source. `id` is the handle the Rust side knows it by. */
 export interface Conn {
   id: string;
-  name: string;
-  /** The file or "in memory", shown after the name in the header chip. */
-  detail: string;
+  config: ConnectionConfig;
+  /** The sample database is not saved anywhere. */
+  sample: boolean;
   version: string;
   schema: Schema;
 }
 
-export interface Tab {
-  key: string;
-  connId: string;
-  table: string;
-}
+export type Tab =
+  | { key: string; kind: "table"; connId: string; schema: string; table: string; title: string }
+  | { key: string; kind: "console"; connId: string; title: string; initialSql: string; autoRun?: boolean }
+  | { key: string; kind: "history"; title: string };
 
 export interface Status {
   rows?: string;
   column?: string;
 }
+
+/** "main", "db.internal:5432/shop" or the SQLite file name: shown beside the name. */
+export function connDetail(c: ConnectionConfig, sample = false): string {
+  if (sample) return "in memory";
+  if (c.driver === "sqlite") return (c.file ?? "").split(/[\\/]/).pop() ?? "";
+  return `${c.host}:${c.port}${c.database ? "/" + c.database : ""}`;
+}
+
+export const DRIVER_LABEL = { sqlite: "SQLite", postgres: "PostgreSQL", mysql: "MySQL" } as const;

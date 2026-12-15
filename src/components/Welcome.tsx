@@ -1,25 +1,26 @@
 import { Icon, PATHS } from "./Icon";
 import { Logo } from "./Header";
-import type { Recent } from "../lib/recents";
+import type { ConnectionConfig } from "../lib/api";
+import { DRIVER_LABEL, connDetail } from "../lib/types";
 
 interface Props {
-  recents: Recent[];
+  saved: ConnectionConfig[];
   error: string | null;
   busy: boolean;
   onNewSource: () => void;
   onOpenFile: () => void;
   onOpenSample: () => void;
-  onOpenRecent: (r: Recent) => void;
-  onForget: (path: string) => void;
+  onOpenSaved: (c: ConnectionConfig) => void;
+  onRemove: (c: ConnectionConfig) => void;
 }
 
-export function Welcome({ recents, error, busy, onNewSource, onOpenFile, onOpenSample, onOpenRecent, onForget }: Props) {
+export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSample, onOpenSaved, onRemove }: Props) {
   return (
     <div className="welcome">
       <header className="header">
         <Logo />
         <div className="grow" />
-        <button type="button" className="icon-btn" aria-label="Settings" disabled title="Settings is not built yet">
+        <button type="button" className="icon-btn" aria-label="Settings" disabled title="Settings arrives in phase 5">
           <Icon d={PATHS.gear} size={18} />
         </button>
       </header>
@@ -42,7 +43,7 @@ export function Welcome({ recents, error, busy, onNewSource, onOpenFile, onOpenS
               <Icon d={PATHS.database} size={20} />
             </span>
             <span className="card-title">New data source</span>
-            <span className="card-text">SQLite today. PostgreSQL, MySQL and more are on the way.</span>
+            <span className="card-text">PostgreSQL, MySQL or SQLite, with SSH tunnel and SSL.</span>
           </button>
           <button type="button" className="card" onClick={onOpenFile} disabled={busy}>
             <span className="card-icon">
@@ -61,8 +62,8 @@ export function Welcome({ recents, error, busy, onNewSource, onOpenFile, onOpenS
         </div>
 
         <section aria-labelledby="recent-h" className="recent">
-          <h2 id="recent-h">Recent data sources</h2>
-          {recents.length === 0 ? (
+          <h2 id="recent-h">Data sources</h2>
+          {saved.length === 0 ? (
             <div className="empty">
               <Icon d={PATHS.database} size={32} width={1.5} />
               <span className="empty-title">No data sources yet</span>
@@ -72,16 +73,16 @@ export function Welcome({ recents, error, busy, onNewSource, onOpenFile, onOpenS
             </div>
           ) : (
             <ul className="recent-list">
-              {recents.map((r) => (
-                <li key={r.path}>
-                  <span className="recent-name">{r.name}</span>
-                  <span className="recent-path" title={r.path}>
-                    {r.path}
+              {saved.map((c) => (
+                <li key={c.id}>
+                  <span className="recent-name">{c.name}</span>
+                  <span className="recent-path" title={connDetail(c)}>
+                    {DRIVER_LABEL[c.driver]} · {c.driver === "sqlite" ? (c.file ?? "") : connDetail(c)}
                   </span>
-                  <button type="button" className="btn small" disabled={busy} onClick={() => onOpenRecent(r)}>
+                  <button type="button" className="btn small" disabled={busy} onClick={() => onOpenSaved(c)}>
                     Open
                   </button>
-                  <button type="button" className="icon-btn small" aria-label={`Remove ${r.name} from the list`} onClick={() => onForget(r.path)}>
+                  <button type="button" className="icon-btn small" aria-label={`Remove ${c.name}`} onClick={() => onRemove(c)}>
                     <Icon d={PATHS.close} size={14} />
                   </button>
                 </li>

@@ -1,21 +1,53 @@
 mod commands;
+mod config;
 mod db;
 mod error;
+mod history;
+mod secrets;
 mod state;
+mod store;
+mod tunnel;
+
+use std::sync::Arc;
+
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .manage(state::Connections::default())
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            let history = tauri::async_runtime::block_on(history::History::open(
+                &dir.join("history.sqlite"),
+            ))?;
+            app.manage(state::AppState {
+                store: store::ConnectionStore::new(dir.join("connections.json")),
+                secrets: Arc::new(secrets::Keychain),
+                history,
+                conns: state::Connections::default(),
+                dir,
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
-            commands::test_sqlite,
-            commands::connect_sqlite,
+            commands::list_connections,
+            commands::secret_status,
+            commands::save_connection,
+            commands::add_sqlite_file,
+            commands::remove_connection,
+            commands::test_connection,
+            commands::test_tunnel,
+            commands::connect,
             commands::open_sample,
             commands::disconnect,
             commands::get_schema,
             commands::table_page,
+            commands::run_query,
+            commands::history_list,
+            commands::history_clear,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

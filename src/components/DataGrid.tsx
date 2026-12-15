@@ -23,15 +23,16 @@ interface Props {
   rows: Cell[][];
   /** Row number of the first row, minus one, so page 2 starts at 501. */
   offset: number;
-  sort: Sort | null;
-  onSort: (column: string) => void;
+  /** Omit `onSort` for a grid that cannot sort, such as query results. */
+  sort?: Sort | null;
+  onSort?: (column: string) => void;
   selectedColumn: string | null;
   onSelectColumn: (column: ColumnInfo) => void;
   /** Changes when the data behind the rows changes, to scroll back to the top. */
   resetKey: string;
 }
 
-export function DataGrid({ columns, rows, offset, sort, onSort, selectedColumn, onSelectColumn, resetKey }: Props) {
+export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedColumn, onSelectColumn, resetKey }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const meta = useMemo(() => {
@@ -98,19 +99,21 @@ export function DataGrid({ columns, rows, offset, sort, onSort, selectedColumn, 
               >
                 <button
                   type="button"
-                  className={"sort-btn" + (k.right ? " right" : "")}
-                  aria-label={`Sort by ${h.id}${dir ? `, currently ${dir === "asc" ? "ascending" : "descending"}` : ""}`}
+                  className={"sort-btn" + (k.right ? " right" : "") + (onSort ? "" : " static")}
+                  aria-label={onSort ? `Sort by ${h.id}${dir ? `, currently ${dir === "asc" ? "ascending" : "descending"}` : ""}` : h.id}
                   title={`${k.label}${m.info.data_type ? ` · ${m.info.data_type}` : ""}`}
                   onClick={() => {
                     onSelectColumn(m.info);
-                    onSort(h.id);
+                    onSort?.(h.id);
                   }}
                 >
                   <Icon d={k.path} size={12} color={k.color} width={1.8} />
                   <span className="ellipsis">{h.id}</span>
-                  <span className={"sort-arrow" + (dir ? " on" : "")}>
-                    <Icon d={dir === "desc" ? PATHS.sortDown : PATHS.sortUp} size={11} width={3} />
-                  </span>
+                  {onSort && (
+                    <span className={"sort-arrow" + (dir ? " on" : "")}>
+                      <Icon d={dir === "desc" ? PATHS.sortDown : PATHS.sortUp} size={11} width={3} />
+                    </span>
+                  )}
                 </button>
               </div>
             );

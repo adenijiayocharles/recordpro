@@ -25,6 +25,8 @@ export const PATHS = {
   document:
     "M8 3H7a2 2 0 0 0-2 2v4l-2 3 2 3v4a2 2 0 0 0 2 2h1M16 3h1a2 2 0 0 1 2 2v4l2 3-2 3v4a2 2 0 0 1-2 2h-1",
   key: "M14 3a6 6 0 1 1-4.2 10.2L4 19v2H2v-3l6.8-6.8A6 6 0 0 1 14 3zM16 8h.01",
+  console: "M4 17l6-6-6-6M12 19h8",
+  play: "M7 4l12 8-12 8z",
   disconnect: "M9 5v4M15 5v4M7 9h10v3a5 5 0 0 1-10 0zM12 17v4",
 } as const;
 

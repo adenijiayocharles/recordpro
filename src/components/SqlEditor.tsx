@@ -1,0 +1,207 @@
+import { useEffect, useMemo, useRef } from "react";
+import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { MySQL, PostgreSQL, SQLite, sql, type SQLDialect } from "@codemirror/lang-sql";
+import { HighlightStyle, bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
+import { setDiagnostics, type Diagnostic } from "@codemirror/lint";
+import { Compartment, EditorState, Prec } from "@codemirror/state";
+import {
+  EditorView,
+  drawSelection,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  lineNumbers,
+  placeholder,
+} from "@codemirror/view";
+import { tags as t } from "@lezer/highlight";
+import type { Driver, Schema, SchemaInfo } from "../lib/api";
+import { statementAt } from "../lib/sql";
+
+/** An error to underline: where it starts is relative to the statement that ran. */
+export interface EditorError {
+  /** Offset in the document where that statement began. */
+  statementFrom: number;
+  position: number | null;
+  message: string;
+  hint: string | null;
+}
+
+interface Props {
+  initialDoc: string;
+  driver: Driver;
+  schema: Schema;
+  error: EditorError | null;
+  onChange: (doc: string) => void;
+  /** Run this text; `from` is where it starts in the document. */
+  onRun: (text: string, from: number) => void;
+}
+
+const DIALECTS: Record<Driver, SQLDialect> = { sqlite: SQLite, postgres: PostgreSQL, mysql: MySQL };
+
+// Colours from the design's Main and Completion screens.
+const theme = EditorView.theme(
+  {
+    "&": { height: "100%", backgroundColor: "var(--bg)", color: "var(--text)", fontSize: "13px" },
+    "&.cm-focused": { outline: "none" },
+    ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "22px" },
+    ".cm-content": { caretColor: "var(--accent)", padding: "8px 0" },
+    ".cm-cursor": { borderLeftColor: "var(--accent)" },
+    ".cm-activeLine": { backgroundColor: "#1a2030" },
+    ".cm-activeLineGutter": { backgroundColor: "#1a2030", color: "var(--text-3)" },
+    ".cm-gutters": { backgroundColor: "var(--bg)", color: "#5c6370", border: "none", minWidth: "48px" },
+    ".cm-lineNumbers .cm-gutterElement": { padding: "0 12px 0 8px" },
+    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": { backgroundColor: "#264f78" },
+    ".cm-matchingBracket": { backgroundColor: "#2a3550", outline: "none" },
+    ".cm-placeholder": { color: "var(--null)" },
+    ".cm-tooltip": { border: "1px solid var(--line-2)", backgroundColor: "#1b1f27", color: "var(--text)" },
+    ".cm-tooltip.cm-tooltip-autocomplete": { fontFamily: "var(--font-mono)", minWidth: "300px" },
+    ".cm-tooltip-autocomplete > ul": { fontFamily: "var(--font-mono)", maxHeight: "260px" },
+    ".cm-tooltip-autocomplete ul li": { height: "26px", lineHeight: "26px", padding: "0 10px" },
+    ".cm-tooltip-autocomplete ul li[aria-selected]": { backgroundColor: "#1f2a3d", color: "var(--text)" },
+    ".cm-completionDetail": { color: "var(--muted)", fontStyle: "normal", marginLeft: "auto", paddingLeft: "16px" },
+    ".cm-completionMatchedText": { textDecoration: "none", color: "var(--accent)", fontWeight: "600" },
+    ".cm-diagnostic-error": { borderLeft: "3px solid var(--error)" },
+    ".cm-tooltip-lint": { border: "1px solid #5a2a33" },
+    ".cm-diagnostic": { padding: "6px 10px", fontFamily: "var(--font-ui)", fontSize: "12px" },
+    ".cm-lintRange-error": {
+      backgroundImage: "none",
+      textDecoration: "underline wavy var(--error)",
+      textUnderlineOffset: "3px",
+    },
+  },
+  { dark: true },
+);
+
+const highlight = HighlightStyle.define([
+  { tag: [t.keyword, t.operatorKeyword, t.modifier], color: "#bb9af7" },
+  { tag: [t.function(t.variableName), t.standard(t.name), t.standard(t.variableName)], color: "#7dcfff" },
+  { tag: [t.string, t.special(t.string)], color: "#9ece6a" },
+  { tag: [t.number, t.bool, t.null], color: "#ff9e64" },
+  { tag: [t.comment, t.lineComment, t.blockComment], color: "#7d8491", fontStyle: "italic" },
+  { tag: [t.typeName, t.className], color: "#e0af68" },
+  { tag: [t.operator, t.punctuation], color: "var(--text-3)" },
+]);
+
+/** The schema unqualified names resolve to: the database itself (MySQL), then public, then main. */
+export function defaultSchema(schema: Schema): SchemaInfo | undefined {
+  const by = (n: string) => schema.schemas.find((s) => s.name === n);
+  return by(schema.database) ?? by("public") ?? by("main") ?? schema.schemas[0];
+}
+
+/** Table and column names for completion, plain and schema-qualified. */
+export function completionSchema(schema: Schema): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  const first = defaultSchema(schema);
+  for (const s of schema.schemas) {
+    for (const tb of s.tables) {
+      const cols = tb.columns.map((c) => c.name);
+      out[`${s.name}.${tb.name}`] = cols;
+      if (s === first) out[tb.name] = cols;
+    }
+  }
+  return out;
+}
+
+/** Where a word starting at `pos` ends, so an error underlines the token it names. */
+function wordEnd(text: string, pos: number): number {
+  const m = /^[\w$]+|^"[^"]*"|^`[^`]*`|^./u.exec(text.slice(pos));
+  return pos + (m ? m[0].length : 1);
+}
+
+export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }: Props) {
+  const host = useRef<HTMLDivElement>(null);
+  const view = useRef<EditorView | null>(null);
+  const language = useRef(new Compartment());
+  const runRef = useRef(onRun);
+  const changeRef = useRef(onChange);
+  runRef.current = onRun;
+  changeRef.current = onChange;
+
+  const languageExt = useMemo(
+    () =>
+      sql({
+        dialect: DIALECTS[driver],
+        schema: completionSchema(schema),
+        defaultSchema: defaultSchema(schema)?.name,
+        upperCaseKeywords: true,
+      }),
+    [driver, schema],
+  );
+
+  useEffect(() => {
+    const runHere = (v: EditorView) => {
+      const { from, to } = v.state.selection.main;
+      const doc = v.state.doc.toString();
+      if (from !== to) {
+        runRef.current(doc.slice(from, to), from);
+        return true;
+      }
+      const span = statementAt(doc, from);
+      if (span) runRef.current(doc.slice(span.from, span.to), span.from);
+      return true;
+    };
+    const state = EditorState.create({
+      doc: initialDoc,
+      extensions: [
+        lineNumbers(),
+        highlightActiveLine(),
+        highlightActiveLineGutter(),
+        drawSelection(),
+        history(),
+        indentOnInput(),
+        bracketMatching(),
+        closeBrackets(),
+        autocompletion({ icons: false }),
+        language.current.of(languageExt),
+        syntaxHighlighting(highlight),
+        placeholder("Write SQL here. ⌘↵ runs the statement under the cursor."),
+        theme,
+        Prec.highest(keymap.of([{ key: "Mod-Enter", run: runHere }])),
+        keymap.of([...closeBracketsKeymap, ...completionKeymap, ...historyKeymap, indentWithTab, ...defaultKeymap]),
+        EditorView.updateListener.of((u) => {
+          if (u.docChanged) {
+            changeRef.current(u.state.doc.toString());
+            // Positions in an old error no longer mean anything once text moves.
+            u.view.dispatch(setDiagnostics(u.state, []));
+          }
+        }),
+      ],
+    });
+    const v = new EditorView({ state, parent: host.current! });
+    view.current = v;
+    return () => {
+      v.destroy();
+      view.current = null;
+    };
+    // The editor is created once per tab; later changes go through compartments.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: language.current.reconfigure(languageExt) });
+  }, [languageExt]);
+
+  useEffect(() => {
+    const v = view.current;
+    if (!v) return;
+    let diagnostics: Diagnostic[] = [];
+    if (error) {
+      const doc = v.state.doc.toString();
+      const at = error.position == null ? null : Math.min(error.statementFrom + error.position, doc.length);
+      const from = at ?? error.statementFrom;
+      const to = at == null ? Math.min(doc.length, from + 1) : Math.max(wordEnd(doc, at), Math.min(doc.length, at + 1));
+      diagnostics = [
+        {
+          from: Math.min(from, doc.length),
+          to: Math.max(Math.min(to, doc.length), Math.min(from + 1, doc.length)),
+          severity: "error",
+          message: error.hint ? `${error.message}\n${error.hint}` : error.message,
+        },
+      ];
+    }
+    v.dispatch(setDiagnostics(v.state, diagnostics));
+  }, [error]);
+
+  return <div className="sql-editor" ref={host} />;
+}

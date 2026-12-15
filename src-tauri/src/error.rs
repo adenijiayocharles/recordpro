@@ -12,6 +12,12 @@ pub enum AppError {
     UnknownColumn(String),
     #[error("{0}")]
     Invalid(String),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("Keychain: {0}")]
+    Secret(String),
+    #[error("SSH tunnel: {0}")]
+    Tunnel(String),
 }
 
 impl Serialize for AppError {

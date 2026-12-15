@@ -1,5 +1,5 @@
 import { Icon, PATHS } from "./Icon";
-import type { Conn } from "../lib/types";
+import { connDetail, type Conn } from "../lib/types";
 
 export function Logo() {
   return (
@@ -10,25 +10,39 @@ export function Logo() {
   );
 }
 
+interface Props {
+  conn: Conn | null;
+  /** Set while a console is showing: runs the statement under its caret. */
+  onRun: (() => void) | null;
+}
+
 /** Search everywhere and Settings arrive in phase 5, so those two are inert for now. */
-export function Header({ conn }: { conn: Conn | null }) {
+export function Header({ conn, onRun }: Props) {
+  const detail = conn ? connDetail(conn.config, conn.sample) : "";
   return (
     <header className="header">
       <Logo />
       {conn && (
-        <span className="chip" title={conn.detail}>
+        <span className="chip" title={detail}>
           <span className="dot dot-ok" />
-          {conn.name}
-          <span className="muted">/ {conn.detail}</span>
+          {conn.config.name}
+          <span className="muted">/ {detail}</span>
         </span>
       )}
       <div className="grow" />
-      <button type="button" className="search" disabled title="Search everywhere is not built yet">
+      {onRun && (
+        <button type="button" className="btn primary run-btn" onClick={onRun} title="Run the statement under the cursor (⌘↵)">
+          <Icon d={PATHS.play} size={12} width={2.5} />
+          Run
+          <kbd>⌘↵</kbd>
+        </button>
+      )}
+      <button type="button" className="search" disabled title="Search everywhere arrives in phase 5">
         <Icon d={PATHS.search} size={14} />
         <span className="grow">Search tables, columns, files…</span>
         <kbd>⇧⇧</kbd>
       </button>
-      <button type="button" className="icon-btn" aria-label="Settings" disabled title="Settings is not built yet">
+      <button type="button" className="icon-btn" aria-label="Settings" disabled title="Settings arrives in phase 5">
         <Icon d={PATHS.gear} size={18} />
       </button>
     </header>

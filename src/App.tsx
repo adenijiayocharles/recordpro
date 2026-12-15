@@ -1,55 +1,86 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
+import { ConsoleView } from "./components/ConsoleView";
 import { Explorer } from "./components/Explorer";
 import { Header } from "./components/Header";
+import { HistoryView } from "./components/HistoryView";
 import { Icon, PATHS } from "./components/Icon";
 import { StatusBar } from "./components/StatusBar";
 import { TableView } from "./components/TableView";
 import { ToolRail } from "./components/ToolRail";
 import { Welcome } from "./components/Welcome";
-import { api, errorMessage, type Opened } from "./lib/api";
-import { useRecents, type Recent } from "./lib/recents";
+import { api, blankConfig, errorMessage, type ConnectionConfig, type HistoryEntry, type Opened, type Secrets } from "./lib/api";
 import type { Conn, Status, Tab } from "./lib/types";
 
-const basename = (path: string) => path.split(/[\\/]/).pop() ?? path;
-const stem = (file: string) => file.replace(/\.[^.]+$/, "");
+const HISTORY_TAB: Tab = { key: "history", kind: "history", title: "History" };
 
 export default function App() {
+  const [saved, setSaved] = useState<ConnectionConfig[]>([]);
   const [conns, setConns] = useState<Conn[]>([]);
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeKey, setActiveKey] = useState<string | null>(null);
-  const [dialogOpen, setDialogOpen] = useState(false);
+  const [dialog, setDialog] = useState<{ editing: ConnectionConfig | null } | null>(null);
+  const [removing, setRemoving] = useState<ConnectionConfig | null>(null);
   const [status, setStatus] = useState<Status>({});
-  const [welcomeError, setWelcomeError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const { recents, remember, forget } = useRecents();
+  const [connecting, setConnecting] = useState<Set<string>>(new Set());
+  const [canRun, setCanRun] = useState(false);
+  const runRef = useRef<(() => void) | null>(null);
+  const consoles = useRef(0);
+
+  useEffect(() => {
+    api.listConnections().then(setSaved).catch((e) => setNotice(`Could not read your saved data sources: ${errorMessage(e)}`));
+  }, []);
+
+  const registerRun = useCallback((fn: (() => void) | null) => {
+    runRef.current = fn;
+    setCanRun(fn !== null);
+  }, []);
 
   const activeTab = tabs.find((t) => t.key === activeKey) ?? null;
-  const activeConn = conns.find((c) => c.id === activeTab?.connId) ?? conns[conns.length - 1] ?? null;
-  const activeTable = activeTab
-    ? conns.find((c) => c.id === activeTab.connId)?.schema.tables.find((t) => t.name === activeTab.table) ?? null
-    : null;
+  const tabConnId = activeTab && activeTab.kind !== "history" ? activeTab.connId : null;
+  const activeConn = conns.find((c) => c.id === tabConnId) ?? conns[conns.length - 1] ?? null;
 
-  const addConn = (opened: Opened, name: string, detail: string) => {
-    setConns((cs) => [...cs, { id: opened.id, name, detail, version: opened.schema.version, schema: opened.schema }]);
-  };
+  const toConn = (opened: Opened, config: ConnectionConfig, sample = false): Conn => ({
+    id: opened.id,
+    config,
+    sample,
+    version: opened.schema.version,
+    schema: opened.schema,
+  });
 
-  const connectFile = async (name: string, path: string) => {
-    const opened = await api.connectSqlite(path);
-    addConn(opened, name, basename(path));
-    remember({ name, path });
-    setDialogOpen(false);
+  const connectConfig = async (config: ConnectionConfig): Promise<Conn | null> => {
+    const existing = conns.find((c) => c.id === config.id);
+    if (existing) return existing;
+    setConnecting((s) => new Set(s).add(config.id));
+    setNotice(null);
+    try {
+      const conn = toConn(await api.connect(config.id), config);
+      setConns((cs) => [...cs.filter((c) => c.id !== conn.id), conn]);
+      return conn;
+    } catch (e) {
+      setNotice(`Could not connect to ${config.name}: ${errorMessage(e)}`);
+      return null;
+    } finally {
+      setConnecting((s) => {
+        const next = new Set(s);
+        next.delete(config.id);
+        return next;
+      });
+    }
   };
 
   /** Run a Welcome-screen action, showing any failure in the banner. */
   const guarded = async (action: () => Promise<void>) => {
     setBusy(true);
-    setWelcomeError(null);
+    setNotice(null);
     try {
       await action();
     } catch (e) {
-      setWelcomeError(errorMessage(e));
+      setNotice(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -57,7 +88,10 @@ export default function App() {
 
   const openSample = () =>
     guarded(async () => {
-      addConn(await api.openSample(), "sample", "in memory");
+      if (conns.some((c) => c.id === "sample")) return;
+      const config = { ...blankConfig("sqlite"), id: "sample", name: "sample" };
+      const conn = toConn(await api.openSample(), config, true);
+      setConns((cs) => [...cs, conn]);
     });
 
   const openFilePicker = () =>
@@ -70,16 +104,44 @@ export default function App() {
           { name: "All files", extensions: ["*"] },
         ],
       });
-      if (typeof picked === "string") await connectFile(stem(basename(picked)), picked);
+      if (typeof picked !== "string") return;
+      let config = saved.find((c) => c.driver === "sqlite" && c.file === picked);
+      if (!config) {
+        config = await api.addSqliteFile(picked);
+        setSaved((s) => [...s, config!]);
+      }
+      const conn = await connectConfig(config);
+      if (conn) openConsole(conn, "", false);
     });
 
-  const openRecent = (r: Recent) => guarded(() => connectFile(r.name, r.path));
+  const openSaved = (config: ConnectionConfig) =>
+    guarded(async () => {
+      await connectConfig(config);
+    });
 
-  const openTable = useCallback((connId: string, table: string) => {
-    const key = `${connId}/${table}`;
-    setTabs((ts) => (ts.some((t) => t.key === key) ? ts : [...ts, { key, connId, table }]));
-    setActiveKey(key);
+  // ---- tabs ----
+
+  const openTab = useCallback((tab: Tab) => {
+    setTabs((ts) => (ts.some((t) => t.key === tab.key) ? ts : [...ts, tab]));
+    setActiveKey(tab.key);
   }, []);
+
+  const openTable = (conn: Conn, schema: string, table: string) =>
+    openTab({ key: `${conn.id}/${schema}/${table}`, kind: "table", connId: conn.id, schema, table, title: table });
+
+  const openConsole = (conn: Conn, sql: string, run: boolean) => {
+    consoles.current += 1;
+    openTab({
+      key: `console:${consoles.current}`,
+      kind: "console",
+      connId: conn.id,
+      title: consoles.current === 1 ? "console" : `console ${consoles.current}`,
+      initialSql: sql,
+      autoRun: run,
+    });
+  };
+
+  const openHistory = () => openTab(HISTORY_TAB);
 
   const closeTab = (key: string) => {
     const index = tabs.findIndex((t) => t.key === key);
@@ -91,67 +153,143 @@ export default function App() {
     }
   };
 
-  const disconnect = async (id: string) => {
-    await api.disconnect(id).catch(() => undefined);
-    const rest = tabs.filter((t) => t.connId !== id);
+  const dropConn = (id: string) => {
+    const rest = tabs.filter((t) => t.kind === "history" || t.connId !== id);
     setConns((cs) => cs.filter((c) => c.id !== id));
     setTabs(rest);
-    if (activeTab?.connId === id) {
+    if (activeTab && activeTab.kind !== "history" && activeTab.connId === id) {
       setActiveKey(rest.length ? rest[rest.length - 1].key : null);
       setStatus({});
     }
   };
 
-  const dialog = dialogOpen && <ConnectDialog onClose={() => setDialogOpen(false)} onConnect={connectFile} />;
+  // ---- data sources ----
+
+  const disconnect = async (conn: Conn) => {
+    await api.disconnect(conn.id).catch(() => undefined);
+    dropConn(conn.id);
+  };
+
+  const refresh = async (conn: Conn) => {
+    try {
+      const schema = await api.getSchema(conn.id);
+      setConns((cs) => cs.map((c) => (c.id === conn.id ? { ...c, schema, version: schema.version } : c)));
+    } catch (e) {
+      setNotice(`Could not refresh ${conn.config.name}: ${errorMessage(e)}`);
+    }
+  };
+
+  const save = async (config: ConnectionConfig, secrets: Secrets): Promise<{ id: string; error: string | null }> => {
+    const was = conns.find((c) => c.id === config.id);
+    const stored = await api.saveConnection(config, secrets);
+    setSaved((s) => (s.some((c) => c.id === stored.id) ? s.map((c) => (c.id === stored.id ? stored : c)) : [...s, stored]));
+    if (was) await disconnect(was);
+    setNotice(null);
+    try {
+      const conn = toConn(await api.connect(stored.id), stored);
+      setConns((cs) => [...cs.filter((c) => c.id !== conn.id), conn]);
+      setDialog(null);
+      if (!was) openConsole(conn, "", false);
+      return { id: stored.id, error: null };
+    } catch (e) {
+      return { id: stored.id, error: errorMessage(e) };
+    }
+  };
+
+  const remove = async (config: ConnectionConfig) => {
+    setRemoving(null);
+    try {
+      await api.removeConnection(config.id);
+      dropConn(config.id);
+      setSaved((s) => s.filter((c) => c.id !== config.id));
+    } catch (e) {
+      setNotice(`Could not remove ${config.name}: ${errorMessage(e)}`);
+    }
+  };
+
+  const openFromHistory = (entry: HistoryEntry, run: boolean) => {
+    const conn = conns.find((c) => c.config.name === entry.connection);
+    if (conn) openConsole(conn, entry.sql, run);
+  };
+
+  const dialogEl = dialog && (
+    <ConnectDialog
+      editing={dialog.editing}
+      connected={!!dialog.editing && conns.some((c) => c.id === dialog.editing!.id)}
+      onClose={() => setDialog(null)}
+      onSave={save}
+    />
+  );
+  const confirmEl = removing && (
+    <ConfirmDialog
+      title={`Remove ${removing.name}?`}
+      message="This deletes the saved data source and its password from the macOS Keychain. The database itself is not touched."
+      confirmLabel="Remove"
+      onConfirm={() => remove(removing)}
+      onCancel={() => setRemoving(null)}
+    />
+  );
 
   if (conns.length === 0) {
     return (
       <>
         <Welcome
-          recents={recents}
-          error={welcomeError}
-          busy={busy}
-          onNewSource={() => setDialogOpen(true)}
+          saved={saved}
+          error={notice}
+          busy={busy || connecting.size > 0}
+          onNewSource={() => setDialog({ editing: null })}
           onOpenFile={openFilePicker}
           onOpenSample={openSample}
-          onOpenRecent={openRecent}
-          onForget={forget}
+          onOpenSaved={openSaved}
+          onRemove={setRemoving}
         />
-        {dialog}
+        {dialogEl}
+        {confirmEl}
       </>
     );
   }
 
+  const icon = (t: Tab) => (t.kind === "table" ? PATHS.table : t.kind === "console" ? PATHS.console : PATHS.history);
+
   return (
     <div className="app">
-      <Header conn={activeConn} />
+      <Header conn={activeConn} onRun={activeTab?.kind === "console" && canRun ? () => runRef.current?.() : null} />
       <div className="workspace">
-        <ToolRail />
+        <ToolRail historyActive={activeTab?.kind === "history"} onHistory={openHistory} />
         <Explorer
+          saved={saved}
           conns={conns}
-          activeTable={activeTab}
+          connecting={connecting}
+          activeTable={activeTab?.kind === "table" ? { connId: activeTab.connId, schema: activeTab.schema, table: activeTab.table } : null}
           onOpenTable={openTable}
-          onAdd={() => setDialogOpen(true)}
+          onOpenConsole={openConsole}
+          onConnect={(c) => void connectConfig(c)}
           onDisconnect={disconnect}
+          onRefresh={refresh}
+          onEdit={(c) => setDialog({ editing: c })}
+          onRemove={setRemoving}
+          onAdd={() => setDialog({ editing: null })}
         />
         <main className="main">
+          {notice && (
+            <div className="banner error notice" role="alert">
+              <span>{notice}</span>
+              <button type="button" className="icon-btn small" aria-label="Dismiss" onClick={() => setNotice(null)}>
+                <Icon d={PATHS.close} size={12} width={2.5} />
+              </button>
+            </div>
+          )}
           {tabs.length > 0 && (
-            <div className="tabstrip" role="tablist" aria-label="Open tables">
+            <div className="tabstrip" role="tablist" aria-label="Open tabs">
               {tabs.map((t) => {
                 const active = t.key === activeKey;
                 return (
                   <div key={t.key} className={"doc-tab" + (active ? " active" : "")}>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      className="doc-tab-main"
-                      onClick={() => setActiveKey(t.key)}
-                    >
-                      <Icon d={PATHS.table} size={13} color="var(--text-3)" />
-                      {t.table}
+                    <button type="button" role="tab" aria-selected={active} className="doc-tab-main" onClick={() => setActiveKey(t.key)}>
+                      <Icon d={icon(t)} size={13} color="var(--text-3)" />
+                      {t.title}
                     </button>
-                    <button type="button" className="doc-tab-close" aria-label={`Close ${t.table}`} onClick={() => closeTab(t.key)}>
+                    <button type="button" className="doc-tab-close" aria-label={`Close ${t.title}`} onClick={() => closeTab(t.key)}>
                       <Icon d={PATHS.close} size={12} width={2.5} />
                     </button>
                   </div>
@@ -159,24 +297,66 @@ export default function App() {
               })}
             </div>
           )}
-          {activeTab && activeTable && activeConn ? (
-            <TableView
-              key={activeTab.key}
-              conn={conns.find((c) => c.id === activeTab.connId)!}
-              table={activeTable}
-              onStatus={setStatus}
-            />
-          ) : (
+          {tabs.map((t) => {
+            const active = t.key === activeKey;
+            if (t.kind === "history") {
+              return (
+                <div key={t.key} className="tab-pane" hidden={!active}>
+                  <HistoryView conns={conns} active={active} onOpen={openFromHistory} />
+                </div>
+              );
+            }
+            const conn = conns.find((c) => c.id === t.connId);
+            if (!conn) return null;
+            if (t.kind === "console") {
+              return (
+                <div key={t.key} className="tab-pane" hidden={!active}>
+                  <ConsoleView
+                    conn={conn}
+                    initialSql={t.initialSql}
+                    autoRun={!!t.autoRun}
+                    active={active}
+                    onSql={noop}
+                    onStatus={setStatus}
+                    onOpenHistory={openHistory}
+                    registerRun={registerRun}
+                  />
+                </div>
+              );
+            }
+            const table = conn.schema.schemas.find((s) => s.name === t.schema)?.tables.find((x) => x.name === t.table);
+            return (
+              <div key={t.key} className="tab-pane" hidden={!active}>
+                {table ? (
+                  <TableView conn={conn} schema={t.schema} table={table} active={active} onStatus={setStatus} />
+                ) : (
+                  <div className="main-empty">
+                    <strong>{t.table} is gone</strong>
+                    <span>It no longer exists in {conn.config.name}. Refresh the explorer or close this tab.</span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {!activeTab && (
             <div className="main-empty">
               <Icon d={PATHS.table} size={32} width={1.5} />
-              <strong>Open a table</strong>
-              <span>Pick a table in the Database Explorer to see its rows.</span>
+              <strong>Open a table or a console</strong>
+              <span>Pick a table in the Database Explorer, or write SQL in a console.</span>
+              {activeConn && (
+                <button type="button" className="btn" onClick={() => openConsole(activeConn, "", false)}>
+                  Open query console
+                </button>
+              )}
             </div>
           )}
         </main>
       </div>
       <StatusBar conn={activeConn} status={status} />
-      {dialog}
+      {dialogEl}
+      {confirmEl}
     </div>
   );
 }
+
+const noop = () => undefined;

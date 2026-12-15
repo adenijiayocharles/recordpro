@@ -1,21 +1,31 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions, SqliteRow};
-use sqlx::{AssertSqlSafe, Row, ValueRef};
+use sqlx::{
+    AssertSqlSafe, Column, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo, ValueRef,
+};
 
-use super::{ColumnInfo, Page, Schema, Sort, SortDir, TableInfo, TableKind};
+use super::{
+    ColumnInfo, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
+    clamp_paging, order_clause, query_error,
+};
 use crate::error::{AppError, AppResult};
 
 /// Largest integer a JavaScript number holds exactly. Bigger values go to the
 /// front end as strings so they are not silently rounded.
 const JS_SAFE_INT: i64 = 9_007_199_254_740_991;
-pub const MAX_PAGE_SIZE: i64 = 1000;
 
 /// Open an existing database file. Never creates one: a mistyped path should
 /// be an error, not a new empty file.
-pub async fn open_file(path: &Path) -> AppResult<SqlitePool> {
+pub async fn open_file(
+    path: &Path,
+    read_only: bool,
+    connect_timeout: Duration,
+    reconnect: bool,
+) -> AppResult<SqlitePool> {
     if !path.is_file() {
         return Err(AppError::Invalid(format!(
             "{} is not a file",
@@ -24,10 +34,12 @@ pub async fn open_file(path: &Path) -> AppResult<SqlitePool> {
     }
     let options = SqliteConnectOptions::new()
         .filename(path)
-        .create_if_missing(false);
+        .create_if_missing(false)
+        .read_only(read_only);
     let pool = SqlitePoolOptions::new()
         .max_connections(4)
-        .acquire_timeout(Duration::from_secs(5))
+        .acquire_timeout(connect_timeout)
+        .test_before_acquire(reconnect)
         .connect_with(options)
         .await?;
     // A file that is not a database only fails on first use.
@@ -58,17 +70,6 @@ pub async fn version(pool: &SqlitePool) -> AppResult<String> {
     Ok(row.try_get::<String, _>(0)?)
 }
 
-/// Open a file, read its version, and close it again. Returns the version and
-/// how long opening took in milliseconds.
-pub async fn test_file(path: &Path) -> AppResult<(String, u128)> {
-    let started = Instant::now();
-    let pool = open_file(path).await?;
-    let version = version(&pool).await?;
-    let elapsed = started.elapsed().as_millis();
-    pool.close().await;
-    Ok((version, elapsed))
-}
-
 pub async fn schema(pool: &SqlitePool) -> AppResult<Schema> {
     let rows = sqlx::query(
         "SELECT name, type FROM sqlite_master \
@@ -94,7 +95,11 @@ pub async fn schema(pool: &SqlitePool) -> AppResult<Schema> {
     }
     Ok(Schema {
         version: version(pool).await?,
-        tables,
+        database: "main".into(),
+        schemas: vec![SchemaInfo {
+            name: "main".into(),
+            tables,
+        }],
     })
 }
 
@@ -130,46 +135,41 @@ async fn columns(pool: &SqlitePool, table: &str) -> AppResult<Vec<ColumnInfo>> {
         .collect()
 }
 
-/// One page of a table or view. Table and sort column names come from the
-/// caller, so both are checked against the real schema before they are quoted
-/// into the statement. That check, plus `quote_ident`, is what makes the
-/// `AssertSqlSafe` wrappers here sound.
+/// The columns of one table or view, or `UnknownTable` if there is none.
+async fn table_columns(pool: &SqlitePool, table: &str) -> AppResult<Vec<ColumnInfo>> {
+    let exists =
+        sqlx::query("SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?1")
+            .bind(table)
+            .fetch_optional(pool)
+            .await?
+            .is_some();
+    if !exists {
+        return Err(AppError::UnknownTable(table.to_string()));
+    }
+    columns(pool, table).await
+}
+
+/// One page of a table or view. The table is looked up in the database and the
+/// sort column is checked against its real columns before either is quoted into
+/// the statement; that check plus `quote_ident` is what makes `AssertSqlSafe`
+/// sound here.
 pub async fn page(
     pool: &SqlitePool,
+    _schema: &str,
     table: &str,
     sort: Option<&Sort>,
     offset: i64,
     limit: i64,
 ) -> AppResult<Page> {
-    let known = schema(pool).await?;
-    let info = known
-        .tables
-        .iter()
-        .find(|t| t.name == table)
-        .ok_or_else(|| AppError::UnknownTable(table.to_string()))?;
-
-    let order = match sort {
-        Some(s) => {
-            if !info.columns.iter().any(|c| c.name == s.column) {
-                return Err(AppError::UnknownColumn(s.column.clone()));
-            }
-            let dir = match s.dir {
-                SortDir::Asc => "ASC",
-                SortDir::Desc => "DESC",
-            };
-            format!(" ORDER BY {} {}", quote_ident(&s.column), dir)
-        }
-        None => String::new(),
-    };
+    let cols = table_columns(pool, table).await?;
+    let order = order_clause(&cols, sort, quote_ident)?;
+    let (offset, limit) = clamp_paging(offset, limit);
 
     let quoted = quote_ident(table);
     let total: i64 = sqlx::query(AssertSqlSafe(format!("SELECT count(*) FROM {quoted}")))
         .fetch_one(pool)
         .await?
         .try_get(0)?;
-
-    let limit = limit.clamp(1, MAX_PAGE_SIZE);
-    let offset = offset.max(0);
     let rows = sqlx::query(AssertSqlSafe(format!(
         "SELECT * FROM {quoted}{order} LIMIT ?1 OFFSET ?2"
     )))
@@ -177,11 +177,109 @@ pub async fn page(
     .bind(offset)
     .fetch_all(pool)
     .await?;
-
     Ok(Page {
         rows: rows.iter().map(row_values).collect(),
         total,
     })
+}
+
+/// Run SQL typed by the user.
+pub async fn run(
+    pool: &SqlitePool,
+    sql: &str,
+    fetch_size: usize,
+) -> Result<QueryResult, QueryError> {
+    let started = Instant::now();
+    // SQLite's "rows changed" figure is per connection and survives the
+    // statement, so a CREATE would report the previous UPDATE's count. Pin one
+    // connection and count the difference in `total_changes()` instead.
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| QueryError::plain(e.to_string()))?;
+    let before = total_changes(&mut conn).await;
+    let statement = AssertSqlSafe(sql.to_string());
+    let mut stream = sqlx::raw_sql(statement).fetch_many(&mut *conn);
+
+    let mut columns: Vec<ColumnInfo> = Vec::new();
+    let mut rows = Vec::new();
+    let mut truncated = false;
+    let mut affected: Option<u64> = None;
+    let mut saw_result = false;
+
+    while let Some(item) = stream.next().await {
+        match item.map_err(|e| to_query_error(e, sql))? {
+            Either::Left(_) => saw_result = true,
+            Either::Right(row) => {
+                if columns.is_empty() {
+                    columns = row
+                        .columns()
+                        .iter()
+                        .map(|c| {
+                            ColumnInfo::result(
+                                c.name().to_string(),
+                                c.type_info().name().to_string(),
+                            )
+                        })
+                        .collect();
+                }
+                if rows.len() >= fetch_size {
+                    truncated = true;
+                    break;
+                }
+                rows.push(row_values(&row));
+            }
+        }
+    }
+    drop(stream);
+    if saw_result {
+        let after = total_changes(&mut conn).await;
+        affected = Some(after.saturating_sub(before) as u64);
+    }
+    drop(conn);
+
+    // A SELECT that matched nothing produced no row to read the columns from.
+    if columns.is_empty()
+        && rows.is_empty()
+        && saw_result
+        && let Ok(described) = pool
+            .prepare(AssertSqlSafe(sql.to_string()).into_sql_str())
+            .await
+    {
+        columns = described
+            .columns()
+            .iter()
+            .map(|c| ColumnInfo::result(c.name().to_string(), c.type_info().name().to_string()))
+            .collect();
+    }
+    let returns_rows = !columns.is_empty();
+    Ok(QueryResult {
+        columns,
+        rows,
+        truncated,
+        affected: if returns_rows { None } else { affected },
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+async fn total_changes(conn: &mut sqlx::SqliteConnection) -> i64 {
+    sqlx::query("SELECT total_changes()")
+        .fetch_one(conn)
+        .await
+        .and_then(|r| r.try_get(0))
+        .unwrap_or(0)
+}
+
+fn to_query_error(e: sqlx::Error, sql: &str) -> QueryError {
+    match &e {
+        sqlx::Error::Database(db) => QueryError {
+            message: db.message().to_string(),
+            code: db.code().map(|c| c.to_string()),
+            position: query_error::sqlite_position(db.message(), sql),
+            hint: None,
+        },
+        other => QueryError::plain(other.to_string()),
+    }
 }
 
 fn row_values(row: &SqliteRow) -> Vec<Value> {
@@ -223,7 +321,7 @@ pub fn quote_ident(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::sample;
+    use crate::db::{SortDir, sample};
 
     async fn fixture() -> SqlitePool {
         let pool = open_memory().await.unwrap();
@@ -242,6 +340,10 @@ mod tests {
         pool
     }
 
+    fn tables(s: &Schema) -> &Vec<TableInfo> {
+        &s.schemas[0].tables
+    }
+
     #[test]
     fn quoting_doubles_inner_quotes() {
         assert_eq!(quote_ident("a"), "\"a\"");
@@ -256,9 +358,13 @@ mod tests {
     async fn lists_tables_views_and_hides_internal_tables() {
         let pool = fixture().await;
         let s = schema(&pool).await.unwrap();
-        let names: Vec<_> = s.tables.iter().map(|t| t.name.as_str()).collect();
+        let names: Vec<_> = tables(&s).iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, ["child", "odd \"name\"", "parent", "labels"]);
-        assert_eq!(s.tables[3].kind, TableKind::View);
+        assert_eq!(tables(&s)[3].kind, TableKind::View);
+        assert_eq!(
+            (s.database.as_str(), s.schemas[0].name.as_str()),
+            ("main", "main")
+        );
         assert!(!s.version.is_empty());
     }
 
@@ -266,7 +372,7 @@ mod tests {
     async fn reports_column_details() {
         let pool = fixture().await;
         let s = schema(&pool).await.unwrap();
-        let child = s.tables.iter().find(|t| t.name == "child").unwrap();
+        let child = tables(&s).iter().find(|t| t.name == "child").unwrap();
         let parent_id = child
             .columns
             .iter()
@@ -276,17 +382,19 @@ mod tests {
         assert_eq!(parent_id.data_type, "INTEGER");
         let id = &child.columns[0];
         assert!(id.primary_key && !id.foreign_key);
-        let parent = s.tables.iter().find(|t| t.name == "parent").unwrap();
+        let parent = tables(&s).iter().find(|t| t.name == "parent").unwrap();
         assert!(parent.columns[1].not_null);
-        // A column declared without a type comes back with an empty type.
-        let odd = s.tables.iter().find(|t| t.name == "odd \"name\"").unwrap();
+        let odd = tables(&s)
+            .iter()
+            .find(|t| t.name == "odd \"name\"")
+            .unwrap();
         assert_eq!(odd.columns[0].data_type, "");
     }
 
     #[tokio::test]
     async fn pages_and_counts() {
         let pool = fixture().await;
-        let p = page(&pool, "parent", None, 1, 1).await.unwrap();
+        let p = page(&pool, "main", "parent", None, 1, 1).await.unwrap();
         assert_eq!(p.total, 3);
         assert_eq!(p.rows, vec![vec![json!(2), json!("a")]]);
     }
@@ -298,10 +406,10 @@ mod tests {
             column: "label".into(),
             dir,
         };
-        let asc = page(&pool, "parent", Some(&sort(SortDir::Asc)), 0, 10)
+        let asc = page(&pool, "main", "parent", Some(&sort(SortDir::Asc)), 0, 10)
             .await
             .unwrap();
-        let desc = page(&pool, "parent", Some(&sort(SortDir::Desc)), 0, 10)
+        let desc = page(&pool, "main", "parent", Some(&sort(SortDir::Desc)), 0, 10)
             .await
             .unwrap();
         let labels = |p: &Page| p.rows.iter().map(|r| r[1].clone()).collect::<Vec<_>>();
@@ -312,8 +420,7 @@ mod tests {
     #[tokio::test]
     async fn decodes_each_storage_class() {
         let pool = fixture().await;
-        let p = page(&pool, "child", None, 0, 10).await.unwrap();
-        // id, parent_id, note, score, big, raw
+        let p = page(&pool, "main", "child", None, 0, 10).await.unwrap();
         assert_eq!(p.rows[0][2], json!("hello"));
         assert_eq!(p.rows[0][3], json!(1.5));
         assert_eq!(p.rows[0][4], json!("9007199254740993")); // too big for a JS number
@@ -326,7 +433,7 @@ mod tests {
     async fn rejects_unknown_table_and_column() {
         let pool = fixture().await;
         assert!(matches!(
-            page(&pool, "nope", None, 0, 10).await,
+            page(&pool, "main", "nope", None, 0, 10).await,
             Err(AppError::UnknownTable(_))
         ));
         let bad = Sort {
@@ -334,32 +441,46 @@ mod tests {
             dir: SortDir::Asc,
         };
         assert!(matches!(
-            page(&pool, "parent", Some(&bad), 0, 10).await,
+            page(&pool, "main", "parent", Some(&bad), 0, 10).await,
             Err(AppError::UnknownColumn(_))
         ));
-        // The table is still there.
-        assert_eq!(page(&pool, "parent", None, 0, 10).await.unwrap().total, 3);
+        assert_eq!(
+            page(&pool, "main", "parent", None, 0, 10)
+                .await
+                .unwrap()
+                .total,
+            3
+        );
     }
 
     #[tokio::test]
     async fn quoted_table_names_work() {
         let pool = fixture().await;
-        let p = page(&pool, "odd \"name\"", None, 0, 10).await.unwrap();
-        assert_eq!(p.total, 0);
+        assert_eq!(
+            page(&pool, "main", "odd \"name\"", None, 0, 10)
+                .await
+                .unwrap()
+                .total,
+            0
+        );
     }
 
     #[tokio::test]
     async fn clamps_page_size_and_negative_offset() {
         let pool = fixture().await;
-        let p = page(&pool, "parent", None, -5, 0).await.unwrap();
-        assert_eq!(p.rows.len(), 1); // limit raised to 1, offset to 0
+        let p = page(&pool, "main", "parent", None, -5, 0).await.unwrap();
+        assert_eq!(p.rows.len(), 1);
     }
 
     #[tokio::test]
     async fn open_file_does_not_create_missing_files() {
         let path = std::env::temp_dir().join("recordpro-test-missing.sqlite");
         let _ = std::fs::remove_file(&path);
-        assert!(open_file(&path).await.is_err());
+        assert!(
+            open_file(&path, false, Duration::from_secs(2), true)
+                .await
+                .is_err()
+        );
         assert!(!path.exists());
     }
 
@@ -371,23 +492,135 @@ mod tests {
             "this is not a database, just some text padding it out",
         )
         .unwrap();
-        let result = open_file(&path).await;
+        let result = open_file(&path, false, Duration::from_secs(2), true).await;
         let _ = std::fs::remove_file(&path);
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn read_only_files_refuse_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ro.sqlite");
+        let rw = SqlitePoolOptions::new()
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE t (x)")
+            .execute(&rw)
+            .await
+            .unwrap();
+        rw.close().await;
+
+        let ro = open_file(&path, true, Duration::from_secs(2), true)
+            .await
+            .unwrap();
+        let err = run(&ro, "INSERT INTO t VALUES (1)", 10).await.unwrap_err();
+        assert!(
+            err.message.to_lowercase().contains("readonly"),
+            "{}",
+            err.message
+        );
     }
 
     #[tokio::test]
     async fn sample_database_has_the_shop_tables() {
         let pool = sample::open().await.unwrap();
         let s = schema(&pool).await.unwrap();
-        let names: Vec<_> = s.tables.iter().map(|t| t.name.as_str()).collect();
+        let names: Vec<_> = tables(&s).iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
             names,
             ["customers", "order_items", "orders", "payments", "products"]
         );
         assert_eq!(
-            page(&pool, "customers", None, 0, 1).await.unwrap().total,
+            page(&pool, "main", "customers", None, 0, 1)
+                .await
+                .unwrap()
+                .total,
             2418
         );
+    }
+
+    // --- running typed SQL ---
+
+    #[tokio::test]
+    async fn select_returns_columns_and_rows() {
+        let pool = fixture().await;
+        let r = run(&pool, "SELECT id, label FROM parent ORDER BY id", 100)
+            .await
+            .unwrap();
+        assert_eq!(
+            r.columns
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["id", "label"]
+        );
+        assert_eq!(r.rows.len(), 3);
+        assert_eq!(r.rows[0], vec![json!(1), json!("b")]);
+        assert_eq!(r.affected, None);
+        assert!(!r.truncated);
+    }
+
+    #[tokio::test]
+    async fn a_select_with_no_rows_still_has_columns() {
+        let pool = fixture().await;
+        let r = run(&pool, "SELECT id, label FROM parent WHERE id > 100", 100)
+            .await
+            .unwrap();
+        assert!(r.rows.is_empty());
+        assert_eq!(
+            r.columns.len(),
+            2,
+            "columns come from describing the statement"
+        );
+        assert_eq!(r.affected, None);
+    }
+
+    #[tokio::test]
+    async fn fetch_size_truncates_and_says_so() {
+        let pool = sample::open().await.unwrap();
+        let r = run(&pool, "SELECT * FROM customers", 50).await.unwrap();
+        assert_eq!(r.rows.len(), 50);
+        assert!(r.truncated);
+        // The connection is usable straight afterwards.
+        let again = run(&pool, "SELECT count(*) FROM customers", 5)
+            .await
+            .unwrap();
+        assert_eq!(again.rows[0][0], json!(2418));
+    }
+
+    #[tokio::test]
+    async fn commands_report_rows_affected() {
+        let pool = fixture().await;
+        let r = run(&pool, "UPDATE parent SET label = 'z' WHERE id < 3", 10)
+            .await
+            .unwrap();
+        assert!(r.columns.is_empty());
+        assert_eq!(r.affected, Some(2));
+        let r = run(&pool, "CREATE TABLE made (x)", 10).await.unwrap();
+        assert_eq!(r.affected, Some(0));
+    }
+
+    #[tokio::test]
+    async fn errors_carry_a_position_in_the_statement() {
+        let pool = fixture().await;
+        let sql = "SELECT *\nFROM parent\nWHERE id IS NUL";
+        let e = run(&pool, sql, 10).await.unwrap_err();
+        assert_eq!(e.position, Some(sql.rfind("NUL").unwrap()), "{e:?}");
+        assert!(!e.message.is_empty());
+
+        let e = run(&pool, "SELECT nope FROM parent", 10).await.unwrap_err();
+        assert_eq!(e.position, Some(7), "{e:?}");
+    }
+
+    #[tokio::test]
+    async fn the_pool_survives_an_error() {
+        let pool = fixture().await;
+        assert!(run(&pool, "SELEC 1", 10).await.is_err());
+        assert_eq!(run(&pool, "SELECT 1", 10).await.unwrap().rows.len(), 1);
     }
 }

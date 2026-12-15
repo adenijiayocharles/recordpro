@@ -6,7 +6,7 @@ export function StatusBar({ conn, status }: { conn: Conn | null; status: Status 
       {conn ? (
         <span className="status-item">
           <span className="dot dot-ok small" />
-          Connected · {conn.name}
+          Connected · {conn.config.name}
         </span>
       ) : (
         <span className="status-item">Not connected</span>

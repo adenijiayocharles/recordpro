@@ -14,9 +14,15 @@ export interface TableInfo {
   columns: ColumnInfo[];
 }
 
+export interface SchemaInfo {
+  name: string;
+  tables: TableInfo[];
+}
+
 export interface Schema {
   version: string;
-  tables: TableInfo[];
+  database: string;
+  schemas: SchemaInfo[];
 }
 
 export interface Opened {
@@ -38,6 +44,96 @@ export interface Sort {
   dir: SortDir;
 }
 
+// ---- saved data sources (mirrors src-tauri/src/config.rs) ----
+
+export type Driver = "sqlite" | "postgres" | "mysql";
+export type SslMode = "disable" | "prefer" | "require" | "verify-ca" | "verify-full";
+export type SshAuth = "key" | "password" | "agent";
+
+export interface ConnectionConfig {
+  id: string;
+  name: string;
+  driver: Driver;
+  file: string | null;
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  ssl: {
+    enabled: boolean;
+    mode: SslMode;
+    ca_cert: string | null;
+    client_cert: string | null;
+    client_key: string | null;
+  };
+  ssh: {
+    enabled: boolean;
+    host: string;
+    port: number;
+    user: string;
+    auth: SshAuth;
+    key_file: string | null;
+    keepalive_secs: number;
+  };
+  advanced: {
+    connect_timeout_secs: number;
+    query_timeout_secs: number;
+    fetch_size: number;
+    time_zone: string | null;
+    read_only: boolean;
+    reconnect: boolean;
+    keep_alive: boolean;
+    on_connect: string;
+  };
+}
+
+/** `undefined` keeps what is stored, `""` removes it, anything else replaces it. */
+export interface Secrets {
+  password?: string;
+  ssh_secret?: string;
+}
+
+export interface SecretStatus {
+  password: boolean;
+  ssh_secret: boolean;
+}
+
+// ---- running SQL ----
+
+export interface ResultColumn extends ColumnInfo {}
+
+export interface QueryResult {
+  columns: ColumnInfo[];
+  rows: Cell[][];
+  /** More rows matched than the fetch size; the rest were not read. */
+  truncated: boolean;
+  /** Rows changed by a command; null for a query that returns rows. */
+  affected: number | null;
+  elapsed_ms: number;
+}
+
+export interface QueryError {
+  message: string;
+  code: string | null;
+  /** UTF-16 offset into the statement that was sent. */
+  position: number | null;
+  hint: string | null;
+}
+
+export type QueryRun = { status: "ok"; result: QueryResult } | { status: "error"; error: QueryError };
+
+export interface HistoryEntry {
+  id: number;
+  ts_ms: number;
+  connection: string;
+  database: string;
+  sql: string;
+  status: "ok" | "error";
+  duration_ms: number;
+  rows: number | null;
+  message: string | null;
+}
+
 /** Commands reject with a plain string. */
 export function errorMessage(e: unknown): string {
   if (typeof e === "string") return e;
@@ -46,12 +142,49 @@ export function errorMessage(e: unknown): string {
 }
 
 export const api = {
-  testSqlite: (path: string) =>
-    invoke<{ version: string; millis: number }>("test_sqlite", { path }),
-  connectSqlite: (path: string) => invoke<Opened>("connect_sqlite", { path }),
+  listConnections: () => invoke<ConnectionConfig[]>("list_connections"),
+  secretStatus: (id: string) => invoke<SecretStatus>("secret_status", { id }),
+  saveConnection: (config: ConnectionConfig, secrets: Secrets) =>
+    invoke<ConnectionConfig>("save_connection", { config, secrets }),
+  addSqliteFile: (path: string) => invoke<ConnectionConfig>("add_sqlite_file", { path }),
+  removeConnection: (id: string) => invoke<void>("remove_connection", { id }),
+  testConnection: (config: ConnectionConfig, secrets: Secrets) =>
+    invoke<{ version: string; millis: number }>("test_connection", { config, secrets }),
+  testTunnel: (config: ConnectionConfig, secrets: Secrets) =>
+    invoke<{ description: string }>("test_tunnel", { config, secrets }),
+  connect: (id: string) => invoke<Opened>("connect", { id }),
   openSample: () => invoke<Opened>("open_sample"),
   disconnect: (id: string) => invoke<void>("disconnect", { id }),
   getSchema: (id: string) => invoke<Schema>("get_schema", { id }),
-  tablePage: (id: string, table: string, sort: Sort | null, offset: number, limit: number) =>
-    invoke<Page>("table_page", { id, table, sort, offset, limit }),
+  tablePage: (id: string, schema: string, table: string, sort: Sort | null, offset: number, limit: number) =>
+    invoke<Page>("table_page", { id, schema, table, sort, offset, limit }),
+  runQuery: (id: string, sql: string) => invoke<QueryRun>("run_query", { id, sql }),
+  historyList: (search: string | null, limit: number) => invoke<HistoryEntry[]>("history_list", { search, limit }),
+  historyClear: () => invoke<void>("history_clear"),
 };
+
+/** A blank config for a driver, with that driver's usual port. */
+export function blankConfig(driver: Driver): ConnectionConfig {
+  return {
+    id: "",
+    name: "",
+    driver,
+    file: null,
+    host: driver === "sqlite" ? "" : "localhost",
+    port: driver === "postgres" ? 5432 : driver === "mysql" ? 3306 : 0,
+    database: "",
+    user: driver === "postgres" ? "postgres" : driver === "mysql" ? "root" : "",
+    ssl: { enabled: false, mode: "verify-full", ca_cert: null, client_cert: null, client_key: null },
+    ssh: { enabled: false, host: "", port: 22, user: "", auth: "key", key_file: null, keepalive_secs: 30 },
+    advanced: {
+      connect_timeout_secs: 10,
+      query_timeout_secs: 300,
+      fetch_size: 500,
+      time_zone: null,
+      read_only: false,
+      reconnect: true,
+      keep_alive: false,
+      on_connect: "",
+    },
+  };
+}
