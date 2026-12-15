@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DataGrid } from "./DataGrid";
 import { Icon, PATHS } from "./Icon";
 import { SqlEditor, type EditorError } from "./SqlEditor";
-import { api, errorMessage, type ColumnInfo, type QueryError, type QueryResult } from "../lib/api";
+import { PlanView } from "./PlanView";
+import { api, errorMessage, type ColumnInfo, type Plan, type QueryError, type QueryResult } from "../lib/api";
 import { describeColumn } from "../lib/columnKind";
 import { statementAt } from "../lib/sql";
 import type { Conn, Status } from "../lib/types";
@@ -16,6 +17,7 @@ interface Props {
   onSql: (sql: string) => void;
   onStatus: (status: Status) => void;
   onOpenHistory: () => void;
+  onOpenInEditor: (sql: string) => void;
   /** Gives the header's Run button a way in. */
   registerRun: (run: (() => void) | null) => void;
 }
@@ -45,11 +47,12 @@ function uniqueColumns(columns: ColumnInfo[]): ColumnInfo[] {
   });
 }
 
-export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus, onOpenHistory, registerRun }: Props) {
+export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus, onOpenHistory, onOpenInEditor, registerRun }: Props) {
   const [outcome, setOutcome] = useState<Outcome>({ kind: "none" });
   const [editorError, setEditorError] = useState<EditorError | null>(null);
   const [log, setLog] = useState<LogLine[]>([]);
-  const [tab, setTab] = useState<"result" | "output">("result");
+  const [tab, setTab] = useState<"result" | "output" | "plan">("result");
+  const [plan, setPlan] = useState<{ kind: "none" } | { kind: "running" } | { kind: "ok"; plan: Plan; sql: string } | { kind: "error"; message: string }>({ kind: "none" });
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
   const doc = useRef(initialSql);
   const runs = useRef(0);
@@ -125,6 +128,27 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
     onStatus({ rows, column: selected ? describeColumn(selected) : undefined });
   }, [active, onStatus, outcome, selected]);
 
+  // Plans the statement under the caret. Analyze runs it, so the server only allows that for a plain SELECT.
+  const explain = useCallback(
+    async (analyze: boolean) => {
+      const text = doc.current;
+      const span = statementAt(text, text.length);
+      setTab("plan");
+      if (!span) {
+        setPlan({ kind: "error", message: "Write a statement to explain." });
+        return;
+      }
+      const sql = text.slice(span.from, span.to);
+      setPlan({ kind: "running" });
+      try {
+        setPlan({ kind: "ok", plan: await api.explainQuery(conn.id, sql, analyze), sql });
+      } catch (e) {
+        setPlan({ kind: "error", message: errorMessage(e) });
+      }
+    },
+    [conn.id],
+  );
+
   const columns = useMemo(() => (outcome.kind === "ok" ? uniqueColumns(outcome.result.columns) : []), [outcome]);
 
   const onChange = useCallback(
@@ -158,9 +182,9 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
               Output
               {log.some((l) => !l.ok) && <span className="pill-dot" aria-label="has errors" />}
             </button>
-            <span role="tab" aria-selected="false" aria-disabled="true" className="seg" title="Explain plan arrives in phase 3">
+            <button type="button" role="tab" aria-selected={tab === "plan"} className={"seg" + (tab === "plan" ? " active" : "")} onClick={() => (plan.kind === "none" ? void explain(false) : setTab("plan"))}>
               Explain plan
-            </span>
+            </button>
             <button type="button" role="tab" aria-selected="false" className="seg" onClick={onOpenHistory}>
               History
             </button>
@@ -179,7 +203,36 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
           </button>
         </div>
 
-        {tab === "output" ? (
+        {tab === "plan" ? (
+          <div className="plan-wrap">
+            <div className="plan-actions">
+              <button type="button" className="btn small" onClick={() => void explain(false)} disabled={plan.kind === "running"}>
+                Explain
+              </button>
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => void explain(true)}
+                disabled={plan.kind === "running" || conn.config.driver === "sqlite"}
+                title={conn.config.driver === "sqlite" ? "SQLite cannot time a statement" : "Runs the statement to time it. Only plain SELECTs are allowed."}
+              >
+                Analyze
+              </button>
+              {plan.kind === "ok" && <code className="mono dim plan-sql">{plan.sql.replace(/\s+/g, " ").slice(0, 120)}</code>}
+            </div>
+            {plan.kind === "running" ? (
+              <p className="results-empty">Planning…</p>
+            ) : plan.kind === "error" ? (
+              <div className="banner error plan-error" role="alert">
+                {plan.message}
+              </div>
+            ) : plan.kind === "ok" ? (
+              <PlanView plan={plan.plan} driver={conn.config.driver} onOpenInEditor={onOpenInEditor} />
+            ) : (
+              <p className="results-empty">Choose Explain to see how the database would run the statement under the cursor.</p>
+            )}
+          </div>
+        ) : tab === "output" ? (
           <div className="output-log" role="log" aria-label="Output">
             {log.length === 0 ? (
               <p className="results-empty">Nothing has run yet.</p>

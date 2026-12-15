@@ -10,9 +10,11 @@ import { Icon, PATHS } from "./components/Icon";
 import { StatusBar } from "./components/StatusBar";
 import { TableView } from "./components/TableView";
 import { ToolRail } from "./components/ToolRail";
+import { DiagramView } from "./components/DiagramView";
+import { defaultSchema } from "./components/SqlEditor";
 import { Welcome } from "./components/Welcome";
 import { api, blankConfig, errorMessage, type ConnectionConfig, type HistoryEntry, type Opened, type Secrets } from "./lib/api";
-import type { Conn, Status, Tab } from "./lib/types";
+import type { Conn, Status, Tab, TableViewMode } from "./lib/types";
 
 const HISTORY_TAB: Tab = { key: "history", kind: "history", title: "History" };
 
@@ -126,8 +128,21 @@ export default function App() {
     setActiveKey(tab.key);
   }, []);
 
-  const openTable = (conn: Conn, schema: string, table: string) =>
-    openTab({ key: `${conn.id}/${schema}/${table}`, kind: "table", connId: conn.id, schema, table, title: table });
+  const openTable = (conn: Conn, schema: string, table: string, view: TableViewMode = "data") => {
+    const key = `${conn.id}/${schema}/${table}`;
+    // An open tab switches to the view asked for rather than opening a second one.
+    setTabs((ts) => ts.map((t) => (t.kind === "table" && t.key === key ? { ...t, view } : t)));
+    openTab({ key, kind: "table", connId: conn.id, schema, table, title: table, view });
+  };
+
+  const setTableView = (key: string, view: TableViewMode) =>
+    setTabs((ts) => ts.map((t) => (t.kind === "table" && t.key === key ? { ...t, view } : t)));
+
+  const openDiagram = (conn: Conn, schema: string, focus?: string) => {
+    const key = `diagram:${conn.id}/${schema}`;
+    setTabs((ts) => ts.map((t) => (t.kind === "diagram" && t.key === key ? { ...t, focus } : t)));
+    openTab({ key, kind: "diagram", connId: conn.id, schema, focus, title: `${schema} diagram` });
+  };
 
   const openConsole = (conn: Conn, sql: string, run: boolean) => {
     consoles.current += 1;
@@ -249,19 +264,32 @@ export default function App() {
     );
   }
 
-  const icon = (t: Tab) => (t.kind === "table" ? PATHS.table : t.kind === "console" ? PATHS.console : PATHS.history);
+  const icon = (t: Tab) => (t.kind === "table" ? PATHS.table : t.kind === "console" ? PATHS.console : t.kind === "diagram" ? PATHS.diagram : PATHS.history);
 
   return (
     <div className="app">
       <Header conn={activeConn} onRun={activeTab?.kind === "console" && canRun ? () => runRef.current?.() : null} />
       <div className="workspace">
-        <ToolRail historyActive={activeTab?.kind === "history"} onHistory={openHistory} />
+        <ToolRail
+          historyActive={activeTab?.kind === "history"}
+          onHistory={openHistory}
+          diagramActive={activeTab?.kind === "diagram"}
+          onDiagram={
+            activeConn
+              ? () => {
+                  const s = activeTab?.kind === "table" || activeTab?.kind === "diagram" ? activeTab.schema : defaultSchema(activeConn.schema)?.name;
+                  if (s) openDiagram(activeConn, s);
+                }
+              : null
+          }
+        />
         <Explorer
           saved={saved}
           conns={conns}
           connecting={connecting}
           activeTable={activeTab?.kind === "table" ? { connId: activeTab.connId, schema: activeTab.schema, table: activeTab.table } : null}
           onOpenTable={openTable}
+          onOpenDiagram={openDiagram}
           onOpenConsole={openConsole}
           onConnect={(c) => void connectConfig(c)}
           onDisconnect={disconnect}
@@ -319,8 +347,16 @@ export default function App() {
                     onSql={noop}
                     onStatus={setStatus}
                     onOpenHistory={openHistory}
+                    onOpenInEditor={(sql) => openConsole(conn, sql, false)}
                     registerRun={registerRun}
                   />
+                </div>
+              );
+            }
+            if (t.kind === "diagram") {
+              return (
+                <div key={t.key} className="tab-pane" hidden={!active}>
+                  <DiagramView conn={conn} schema={t.schema} focus={t.focus} />
                 </div>
               );
             }
@@ -328,7 +364,16 @@ export default function App() {
             return (
               <div key={t.key} className="tab-pane" hidden={!active}>
                 {table ? (
-                  <TableView conn={conn} schema={t.schema} table={table} active={active} onStatus={setStatus} />
+                  <TableView
+                    conn={conn}
+                    schema={t.schema}
+                    table={table}
+                    active={active}
+                    onStatus={setStatus}
+                    view={t.view}
+                    onView={(v) => setTableView(t.key, v)}
+                    onOpenInEditor={(sql) => openConsole(conn, sql, false)}
+                  />
                 ) : (
                   <div className="main-empty">
                     <strong>{t.table} is gone</strong>

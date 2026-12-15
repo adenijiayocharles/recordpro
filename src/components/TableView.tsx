@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { DataGrid } from "./DataGrid";
 import { Icon, PATHS } from "./Icon";
-import { api, errorMessage, type ColumnInfo, type Page, type Sort, type TableInfo } from "../lib/api";
+import { api, errorMessage, type ColumnInfo, type Page, type Sort, type TableDetail, type TableInfo } from "../lib/api";
 import { describeColumn } from "../lib/columnKind";
-import type { Conn, Status } from "../lib/types";
+import { DdlView } from "./DdlView";
+import { StructureView } from "./StructureView";
+import type { Conn, Status, TableViewMode } from "../lib/types";
 
 export const PAGE_SIZE = 500;
 
@@ -14,11 +16,14 @@ interface Props {
   /** Only the visible tab reports to the status bar. */
   active: boolean;
   onStatus: (status: Status) => void;
+  view: TableViewMode;
+  onView: (view: TableViewMode) => void;
+  onOpenInEditor: (sql: string) => void;
 }
 
 const fmt = (n: number) => n.toLocaleString("en-US");
 
-export function TableView({ conn, schema, table, active, onStatus }: Props) {
+export function TableView({ conn, schema, table, active, onStatus, view, onView, onOpenInEditor }: Props) {
   const [sort, setSort] = useState<Sort | null>(null);
   const [pageIndex, setPageIndex] = useState(0);
   const [page, setPage] = useState<Page | null>(null);
@@ -26,10 +31,13 @@ export function TableView({ conn, schema, table, active, onStatus }: Props) {
   const [loading, setLoading] = useState(true);
   const [reloads, setReloads] = useState(0);
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
+  const [detail, setDetail] = useState<TableDetail | null>(null);
+  const [ddlLines, setDdlLines] = useState<number | null>(null);
 
   const offset = pageIndex * PAGE_SIZE;
 
   useEffect(() => {
+    if (view !== "data") return;
     let current = true;
     setLoading(true);
     api
@@ -48,7 +56,7 @@ export function TableView({ conn, schema, table, active, onStatus }: Props) {
     return () => {
       current = false;
     };
-  }, [conn.id, schema, table.name, sort, offset, reloads, pageIndex]);
+  }, [conn.id, schema, table.name, sort, offset, reloads, pageIndex, view]);
 
   const total = page?.total ?? 0;
   const shown = page?.rows.length ?? 0;
@@ -58,11 +66,21 @@ export function TableView({ conn, schema, table, active, onStatus }: Props) {
 
   useEffect(() => {
     if (!active) return;
-    onStatus({
-      rows: page ? `${fmt(shown)} of ${fmt(total)} rows loaded` : undefined,
-      column: selected ? describeColumn(selected) : undefined,
-    });
-  }, [active, onStatus, page, shown, total, selected]);
+    if (view === "structure") {
+      onStatus({
+        rows: detail
+          ? `${detail.columns.length} columns · ${detail.indexes.length} ${detail.indexes.length === 1 ? "index" : "indexes"} · ${detail.checks.length} check${detail.checks.length === 1 ? "" : "s"}`
+          : undefined,
+      });
+    } else if (view === "ddl") {
+      onStatus({ rows: ddlLines ? `${ddlLines} lines · read-only` : undefined });
+    } else {
+      onStatus({
+        rows: page ? `${fmt(shown)} of ${fmt(total)} rows loaded` : undefined,
+        column: selected ? describeColumn(selected) : undefined,
+      });
+    }
+  }, [active, onStatus, page, shown, total, selected, view, detail, ddlLines]);
 
   // Click cycles a column: ascending, then descending, then back to table order.
   const cycleSort = useCallback((column: string) => {
@@ -78,32 +96,51 @@ export function TableView({ conn, schema, table, active, onStatus }: Props) {
       <div className="toolbar">
         <h1 className="table-title">{table.name}</h1>
         <div className="segmented" role="tablist" aria-label="Table view">
-          <span role="tab" aria-selected="true" className="seg active">
-            Data
-          </span>
-          <span role="tab" aria-selected="false" aria-disabled="true" className="seg" title="Not built yet">
-            Structure
-          </span>
-          <span role="tab" aria-selected="false" aria-disabled="true" className="seg" title="Not built yet">
-            DDL
-          </span>
+          {(["data", "structure", "ddl"] as const).map((v) => (
+            <button key={v} type="button" role="tab" aria-selected={view === v} className={"seg" + (view === v ? " active" : "")} onClick={() => onView(v)}>
+              {v === "data" ? "Data" : v === "structure" ? "Structure" : "DDL"}
+            </button>
+          ))}
         </div>
-        <div className="pager">
-          <button type="button" aria-label="Previous page" disabled={pageIndex === 0} onClick={() => setPageIndex((i) => i - 1)}>
-            <Icon d={PATHS.prev} size={14} />
-          </button>
-          <span className="pager-text" aria-live="polite">
-            {page ? (total === 0 ? "0 rows" : `${fmt(from)}–${fmt(to)} of ${fmt(total)}`) : "…"}
-          </span>
-          <button type="button" aria-label="Next page" disabled={pageIndex >= lastPage} onClick={() => setPageIndex((i) => i + 1)}>
-            <Icon d={PATHS.next} size={14} />
-          </button>
-        </div>
+        {view === "structure" && (
+          <>
+            <button type="button" className="btn small" disabled title="Changing tables arrives in the next step of phase 3">
+              Add column
+            </button>
+            <button type="button" className="btn small" disabled title="Changing tables arrives in the next step of phase 3">
+              Add index
+            </button>
+          </>
+        )}
+        {view === "data" && (
+          <div className="pager">
+            <button type="button" aria-label="Previous page" disabled={pageIndex === 0} onClick={() => setPageIndex((i) => i - 1)}>
+              <Icon d={PATHS.prev} size={14} />
+            </button>
+            <span className="pager-text" aria-live="polite">
+              {page ? (total === 0 ? "0 rows" : `${fmt(from)}–${fmt(to)} of ${fmt(total)}`) : "…"}
+            </span>
+            <button type="button" aria-label="Next page" disabled={pageIndex >= lastPage} onClick={() => setPageIndex((i) => i + 1)}>
+              <Icon d={PATHS.next} size={14} />
+            </button>
+          </div>
+        )}
         <button type="button" className="icon-btn bordered" aria-label="Reload" onClick={() => setReloads((n) => n + 1)}>
           <Icon d={PATHS.reload} size={15} />
         </button>
+        {view === "structure" && (
+          <button type="button" className="btn small apply" disabled title="Reviewing and applying changes arrives in the next step of phase 3">
+            Review &amp; apply
+          </button>
+        )}
       </div>
 
+      {view === "structure" ? (
+        <StructureView conn={conn} schema={schema} table={table.name} reloads={reloads} onLoaded={setDetail} />
+      ) : view === "ddl" ? (
+        <DdlView conn={conn} schema={schema} table={table.name} reloads={reloads} onOpenInEditor={onOpenInEditor} onLoaded={setDdlLines} />
+      ) : (
+        <>
       <div className="orderbar">
         <label className="order-field">
           <span className="kw">ORDER BY</span>
@@ -145,6 +182,8 @@ export function TableView({ conn, schema, table, active, onStatus }: Props) {
             />
           )}
         </div>
+      )}
+        </>
       )}
     </div>
   );

@@ -4,10 +4,11 @@ import { Icon, PATHS } from "./Icon";
 import { KINDS, kindOf } from "../lib/columnKind";
 import type { ColumnInfo, ConnectionConfig, SchemaInfo, TableInfo } from "../lib/api";
 import { qualifiedName, quoteIdent, selectDistinct, selectTop } from "../lib/sql";
-import { DRIVER_LABEL, connDetail, type Conn } from "../lib/types";
+import { DRIVER_LABEL, connDetail, type Conn, type TableViewMode } from "../lib/types";
 
 export interface ExplorerActions {
-  onOpenTable: (conn: Conn, schema: string, table: string) => void;
+  onOpenTable: (conn: Conn, schema: string, table: string, view?: TableViewMode) => void;
+  onOpenDiagram: (conn: Conn, schema: string, focus?: string) => void;
   onOpenConsole: (conn: Conn, sql: string, run: boolean) => void;
   onConnect: (config: ConnectionConfig) => void;
   onDisconnect: (conn: Conn) => void;
@@ -116,7 +117,7 @@ export function Explorer(props: Props) {
           { label: "Collapse all", onSelect: () => collapse(t.conn, t.schema.name) },
           { separator: true },
           { label: "New table…", ...later(PHASE3) },
-          { label: "Schema diagram", ...later(PHASE3) },
+          { label: "Schema diagram", onSelect: () => props.onOpenDiagram(t.conn, t.schema.name) },
           { label: "Export…", ...later(PHASE3) },
         ];
       case "folder":
@@ -135,9 +136,9 @@ export function Explorer(props: Props) {
           { label: "Copy name", onSelect: () => copy(t.table.name) },
           { label: "Copy qualified name", onSelect: () => copy(qualifiedName(d, t.schema.name, t.table.name)) },
           { separator: true },
-          { label: "Structure", ...later(PHASE3) },
-          { label: "DDL", ...later(PHASE3) },
-          { label: "Schema diagram", ...later(PHASE3) },
+          { label: "Structure", onSelect: () => props.onOpenTable(t.conn, t.schema.name, t.table.name, "structure") },
+          { label: "DDL", onSelect: () => props.onOpenTable(t.conn, t.schema.name, t.table.name, "ddl") },
+          { label: "Schema diagram", onSelect: () => props.onOpenDiagram(t.conn, t.schema.name, t.table.name) },
           { label: "Export…", ...later(PHASE3) },
           { label: "Import data…", ...later(PHASE3) },
           { separator: true },

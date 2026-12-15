@@ -137,6 +137,82 @@ export interface HistoryEntry {
 }
 
 /** Commands reject with a plain string. */
+export interface ColumnDetail {
+  name: string;
+  data_type: string;
+  not_null: boolean;
+  default: string | null;
+  generated: string | null;
+  keys: string[];
+  comment: string | null;
+}
+
+export interface IndexDetail {
+  name: string;
+  columns: string[];
+  method: string;
+  unique: boolean;
+  primary: boolean;
+  size_bytes: number | null;
+}
+
+export interface ForeignKey {
+  name: string;
+  from_schema: string;
+  from_table: string;
+  from_columns: string[];
+  to_schema: string;
+  to_table: string;
+  to_columns: string[];
+  on_delete: string;
+  on_update: string;
+}
+
+export interface TableDetail {
+  schema: string;
+  name: string;
+  kind: "table" | "view";
+  columns: ColumnDetail[];
+  indexes: IndexDetail[];
+  foreign_keys: ForeignKey[];
+  referenced_by: ForeignKey[];
+  checks: { name: string; definition: string }[];
+  stats: {
+    rows_estimate: number | null;
+    total_bytes: number | null;
+    owner: string | null;
+    last_analyzed: string | null;
+    comment: string | null;
+  };
+}
+
+export interface DdlOptions {
+  indexes: boolean;
+  comments: boolean;
+  qualify: boolean;
+}
+
+export interface PlanNode {
+  label: string;
+  detail: string | null;
+  est_rows: number | null;
+  actual_rows: number | null;
+  self_ms: number | null;
+  total_ms: number | null;
+  loops: number | null;
+  extra: [string, string][];
+  children: PlanNode[];
+}
+
+export interface Plan {
+  root: PlanNode | null;
+  raw: string;
+  planning_ms: number | null;
+  execution_ms: number | null;
+  analyzed: boolean;
+  summary: [string, string][];
+}
+
 export function errorMessage(e: unknown): string {
   if (typeof e === "string") return e;
   if (e instanceof Error) return e.message;
@@ -160,6 +236,11 @@ export const api = {
   getSchema: (id: string) => invoke<Schema>("get_schema", { id }),
   tablePage: (id: string, schema: string, table: string, sort: Sort | null, offset: number, limit: number) =>
     invoke<Page>("table_page", { id, schema, table, sort, offset, limit }),
+  tableDetail: (id: string, schema: string, table: string) => invoke<TableDetail>("table_detail", { id, schema, table }),
+  tableDdl: (id: string, schema: string, table: string, options: DdlOptions) =>
+    invoke<string>("table_ddl", { id, schema, table, options }),
+  schemaRelations: (id: string, schema: string) => invoke<ForeignKey[]>("schema_relations", { id, schema }),
+  explainQuery: (id: string, sql: string, analyze: boolean) => invoke<Plan>("explain_query", { id, sql, analyze }),
   runQuery: (id: string, sql: string) => invoke<QueryRun>("run_query", { id, sql }),
   historyList: (search: string | null, limit: number) => invoke<HistoryEntry[]>("history_list", { search, limit }),
   historyClear: () => invoke<void>("history_clear"),

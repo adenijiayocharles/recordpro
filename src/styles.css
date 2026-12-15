@@ -1621,3 +1621,92 @@ button.seg:hover:not(.active) {
   border-radius: 3px;
   color: #e0af68;
 }
+
+/* ---- Phase 3: structure, DDL, plan and diagram ---- */
+.dim { color: var(--text-3); }
+.strong { color: var(--text); font-weight: 500; }
+.mono { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12px; }
+.small-text { font-size: 12px; }
+.pad { padding: 8px 16px; margin: 0; }
+.row-gap { display: flex; gap: 8px; }
+.btn.apply { margin-left: auto; }
+
+.structure { flex: 1; min-height: 0; overflow: auto; padding: 4px 0 24px; }
+.section-h { display: flex; align-items: center; gap: 8px; margin: 18px 16px 8px; font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-3); }
+.info-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.info-table th { position: sticky; top: 0; text-align: left; font-weight: 500; font-size: 12px; color: var(--text-3); background: var(--panel-2); padding: 6px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.info-table td { padding: 6px 12px; border-bottom: 1px solid var(--line); vertical-align: top; user-select: text; }
+.info-table th:first-child, .info-table td:first-child { padding-left: 16px; }
+.info-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.info-table .type { color: #7aa2f7; }
+.info-table .keys { white-space: nowrap; }
+.info-table tbody tr:hover { background: var(--control); }
+.key-tag { display: inline-block; margin-right: 4px; padding: 1px 6px; border-radius: 4px; font: 600 10px "JetBrains Mono", monospace; border: 1px solid var(--line-2); color: var(--text-3); }
+.key-pk { color: #e0af68; border-color: #5a4a2a; }
+.key-fk { color: #7aa2f7; border-color: #2c3b63; }
+.key-uq { color: #9ece6a; border-color: #34502a; }
+.key-check { color: #bb9af7; border-color: #43366b; }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px 24px; margin: 0 16px; }
+.facts dt { font-size: 12px; color: var(--text-3); }
+.facts dd { margin: 2px 0 0; user-select: text; }
+.facts.stacked { grid-template-columns: 1fr; margin: 0; gap: 8px; }
+
+.ddl-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.ddl-bar { display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+.check { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2, var(--text)); }
+.check.off { opacity: 0.5; }
+.ddl-code { flex: 1; min-height: 0; margin: 0; overflow: auto; padding: 12px 0; background: var(--panel-2); font: 13px/1.6 "JetBrains Mono", ui-monospace, monospace; user-select: text; }
+.ddl-line { display: flex; white-space: pre; }
+.ddl-line .ln { flex: none; width: 48px; padding-right: 14px; text-align: right; color: #5b6270; user-select: none; }
+.tk-kw { color: #bb9af7; }
+.tk-str { color: #9ece6a; }
+.tk-num { color: #ff9e64; }
+.tk-ident { color: #7dcfff; }
+.tk-comment { color: #5b6270; font-style: italic; }
+
+.plan-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.plan-actions { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.plan-sql { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-error { margin: 12px; }
+.plan-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.plan-head { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.plan-head .segmented { margin: 0; }
+.plan-stat { font-size: 12px; }
+.plan-body { flex: 1; min-height: 0; display: flex; }
+.plan-table { flex: 1; align-self: flex-start; }
+.plan-table tbody tr { cursor: pointer; }
+.plan-table tbody tr.selected { background: #172033; }
+.plan-table td:first-child { white-space: nowrap; }
+.plan-body { overflow: auto; }
+.plan-side { flex: none; width: 300px; padding: 4px 16px 16px; border-left: 1px solid var(--line); overflow: auto; }
+.plan-side .section-h { margin: 12px 0 6px; text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--text); }
+.plan-raw { flex: 1; margin: 0; padding: 12px 16px; overflow: auto; font: 12px/1.5 "JetBrains Mono", monospace; user-select: text; white-space: pre-wrap; }
+.twisty, .twisty-gap { display: inline-flex; width: 16px; margin-right: 4px; vertical-align: middle; }
+.twisty { background: none; border: 0; padding: 0; color: var(--text-3); align-items: center; justify-content: center; transform: rotate(90deg); }
+.twisty[aria-expanded="false"] { transform: none; }
+.slow-flag { margin-left: 8px; padding: 1px 6px; border-radius: 4px; font-size: 11px; color: #ffb3c0; background: #2a1820; border: 1px solid #5a2a38; }
+.share { white-space: nowrap; }
+.share .bar { display: inline-block; width: 56px; height: 6px; margin-right: 8px; border-radius: 3px; background: var(--line); vertical-align: middle; overflow: hidden; }
+.share .bar span { display: block; height: 100%; background: var(--accent); }
+.share .bar span.hot { background: #f7768e; }
+.notice-box { display: flex; flex-direction: column; gap: 6px; margin-top: 16px; font-size: 13px; }
+
+.diagram { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.diagram-bar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.diagram-canvas { position: relative; flex: 1; min-height: 0; overflow: auto; background-color: var(--bg); background-image: radial-gradient(#20242c 1px, transparent 1px); background-size: 20px 20px; }
+.diagram-canvas svg { display: block; }
+.diagram-canvas g[role="button"]:focus-visible rect:first-of-type { stroke: var(--accent); stroke-width: 2; }
+.diagram-foot { padding: 6px 16px; border-top: 1px solid var(--line); font-size: 12px; color: var(--text-3); }
+.legend { position: sticky; left: 12px; bottom: 12px; float: left; display: flex; gap: 14px; margin: 0 0 12px 12px; padding: 8px 12px; background: var(--panel); border: 1px solid var(--line-2); border-radius: 8px; font-size: 12px; color: var(--text-3); }
+.legend b { font: 600 10px "JetBrains Mono", monospace; margin-right: 4px; }
+.k-pk { color: #e0af68; } .k-fk { color: #7aa2f7; } .k-uq { color: #9ece6a; }
+.zoom { display: flex; align-items: center; gap: 4px; border: 1px solid var(--line-2); border-radius: 6px; padding: 0 4px; height: 28px; font-size: 12px; }
+.zoom button { background: none; border: 0; color: var(--text); width: 22px; font-size: 16px; }
+.zoom button:disabled { opacity: 0.4; }
+.zoom span { min-width: 40px; text-align: center; }
+.section-h .count { margin-left: 0; }
+
+.diagram-stage { position: relative; flex: 1; min-height: 0; display: flex; }
+.diagram-stage .diagram-canvas { flex: 1; }
+.diagram-stage .legend { position: absolute; left: 12px; bottom: 12px; float: none; margin: 0; }
+.plan-table td { vertical-align: middle; }

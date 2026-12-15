@@ -1,0 +1,132 @@
+import { describe, expect, it } from "vitest";
+import type { ForeignKey, PlanNode, TableInfo } from "./api";
+import { edgePath, flattenPlan, formatBytes, formatMs, layoutDiagram, missingIndexHint, tokenize } from "./schemaTools";
+
+const col = (name: string, pk = false, fk = false) => ({ name, data_type: "int", not_null: false, primary_key: pk, foreign_key: fk });
+const table = (name: string, cols = [col("id", true)]): TableInfo => ({ name, kind: "table", columns: cols });
+const fk = (from: string, to: string, fc = "x_id", tc = "id"): ForeignKey => ({
+  name: `${from}_fk`, from_schema: "s", from_table: from, from_columns: [fc], to_schema: "s", to_table: to, to_columns: [tc], on_delete: "NO ACTION", on_update: "NO ACTION",
+});
+const node = (label: string, o: Partial<PlanNode> = {}): PlanNode => ({
+  label, detail: null, est_rows: null, actual_rows: null, self_ms: null, total_ms: null, loops: null, extra: [], children: [], ...o,
+});
+
+describe("formatBytes / formatMs", () => {
+  it("scales units", () => {
+    expect(formatBytes(null)).toBe("—");
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(1536)).toBe("1.5 KB");
+    expect(formatBytes(5 * 1024 * 1024)).toBe("5.0 MB");
+    expect(formatBytes(300 * 1024 ** 3)).toBe("300 GB");
+    expect(formatMs(0.123)).toBe("0.12 ms");
+    expect(formatMs(12.34)).toBe("12.3 ms");
+    expect(formatMs(2500)).toBe("2.50 s");
+    expect(formatMs(null)).toBe("—");
+  });
+});
+
+describe("tokenize", () => {
+  const kinds = (s: string) => tokenize(s).filter((t) => t.kind !== "plain").map((t) => `${t.kind}:${t.text}`);
+  it("tells keywords, names, strings and numbers apart", () => {
+    expect(kinds(`CREATE TABLE "My Table" (id int NOT NULL DEFAULT 'it''s', n numeric(10,2))`)).toEqual([
+      "kw:CREATE", "kw:TABLE", 'ident:"My Table"', "kw:NOT", "kw:NULL", "kw:DEFAULT", "str:'it''s'", "num:10", "num:2",
+    ]);
+  });
+  it("treats -- as a comment to the end of the line and keeps every character", () => {
+    const line = "id int -- NOT NULL 'x";
+    expect(kinds(line)).toEqual(["comment:-- NOT NULL 'x"]);
+    expect(tokenize(line).map((t) => t.text).join("")).toBe(line);
+  });
+  it("does not split names containing digits and survives unterminated quotes", () => {
+    expect(kinds("t1 col2")).toEqual([]);
+    expect(tokenize("'open").map((t) => t.text).join("")).toBe("'open");
+    expect(tokenize('"open').map((t) => t.text).join("")).toBe('"open');
+  });
+});
+
+describe("layoutDiagram", () => {
+  const tables = [table("customers"), table("orders", [col("id", true), col("customer_id", false, true), col("note")]), table("lines", [col("order_id", false, true)]), table("tags")];
+  const rels = [fk("orders", "customers", "customer_id"), fk("lines", "orders", "order_id")];
+  const layout = layoutDiagram(tables, rels);
+  const at = (n: string) => layout.cards.find((c) => c.name === n)!;
+
+  it("puts parents left of children", () => {
+    expect(at("customers").x).toBeLessThan(at("orders").x);
+    expect(at("orders").x).toBeLessThan(at("lines").x);
+    expect(at("tags").x).toBe(at("customers").x);
+  });
+  it("never overlaps cards in one column", () => {
+    const col0 = layout.cards.filter((c) => c.x === at("customers").x).sort((a, b) => a.y - b.y);
+    for (let i = 1; i < col0.length; i++) expect(col0[i].y).toBeGreaterThanOrEqual(col0[i - 1].y + col0[i - 1].h);
+  });
+  it("points edges at the right rows", () => {
+    const e = layout.edges.find((x) => x.from === "orders")!;
+    const o = at("orders");
+    expect(o.rows[Math.round((e.fromY - o.y - 36 - 11) / 22)].name).toBe("customer_id");
+    expect(layout.width).toBeGreaterThan(at("lines").x + at("lines").w);
+  });
+  it("orders keys first and tolerates cycles, self references and unknown tables", () => {
+    expect(at("orders").rows.map((r) => r.name)).toEqual(["id", "customer_id", "note"]);
+    const cyc = layoutDiagram([table("a"), table("b")], [fk("a", "b"), fk("b", "a"), fk("a", "a"), fk("a", "ghost")]);
+    expect(cyc.cards).toHaveLength(2);
+  });
+  it("cuts long tables but keeps columns that edges attach to", () => {
+    const wide = table("wide", Array.from({ length: 20 }, (_, i) => col(`c${i}`)));
+    const l = layoutDiagram([wide, table("p")], [fk("wide", "p", "c19")]);
+    const w = l.cards.find((c) => c.name === "wide")!;
+    expect(w.rows.map((r) => r.name)).toContain("c19");
+    expect(w.hidden).toBe(20 - w.rows.length);
+  });
+  it("marks unique columns", () => {
+    const l = layoutDiagram([table("t", [col("id", true), col("email")])], [], { t: new Set(["email"]) });
+    expect(l.cards[0].rows.map((r) => r.unique)).toEqual([false, true]);
+  });
+  it("handles no tables", () => {
+    expect(layoutDiagram([], []).cards).toEqual([]);
+  });
+});
+
+describe("edgePath", () => {
+  const card = (x: number, y: number) => ({ name: "t", x, y, w: 240, h: 100, rows: [], hidden: 0, view: false });
+  it("runs from the facing edges", () => {
+    const a = card(0, 0), b = card(360, 0);
+    expect(edgePath(b, a, 50, 20).d.startsWith("M360 50")).toBe(true);
+    expect(edgePath(a, b, 20, 50).d.startsWith("M240 20")).toBe(true);
+  });
+  it("loops out and back for the same column and for self references", () => {
+    const a = card(0, 0), b = card(0, 200);
+    expect(edgePath(a, b, 20, 220).d).toContain("H276");
+    expect(edgePath(a, a, 20, 40).d).toContain("v28");
+  });
+});
+
+describe("flattenPlan", () => {
+  const plan = node("Limit", { total_ms: 10, self_ms: 1, children: [node("Join", { total_ms: 9, self_ms: 2, children: [node("Seq Scan", { total_ms: 6, self_ms: 6 }), node("Index", { total_ms: 1, self_ms: 1 })] })] });
+  it("lists nodes depth first with shares and one slow node", () => {
+    const rows = flattenPlan(plan);
+    expect(rows.map((r) => [r.node.label, r.depth])).toEqual([["Limit", 0], ["Join", 1], ["Seq Scan", 2], ["Index", 2]]);
+    expect(rows.map((r) => r.slow)).toEqual([false, false, true, false]);
+    expect(rows[2].share).toBeCloseTo(0.6);
+  });
+  it("hides the children of collapsed nodes", () => {
+    expect(flattenPlan(plan, new Set(["0.0"])).map((r) => r.node.label)).toEqual(["Limit", "Join"]);
+  });
+  it("has no shares or slow flags for an untimed plan", () => {
+    const rows = flattenPlan(node("Scan", { children: [node("Sub")] }));
+    expect(rows.every((r) => r.share === null && !r.slow)).toBe(true);
+    expect(flattenPlan(null)).toEqual([]);
+  });
+});
+
+describe("missingIndexHint", () => {
+  const scan = (filter: string, removed: string) =>
+    node("Seq Scan", { detail: "on orders o", extra: [["Filter", filter], ["Rows removed by filter", removed]] });
+  it("suggests the filtered columns when a scan discards many rows", () => {
+    expect(missingIndexHint(scan("((customer_id = 5) AND (status = 'x'))", "1,204,866"))).toEqual({ table: "orders", columns: ["customer_id", "status"] });
+  });
+  it("stays quiet for small discards, index scans and nodes without a filter", () => {
+    expect(missingIndexHint(scan("(a = 1)", "12"))).toBeNull();
+    expect(missingIndexHint(node("Index Scan", { detail: "on orders", extra: [["Filter", "(a = 1)"], ["Rows removed by filter", "99999"]] }))).toBeNull();
+    expect(missingIndexHint(node("Seq Scan", { detail: "on orders" }))).toBeNull();
+  });
+});
