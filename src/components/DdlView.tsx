@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, errorMessage, type DdlOptions } from "../lib/api";
-import { tokenize } from "../lib/schemaTools";
+import { ddlHeader, tokenize } from "../lib/schemaTools";
 import type { Conn } from "../lib/types";
 
 interface Props {
@@ -30,7 +30,7 @@ export function DdlView({ conn, schema, table, reloads, onLoaded }: Props) {
       .then((t) => {
         if (!current) return;
         const clock = new Date().toTimeString().slice(0, 5);
-        const full = `-- ${schema}.${table} · generated today ${clock}\n${t.trimEnd()}`;
+        const full = `${ddlHeader(schema, table, clock)}\n${t.trimEnd()}`;
         setText(full);
         onLoaded(full);
       })

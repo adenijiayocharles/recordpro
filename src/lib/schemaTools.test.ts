@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ForeignKey, PlanNode, TableInfo } from "./api";
-import { edgePath, flattenPlan, formatBytes, formatMs, layoutDiagram, missingIndexHint, tokenize } from "./schemaTools";
+import { ddlHeader, edgePath, flattenPlan, formatBytes, formatMs, layoutDiagram, missingIndexHint, tokenize } from "./schemaTools";
 
 const col = (name: string, pk = false, fk = false) => ({ name, data_type: "int", not_null: false, primary_key: pk, foreign_key: fk });
 const table = (name: string, cols = [col("id", true)]): TableInfo => ({ name, kind: "table", columns: cols });
@@ -41,6 +41,17 @@ describe("tokenize", () => {
     expect(kinds("t1 col2")).toEqual([]);
     expect(tokenize("'open").map((t) => t.text).join("")).toBe("'open");
     expect(tokenize('"open').map((t) => t.text).join("")).toBe('"open');
+  });
+});
+
+describe("ddlHeader", () => {
+  it("is one comment line whatever the names hold", () => {
+    expect(ddlHeader("public", "customers", "09:05")).toBe("-- public.customers · generated today 09:05");
+    for (const evil of ["a\nDROP TABLE x;--", "a\r\nDROP", "a\u2028DROP", "a\u0085DROP", "a\u0000b"]) {
+      const h = ddlHeader("s", evil, "09:05");
+      expect(/[\n\r\u2028\u2029\u0085\u0000]/.test(h)).toBe(false);
+      expect(h.startsWith("-- ")).toBe(true);
+    }
   });
 });
 

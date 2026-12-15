@@ -1,5 +1,16 @@
 import type { ColumnInfo, ForeignKey, PlanNode, TableInfo } from "./api";
 
+/**
+ * The `-- schema.table · generated today HH:MM` line. Names are database
+ * content and may hold a newline, which would end the comment and leave the
+ * rest of the name as live SQL once the text is copied or opened in an editor.
+ * Every control and line-separator character becomes a space.
+ */
+export function ddlHeader(schema: string, table: string, clock: string): string {
+  const safe = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ");
+  return `-- ${safe(schema)}.${safe(table)} · generated today ${clock}`;
+}
+
 export function countNodes(node: PlanNode | null): number {
   return node ? 1 + node.children.reduce((n, c) => n + countNodes(c), 0) : 0;
 }
