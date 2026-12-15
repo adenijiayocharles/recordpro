@@ -4,6 +4,7 @@ import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
 import { ConsoleView } from "./components/ConsoleView";
 import { ExportDialog, type ExportSource } from "./components/ExportDialog";
+import { ImportDialog } from "./components/ImportDialog";
 import { Explorer } from "./components/Explorer";
 import { Header } from "./components/Header";
 import { HistoryView } from "./components/HistoryView";
@@ -26,6 +27,8 @@ export default function App() {
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ editing: ConnectionConfig | null } | null>(null);
   const [removing, setRemoving] = useState<ConnectionConfig | null>(null);
+  const [importing, setImporting] = useState<{ conn: Conn; schema: string; table: string } | null>(null);
+  const [importTick, setImportTick] = useState(0);
   const [exporting, setExporting] = useState<{ conn: Conn; source: ExportSource } | null>(null);
   const [status, setStatus] = useState<Status>({});
   const [notice, setNotice] = useState<string | null>(null);
@@ -250,6 +253,18 @@ export default function App() {
     />
   );
 
+  const importEl = importing && (
+    <ImportDialog
+      conn={importing.conn}
+      schema={importing.schema}
+      table={importing.table}
+      onClose={() => setImporting(null)}
+      onImported={() => {
+        setImportTick((n) => n + 1);
+        void refresh(importing.conn);
+      }}
+    />
+  );
   const exportEl = exporting && <ExportDialog conn={exporting.conn} source={exporting.source} onClose={() => setExporting(null)} />;
 
   if (conns.length === 0) {
@@ -268,6 +283,7 @@ export default function App() {
         {dialogEl}
         {confirmEl}
 {exportEl}
+{importEl}
       </>
     );
   }
@@ -298,6 +314,7 @@ export default function App() {
           activeTable={activeTab?.kind === "table" ? { connId: activeTab.connId, schema: activeTab.schema, table: activeTab.table } : null}
           onOpenTable={openTable}
           onOpenDiagram={openDiagram}
+          onImport={(conn, schema, table) => setImporting({ conn, schema, table })}
           onExport={(conn, schema, table) => setExporting({ conn, source: { kind: "table", schema, table, columns: conn.schema.schemas.find((s) => s.name === schema)?.tables.find((t) => t.name === table)?.columns.map((c) => c.name) ?? [] } })}
           onOpenConsole={openConsole}
           onConnect={(c) => void connectConfig(c)}
@@ -384,6 +401,7 @@ export default function App() {
                     onView={(v) => setTableView(t.key, v)}
                     onOpenInEditor={(sql) => openConsole(conn, sql, false)}
                     onSchemaChanged={() => void refresh(conn)}
+                    externalReload={importTick}
                   />
                 ) : (
                   <div className="main-empty">
@@ -412,6 +430,7 @@ export default function App() {
       {dialogEl}
       {confirmEl}
 {exportEl}
+{importEl}
     </div>
   );
 }

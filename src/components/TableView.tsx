@@ -29,11 +29,13 @@ interface Props {
   onOpenInEditor: (sql: string) => void;
   /** The table changed in the database: reload the explorer. */
   onSchemaChanged: () => void;
+  /** Changes when rows were added from outside (an import): reload them. */
+  externalReload: number;
 }
 
 const fmt = (n: number) => n.toLocaleString("en-US");
 
-export function TableView({ conn, schema, table, active, onStatus, view, onView, onOpenInEditor, onSchemaChanged }: Props) {
+export function TableView({ conn, schema, table, active, onStatus, view, onView, onOpenInEditor, onSchemaChanged, externalReload }: Props) {
   const [sort, setSort] = useState<Sort | null>(null);
   const [pageIndex, setPageIndex] = useState(0);
   const [page, setPage] = useState<Page | null>(null);
@@ -60,6 +62,10 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   const [pendingProblem, setPendingProblem] = useState<string | null>(null);
 
   const offset = pageIndex * PAGE_SIZE;
+
+  useEffect(() => {
+    if (externalReload > 0) setReloads((n) => n + 1);
+  }, [externalReload]);
 
   const schemaSource = useMemo<ReviewSource<Change>>(
     () => ({

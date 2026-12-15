@@ -309,6 +309,35 @@ export interface ExportOutcome {
   text: string | null;
 }
 
+export type DateFormat = "dmy" | "mdy";
+
+export interface ColumnMapping {
+  file_index: number;
+  /** `null` skips the column. */
+  column: string | null;
+  clean_number: boolean;
+  date_format: DateFormat | null;
+}
+
+export interface ImportOptions {
+  empty_as_null: boolean;
+}
+
+export interface FileInfo {
+  headers: string[];
+  sample: string[][];
+  total_rows: number;
+  delimiter: string;
+  encoding: string;
+  guesses: { needs_number_cleanup: boolean; date_format: DateFormat | null }[];
+}
+
+export interface ImportSample {
+  rows: number;
+  statements: Planned[];
+  problems: string[];
+}
+
 export interface Planned {
   sql: string;
   label: string;
@@ -369,6 +398,11 @@ export const api = {
   exportPreview: (id: string, name: string, columns: string[], rows: Cell[][], options: ExportOptions) =>
     invoke<string>("export_preview", { id, name, columns, rows, options }),
   saveText: (path: string, text: string, overwrite: boolean) => invoke<string>("save_text", { path, text, overwrite }),
+  importInspect: (path: string, delimiter: string | null) => invoke<FileInfo>("import_inspect", { path, delimiter }),
+  importSample: (id: string, schema: string, table: string, path: string, delimiter: string | null, mappings: ColumnMapping[], options: ImportOptions) =>
+    invoke<ImportSample>("import_sample", { id, schema, table, path, delimiter, mappings, options }),
+  importApply: (id: string, schema: string, table: string, path: string, delimiter: string | null, mappings: ColumnMapping[], options: ImportOptions, oneTransaction: boolean) =>
+    invoke<ApplyReport>("import_apply", { id, schema, table, path, delimiter, mappings, options, oneTransaction }),
   /** `console` pins one connection to that console, so BEGIN and SET last between runs. */
   runQuery: (id: string, sql: string, console?: string) => invoke<QueryRun>("run_query", { id, sql, console: console ?? null }),
   endSession: (id: string, console: string) => invoke<void>("end_session", { id, console }),

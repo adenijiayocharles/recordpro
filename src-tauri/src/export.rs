@@ -51,6 +51,11 @@ pub struct ExportOptions {
     pub encoding: Encoding,
     #[serde(default = "yes")]
     pub header: bool,
+    /// CSV and TSV: a text cell that starts with `=`, `+`, `-`, `@`, a tab or a
+    /// carriage return gets a leading `'`, so a spreadsheet shows it as text
+    /// instead of running it as a formula. Plain numbers are left alone.
+    #[serde(default = "yes")]
+    pub guard_formulas: bool,
 }
 
 fn comma() -> String {
@@ -118,6 +123,13 @@ impl Exporter {
     }
 
     fn field(&self, text: &str) -> String {
+        let guarded;
+        let text = if self.opts.guard_formulas && is_formula_like(text) {
+            guarded = format!("'{text}");
+            guarded.as_str()
+        } else {
+            text
+        };
         let needs = text.contains(self.delimiter)
             || text.contains('"')
             || text.contains('\n')
@@ -232,6 +244,11 @@ impl Exporter {
     }
 }
 
+/// Starts the way a spreadsheet formula does, and is not just a number.
+fn is_formula_like(text: &str) -> bool {
+    text.starts_with(['=', '+', '-', '@', '\t', '\r']) && text.trim().parse::<f64>().is_err()
+}
+
 /// A Markdown table cell: the pipe and line breaks would end it.
 fn md(text: &str) -> String {
     text.replace('|', "\\|")
@@ -297,13 +314,25 @@ pub fn write_file(path: &str, bytes: &[u8], overwrite: bool) -> AppResult<PathBu
             target.display()
         )));
     }
+    // A random name, created only if nothing is there (and so never through a
+    // symlink someone left behind), then moved over the target.
     let tmp = dir.join(format!(
         ".{}.{}.part",
         name.to_string_lossy(),
-        std::process::id()
+        uuid::Uuid::new_v4().simple()
     ));
-    std::fs::write(&tmp, bytes)
-        .map_err(|e| AppError::Invalid(format!("Could not write the file: {e}")))?;
+    {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| AppError::Invalid(format!("Could not write the file: {e}")))?;
+        if let Err(e) = file.write_all(bytes) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(AppError::Invalid(format!("Could not write the file: {e}")));
+        }
+    }
     if let Err(e) = std::fs::rename(&tmp, &target) {
         let _ = std::fs::remove_file(&tmp);
         return Err(AppError::Invalid(format!("Could not write the file: {e}")));
@@ -324,6 +353,7 @@ mod tests {
             null_text: String::new(),
             encoding: Encoding::Utf8,
             header: true,
+            guard_formulas: false,
         }
     }
     fn render(o: ExportOptions, rows: Vec<Vec<Value>>) -> String {
@@ -361,6 +391,30 @@ mod tests {
         assert!(render(o.clone(), data()).contains("2,say \"hi\", ok\n"));
         o.header = false;
         assert!(render(o, data()).starts_with("1,"));
+    }
+
+    #[test]
+    fn formula_looking_cells_are_made_text_but_numbers_are_not() {
+        let mut o = opts(Format::Csv);
+        o.guard_formulas = true;
+        let rows = vec![
+            vec![json!("=SUM(A1:A9)"), json!("+1 555")],
+            vec![json!("-5"), json!("@cmd")],
+            vec![json!("-5.5e3"), json!("\tx")],
+            vec![json!("plain"), json!("a=b")],
+        ];
+        assert_eq!(
+            render(o.clone(), rows.clone()),
+            "id,name\n'=SUM(A1:A9),'+1 555\n-5,'@cmd\n-5.5e3,'\tx\nplain,a=b\n"
+        );
+        o.guard_formulas = false;
+        assert!(render(o, rows).contains("\n=SUM(A1:A9),+1 555\n"));
+        // The header row is guarded too.
+        let mut o = opts(Format::Csv);
+        o.guard_formulas = true;
+        let mut e = Exporter::new(o, vec!["=evil".into()], Driver::Sqlite, String::new()).unwrap();
+        assert_eq!(e.begin(), "'=evil\n");
+        assert_eq!(e.rows(&[]), "");
     }
 
     #[test]

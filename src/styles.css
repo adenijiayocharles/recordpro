@@ -1869,3 +1869,28 @@ tr.st-row:hover .st-actions { display: inline-flex; }
 .export-preview-wrap { display: flex; flex-direction: column; min-height: 0; }
 .export-preview { margin: 0; padding: 12px 14px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; font-family: var(--font-mono); font-size: 12px; line-height: 20px; color: var(--text); overflow: auto; max-height: 150px; user-select: text; white-space: pre; }
 .banner.ok { background: #12261a; border: 1px solid #1f4a30; color: #6ee7a0; padding: 10px 12px; border-radius: 8px; font-size: 12px; user-select: text; }
+
+/* Import */
+.dialog.import { width: 980px; height: 680px; }
+.import-steps { list-style: none; margin: 0; padding: 14px 20px; display: flex; gap: 28px; border-bottom: 1px solid var(--line); color: var(--text-3); font-size: 13px; }
+.import-steps li { display: flex; align-items: center; gap: 8px; }
+.import-steps li span { width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line-2); font-size: 12px; }
+.import-steps li.on { color: var(--text); }
+.import-steps li.on span { background: var(--accent); border-color: var(--accent); color: #fff; }
+.import-steps li.done span { background: #15301f; border-color: #1f4a30; color: #6ee7a0; }
+.import-body { flex: 1; min-height: 0; padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; overflow: auto; }
+.import-foot { align-items: center; }
+.narrow-field { max-width: 320px; }
+.import-file { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.inline-field { display: flex; align-items: center; gap: 8px; color: var(--text-3); font-size: 12px; }
+.inline-field select, .import-map select { height: 28px; background: var(--bg); border: 1px solid var(--line-2); border-radius: 6px; color: var(--text); font-size: 12px; padding: 0 6px; }
+.import-map { width: 100%; border-collapse: collapse; font-size: 12px; }
+.import-map th, .import-map td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #1e222a; font-weight: 400; }
+.import-map thead th { color: var(--text-3); background: #181c23; font-weight: 500; }
+.import-map tbody th { color: var(--text); font-weight: 500; }
+.import-map tr.skipped td, .import-map tr.skipped th { opacity: 0.6; }
+.import-status { font-size: 11px; padding: 2px 8px; border-radius: 10px; white-space: nowrap; }
+.import-status.ok { background: #15301f; color: #6ee7a0; }
+.import-status.note { background: #33290f; color: #f5c46b; }
+.import-status.skip { background: #1d212a; color: var(--text-3); }
+.import-status.warn { background: #2e1a1f; color: #f7a1ae; }

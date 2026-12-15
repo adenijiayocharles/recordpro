@@ -4,6 +4,7 @@ mod db;
 mod error;
 mod export;
 mod history;
+mod import;
 mod secrets;
 mod state;
 mod store;
@@ -55,6 +56,9 @@ pub fn run() {
             commands::export_rows,
             commands::export_preview,
             commands::save_text,
+            commands::import_inspect,
+            commands::import_sample,
+            commands::import_apply,
             commands::preview_edits,
             commands::apply_edits,
             commands::edit_current_rows,
