@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::db::detail::{DdlOptions, ForeignKey, Plan, TableDetail};
 use serde::Serialize;
 use tauri::State;
 
@@ -189,6 +190,60 @@ pub async fn table_page(
         .db
         .page(&schema, &table, sort.as_ref(), offset, limit)
         .await
+}
+
+// ---- schema tools (read-only) ----
+
+#[tauri::command]
+pub async fn table_detail(
+    id: String,
+    schema: String,
+    table: String,
+    state: State<'_, AppState>,
+) -> AppResult<TableDetail> {
+    state
+        .conns
+        .get(&id)
+        .await?
+        .db
+        .table_detail(&schema, &table)
+        .await
+}
+
+#[tauri::command]
+pub async fn table_ddl(
+    id: String,
+    schema: String,
+    table: String,
+    options: Option<DdlOptions>,
+    state: State<'_, AppState>,
+) -> AppResult<String> {
+    state
+        .conns
+        .get(&id)
+        .await?
+        .db
+        .table_ddl(&schema, &table, options.unwrap_or_default())
+        .await
+}
+
+#[tauri::command]
+pub async fn schema_relations(
+    id: String,
+    schema: String,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<ForeignKey>> {
+    state.conns.get(&id).await?.db.relations(&schema).await
+}
+
+#[tauri::command]
+pub async fn explain_query(
+    id: String,
+    sql: String,
+    analyze: bool,
+    state: State<'_, AppState>,
+) -> AppResult<Plan> {
+    state.conns.get(&id).await?.db.explain(&sql, analyze).await
 }
 
 // ---- the SQL editor ----
