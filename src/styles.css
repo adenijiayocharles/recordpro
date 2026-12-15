@@ -1894,3 +1894,28 @@ tr.st-row:hover .st-actions { display: inline-flex; }
 .import-status.note { background: #33290f; color: #f5c46b; }
 .import-status.skip { background: #1d212a; color: var(--text-3); }
 .import-status.warn { background: #2e1a1f; color: #f7a1ae; }
+
+/* Data compare */
+.cmp { height: 100%; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
+.cmp-head { display: flex; align-items: center; gap: 10px; }
+.cmp-head h1 { margin: 0; font-size: 16px; font-weight: 600; }
+.cmp-sides { display: flex; align-items: stretch; gap: 14px; flex-wrap: wrap; }
+.cmp-side, .cmp-key { flex: 1 1 260px; min-width: 240px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: #161920; display: flex; flex-direction: column; gap: 8px; }
+.cmp-side select { height: 30px; background: var(--bg); border: 1px solid var(--line-2); border-radius: 6px; color: var(--text); font-size: 12px; padding: 0 8px; }
+.cmp-pair { display: flex; gap: 8px; }
+.cmp-pair select { flex: 1; min-width: 0; }
+.cmp-arrow { display: flex; align-items: center; color: var(--text-3); }
+.cmp-key-list { display: flex; flex-wrap: wrap; gap: 6px 14px; max-height: 88px; overflow: auto; }
+.cmp-pills { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.cmp-cols { font-size: 12px; }
+.cmp-table-wrap { border: 1px solid var(--line); border-radius: 10px; overflow: auto; max-height: 340px; flex: none; }
+.cmp-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.cmp-table th, .cmp-table td { text-align: left; padding: 7px 10px; border-bottom: 1px solid #1e222a; white-space: nowrap; font-weight: 400; }
+.cmp-table thead th { position: sticky; top: 0; background: #181c23; color: var(--text-3); font-weight: 500; }
+.cmp-row.only_left td:not(:first-child) { background: #33290f1a; }
+.cmp-row.only_right td:not(:first-child) { background: #2e1a1f33; }
+.cmp-diff { font-weight: 700; color: #9cc2ff; background: #1d2b4566; }
+.cmp-script { display: flex; flex-direction: column; gap: 8px; }
+.cmp-script-head { display: flex; align-items: center; gap: 10px; }
+.cmp-sql { max-height: 220px; }
+.cmp-foot { font-size: 12px; }

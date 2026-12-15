@@ -16,6 +16,7 @@ export type Tab =
   | { key: string; kind: "table"; connId: string; schema: string; table: string; title: string; view: TableViewMode }
   | { key: string; kind: "diagram"; connId: string; schema: string; focus?: string; title: string }
   | { key: string; kind: "console"; connId: string; title: string; initialSql: string; autoRun?: boolean }
+  | { key: string; kind: "compare"; title: string; left?: { connId: string; schema: string; table: string } }
   | { key: string; kind: "history"; title: string };
 
 export interface Status {

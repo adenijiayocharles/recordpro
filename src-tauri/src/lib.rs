@@ -1,4 +1,5 @@
 mod commands;
+mod compare;
 mod config;
 mod db;
 mod error;
@@ -59,6 +60,7 @@ pub fn run() {
             commands::import_inspect,
             commands::import_sample,
             commands::import_apply,
+            commands::compare_tables,
             commands::preview_edits,
             commands::apply_edits,
             commands::edit_current_rows,

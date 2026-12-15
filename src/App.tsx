@@ -5,6 +5,7 @@ import { ConnectDialog } from "./components/ConnectDialog";
 import { ConsoleView } from "./components/ConsoleView";
 import { ExportDialog, type ExportSource } from "./components/ExportDialog";
 import { ImportDialog } from "./components/ImportDialog";
+import { CompareView } from "./components/CompareView";
 import { Explorer } from "./components/Explorer";
 import { Header } from "./components/Header";
 import { HistoryView } from "./components/HistoryView";
@@ -48,7 +49,7 @@ export default function App() {
   }, []);
 
   const activeTab = tabs.find((t) => t.key === activeKey) ?? null;
-  const tabConnId = activeTab && activeTab.kind !== "history" ? activeTab.connId : null;
+  const tabConnId = activeTab && activeTab.kind !== "history" && activeTab.kind !== "compare" ? activeTab.connId : null;
   const activeConn = conns.find((c) => c.id === tabConnId) ?? conns[conns.length - 1] ?? null;
 
   const toConn = (opened: Opened, config: ConnectionConfig, sample = false): Conn => ({
@@ -149,6 +150,17 @@ export default function App() {
     openTab({ key, kind: "diagram", connId: conn.id, schema, focus, title: `${schema} diagram` });
   };
 
+  const compares = useRef(0);
+  const openCompare = (conn: Conn, schema?: string, table?: string) => {
+    compares.current += 1;
+    openTab({
+      key: `compare:${compares.current}`,
+      kind: "compare",
+      title: table ? `Compare ${table}` : "Data compare",
+      left: schema && table ? { connId: conn.id, schema, table } : undefined,
+    });
+  };
+
   const openConsole = (conn: Conn, sql: string, run: boolean) => {
     consoles.current += 1;
     openTab({
@@ -177,10 +189,10 @@ export default function App() {
   };
 
   const dropConn = (id: string) => {
-    const rest = tabs.filter((t) => t.kind === "history" || t.connId !== id);
+    const rest = tabs.filter((t) => t.kind === "history" || t.kind === "compare" || t.connId !== id);
     setConns((cs) => cs.filter((c) => c.id !== id));
     setTabs(rest);
-    if (activeTab && activeTab.kind !== "history" && activeTab.connId === id) {
+    if (activeTab && activeTab.kind !== "history" && activeTab.kind !== "compare" && activeTab.connId === id) {
       setActiveKey(rest.length ? rest[rest.length - 1].key : null);
       setStatus({});
     }
@@ -288,7 +300,7 @@ export default function App() {
     );
   }
 
-  const icon = (t: Tab) => (t.kind === "table" ? PATHS.table : t.kind === "console" ? PATHS.console : t.kind === "diagram" ? PATHS.diagram : PATHS.history);
+  const icon = (t: Tab) => (t.kind === "table" ? PATHS.table : t.kind === "console" ? PATHS.console : t.kind === "diagram" ? PATHS.diagram : t.kind === "compare" ? PATHS.compare : PATHS.history);
 
   return (
     <div className="app">
@@ -297,6 +309,8 @@ export default function App() {
         <ToolRail
           historyActive={activeTab?.kind === "history"}
           onHistory={openHistory}
+          compareActive={activeTab?.kind === "compare"}
+          onCompare={activeConn ? () => openCompare(activeConn) : null}
           diagramActive={activeTab?.kind === "diagram"}
           onDiagram={
             activeConn
@@ -314,6 +328,7 @@ export default function App() {
           activeTable={activeTab?.kind === "table" ? { connId: activeTab.connId, schema: activeTab.schema, table: activeTab.table } : null}
           onOpenTable={openTable}
           onOpenDiagram={openDiagram}
+          onCompare={openCompare}
           onImport={(conn, schema, table) => setImporting({ conn, schema, table })}
           onExport={(conn, schema, table) => setExporting({ conn, source: { kind: "table", schema, table, columns: conn.schema.schemas.find((s) => s.name === schema)?.tables.find((t) => t.name === table)?.columns.map((c) => c.name) ?? [] } })}
           onOpenConsole={openConsole}
@@ -357,6 +372,13 @@ export default function App() {
               return (
                 <div key={t.key} className="tab-pane" hidden={!active}>
                   <HistoryView conns={conns} active={active} onOpen={openFromHistory} />
+                </div>
+              );
+            }
+            if (t.kind === "compare") {
+              return (
+                <div key={t.key} className="tab-pane" hidden={!active}>
+                  <CompareView conns={conns} initial={t.left} active={active} onStatus={setStatus} onOpenInEditor={(conn, sql) => openConsole(conn, sql, false)} />
                 </div>
               );
             }

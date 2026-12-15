@@ -11,6 +11,7 @@ export interface ExplorerActions {
   onOpenDiagram: (conn: Conn, schema: string, focus?: string) => void;
   onExport: (conn: Conn, schema: string, table: string) => void;
   onImport: (conn: Conn, schema: string, table: string) => void;
+  onCompare: (conn: Conn, schema?: string, table?: string) => void;
   onOpenConsole: (conn: Conn, sql: string, run: boolean) => void;
   onConnect: (config: ConnectionConfig) => void;
   onDisconnect: (conn: Conn) => void;
@@ -104,7 +105,7 @@ export function Explorer(props: Props) {
           { separator: true },
           { label: "New schema…", ...later(PHASE3) },
           { label: "Export…", ...later(PHASE3) },
-          { label: "Compare…", ...later(PHASE3) },
+          { label: "Compare…", disabled: !conn, hint: conn ? undefined : "Connect first", onSelect: () => conn && props.onCompare(conn) },
           { separator: true },
           { label: "Disconnect", disabled: !conn, hint: conn ? undefined : "Not connected", onSelect: () => conn && props.onDisconnect(conn) },
           { label: "Remove data source…", danger: true, disabled: !!conn?.sample, hint: conn?.sample ? "The sample is not saved" : undefined, onSelect: () => props.onRemove(config) },
@@ -143,6 +144,7 @@ export function Explorer(props: Props) {
           { label: "Schema diagram", onSelect: () => props.onOpenDiagram(t.conn, t.schema.name, t.table.name) },
           { label: "Export…", onSelect: () => props.onExport(t.conn, t.schema.name, t.table.name) },
           { label: "Import data…", onSelect: () => props.onImport(t.conn, t.schema.name, t.table.name) },
+          { label: "Compare…", onSelect: () => props.onCompare(t.conn, t.schema.name, t.table.name) },
           { separator: true },
           { label: "Rename…", ...later(PHASE3) },
           { label: "Truncate…", ...later(PHASE3) },

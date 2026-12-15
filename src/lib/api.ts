@@ -338,6 +338,44 @@ export interface ImportSample {
   problems: string[];
 }
 
+export interface CompareSide {
+  id: string;
+  schema: string;
+  table: string;
+}
+
+export type DiffKind = "changed" | "only_left" | "only_right";
+
+export interface DiffRow {
+  kind: DiffKind;
+  key: (string | null)[];
+  left: (string | null)[] | null;
+  right: (string | null)[] | null;
+  differs: boolean[];
+}
+
+export interface Script {
+  text: string;
+  statements: number;
+}
+
+export interface CompareResult {
+  columns: string[];
+  left_only_columns: string[];
+  right_only_columns: string[];
+  left_rows: number;
+  right_rows: number;
+  identical: number;
+  changed: number;
+  only_left: number;
+  only_right: number;
+  rows: DiffRow[];
+  shown: number;
+  left_to_right: Script;
+  right_to_left: Script;
+  elapsed_ms: number;
+}
+
 export interface Planned {
   sql: string;
   label: string;
@@ -403,6 +441,8 @@ export const api = {
     invoke<ImportSample>("import_sample", { id, schema, table, path, delimiter, mappings, options }),
   importApply: (id: string, schema: string, table: string, path: string, delimiter: string | null, mappings: ColumnMapping[], options: ImportOptions, oneTransaction: boolean) =>
     invoke<ApplyReport>("import_apply", { id, schema, table, path, delimiter, mappings, options, oneTransaction }),
+  compareTables: (left: CompareSide, right: CompareSide, key: string[], leftName: string, rightName: string) =>
+    invoke<CompareResult>("compare_tables", { left, right, key, leftName, rightName }),
   /** `console` pins one connection to that console, so BEGIN and SET last between runs. */
   runQuery: (id: string, sql: string, console?: string) => invoke<QueryRun>("run_query", { id, sql, console: console ?? null }),
   endSession: (id: string, console: string) => invoke<void>("end_session", { id, console }),
