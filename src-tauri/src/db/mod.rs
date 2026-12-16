@@ -4,6 +4,7 @@
 pub mod change;
 pub mod detail;
 pub mod edit;
+pub mod mongo;
 pub mod mysql;
 pub mod postgres;
 pub mod query_error;
@@ -50,6 +51,9 @@ pub struct TableInfo {
     pub name: String,
     pub kind: TableKind,
     pub columns: Vec<ColumnInfo>,
+    /// Rough number of documents in a MongoDB collection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub documents: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -93,6 +97,8 @@ pub struct QueryResult {
     pub rows: Vec<Vec<serde_json::Value>>,
     /// More rows were available than the fetch size allowed.
     pub truncated: bool,
+    /// Later pages can be fetched by running the statement again.
+    pub pageable: bool,
     /// Rows changed, for statements that change rows.
     pub affected: Option<u64>,
     pub elapsed_ms: u64,
@@ -137,11 +143,17 @@ pub enum Session {
 }
 
 impl Session {
+    #[cfg(test)]
     pub async fn run(&mut self, sql: &str, fetch_size: usize) -> QueryRun {
+        self.run_from(sql, 0, fetch_size).await
+    }
+
+    /// `run`, leaving out the first `skip` rows.
+    pub async fn run_from(&mut self, sql: &str, skip: u64, fetch_size: usize) -> QueryRun {
         let outcome = match self {
-            Session::Sqlite(c) => sqlite::run_on(c, sql, fetch_size).await,
-            Session::Postgres(c) => postgres::run_on(c, sql, fetch_size).await,
-            Session::MySql(c) => mysql::run_on(c, sql, fetch_size).await,
+            Session::Sqlite(c) => sqlite::run_from(c, sql, skip, fetch_size).await,
+            Session::Postgres(c) => postgres::run_from(c, sql, skip, fetch_size).await,
+            Session::MySql(c) => mysql::run_from(c, sql, skip, fetch_size).await,
         };
         match outcome {
             Ok(result) => QueryRun::Ok { result },
@@ -168,6 +180,12 @@ pub enum Db {
     Sqlite(SqlitePool),
     Postgres(PgPool),
     MySql(MySqlPool),
+    Mongo(mongo::Mongo),
+}
+
+/// What SQL-only operations say about a MongoDB data source.
+pub fn not_sql() -> AppError {
+    AppError::Invalid("This is not available for MongoDB".into())
 }
 
 impl Db {
@@ -176,6 +194,7 @@ impl Db {
             Db::Sqlite(p) => sqlite::version(p).await,
             Db::Postgres(p) => postgres::version(p).await,
             Db::MySql(p) => mysql::version(p).await,
+            Db::Mongo(m) => m.version().await,
         }
     }
 
@@ -184,6 +203,7 @@ impl Db {
             Db::Sqlite(p) => sqlite::schema(p).await,
             Db::Postgres(p) => postgres::schema(p).await,
             Db::MySql(p) => mysql::schema(p).await,
+            Db::Mongo(m) => m.schema().await,
         }
     }
 
@@ -199,6 +219,7 @@ impl Db {
             Db::Sqlite(p) => sqlite::page(p, schema, table, sort, offset, limit).await,
             Db::Postgres(p) => postgres::page(p, schema, table, sort, offset, limit).await,
             Db::MySql(p) => mysql::page(p, schema, table, sort, offset, limit).await,
+            Db::Mongo(_) => Err(not_sql()),
         }
     }
 
@@ -209,6 +230,7 @@ impl Db {
             Db::Sqlite(p) => sqlite::run(p, sql, fetch_size).await,
             Db::Postgres(p) => postgres::run(p, sql, fetch_size).await,
             Db::MySql(p) => mysql::run(p, sql, fetch_size).await,
+            Db::Mongo(_) => Err(QueryError::plain(not_sql().to_string())),
         };
         match outcome {
             Ok(result) => QueryRun::Ok { result },
@@ -223,6 +245,7 @@ impl Db {
             Db::Sqlite(p) => Session::Sqlite(p.acquire().await?),
             Db::Postgres(p) => Session::Postgres(p.acquire().await?),
             Db::MySql(p) => Session::MySql(p.acquire().await?),
+            Db::Mongo(_) => return Err(not_sql()),
         })
     }
 
@@ -231,6 +254,7 @@ impl Db {
             Db::Sqlite(p) => sqlx::query("SELECT 1").execute(p).await.map(|_| ()),
             Db::Postgres(p) => sqlx::query("SELECT 1").execute(p).await.map(|_| ()),
             Db::MySql(p) => sqlx::query("SELECT 1").execute(p).await.map(|_| ()),
+            Db::Mongo(m) => return m.ping().await,
         }
         .map_err(AppError::from)
     }
@@ -240,6 +264,7 @@ impl Db {
             Db::Sqlite(p) => p.close().await,
             Db::Postgres(p) => p.close().await,
             Db::MySql(p) => p.close().await,
+            Db::Mongo(m) => m.close().await,
         }
     }
 }
@@ -316,6 +341,7 @@ mod tests {
                 columns: vec![],
                 rows: vec![],
                 truncated: false,
+                pageable: false,
                 affected: Some(2),
                 elapsed_ms: 3,
             },

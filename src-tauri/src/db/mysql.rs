@@ -182,6 +182,7 @@ pub async fn schema(pool: &MySqlPool) -> AppResult<Schema> {
             name: tname,
             kind,
             columns: vec![],
+            documents: None,
         });
     }
     // The database in use appears even when it has no tables.
@@ -294,12 +295,24 @@ pub async fn run_on(
     sql: &str,
     fetch_size: usize,
 ) -> Result<QueryResult, QueryError> {
+    run_from(conn, sql, 0, fetch_size).await
+}
+
+/// `run_on`, leaving out the first `skip` rows: a later page of the same query.
+/// The statement runs again, so callers only ask this of plain reads.
+pub async fn run_from(
+    conn: &mut sqlx::MySqlConnection,
+    sql: &str,
+    skip: u64,
+    fetch_size: usize,
+) -> Result<QueryResult, QueryError> {
     let started = Instant::now();
     let mut stream = sqlx::raw_sql(AssertSqlSafe(sql.to_string())).fetch_many(&mut *conn);
 
     let mut columns: Vec<ColumnInfo> = Vec::new();
     let mut rows = Vec::new();
     let mut truncated = false;
+    let mut skipped = 0;
     let mut affected: Option<u64> = None;
     let mut saw_result = false;
 
@@ -312,6 +325,10 @@ pub async fn run_on(
             Either::Right(row) => {
                 if columns.is_empty() {
                     columns = result_columns(&row);
+                }
+                if skipped < skip {
+                    skipped += 1;
+                    continue;
                 }
                 if rows.len() >= fetch_size {
                     truncated = true;
@@ -341,6 +358,7 @@ pub async fn run_on(
         columns,
         rows,
         truncated,
+        pageable: false,
         affected: if returns_rows { None } else { affected },
         elapsed_ms: started.elapsed().as_millis() as u64,
     })

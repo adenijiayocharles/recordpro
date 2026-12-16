@@ -91,6 +91,7 @@ pub async fn schema(pool: &SqlitePool) -> AppResult<Schema> {
             name,
             kind,
             columns,
+            documents: None,
         });
     }
     Ok(Schema {
@@ -202,6 +203,17 @@ pub async fn run_on(
     sql: &str,
     fetch_size: usize,
 ) -> Result<QueryResult, QueryError> {
+    run_from(conn, sql, 0, fetch_size).await
+}
+
+/// `run_on`, leaving out the first `skip` rows: a later page of the same query.
+/// The statement runs again, so callers only ask this of plain reads.
+pub async fn run_from(
+    conn: &mut sqlx::SqliteConnection,
+    sql: &str,
+    skip: u64,
+    fetch_size: usize,
+) -> Result<QueryResult, QueryError> {
     let started = Instant::now();
     // SQLite's "rows changed" figure is per connection and survives the
     // statement, so a CREATE would report the previous UPDATE's count. Pin one
@@ -213,6 +225,7 @@ pub async fn run_on(
     let mut columns: Vec<ColumnInfo> = Vec::new();
     let mut rows = Vec::new();
     let mut truncated = false;
+    let mut skipped = 0;
     let mut affected: Option<u64> = None;
     let mut saw_result = false;
 
@@ -231,6 +244,10 @@ pub async fn run_on(
                             )
                         })
                         .collect();
+                }
+                if skipped < skip {
+                    skipped += 1;
+                    continue;
                 }
                 if rows.len() >= fetch_size {
                     truncated = true;
@@ -265,6 +282,7 @@ pub async fn run_on(
         columns,
         rows,
         truncated,
+        pageable: false,
         affected: if returns_rows { None } else { affected },
         elapsed_ms: started.elapsed().as_millis() as u64,
     })
@@ -630,5 +648,19 @@ mod tests {
         let pool = fixture().await;
         assert!(run(&pool, "SELEC 1", 10).await.is_err());
         assert_eq!(run(&pool, "SELECT 1", 10).await.unwrap().rows.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn later_pages_skip_the_rows_already_shown() {
+        let pool = open_memory().await.unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        let sql = "SELECT * FROM (VALUES (1), (2), (3), (4), (5)) ORDER BY 1 DESC";
+        let mut seen = Vec::new();
+        for (skip, more) in [(0, true), (2, true), (4, false)] {
+            let page = run_from(&mut conn, sql, skip, 2).await.unwrap();
+            assert_eq!(page.truncated, more, "skip {skip}");
+            seen.extend(page.rows.into_iter().map(|mut r| r.remove(0).to_string()));
+        }
+        assert_eq!(seen.join(","), "5,4,3,2,1");
     }
 }

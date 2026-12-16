@@ -10,6 +10,7 @@ pub enum Driver {
     Sqlite,
     Postgres,
     Mysql,
+    Mongodb,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -87,6 +88,8 @@ pub struct AdvancedConfig {
     /// The user accepts sending a MySQL password over an unencrypted, non-local
     /// connection. Off unless they tick the box in the Connect dialog.
     pub allow_insecure: bool,
+    /// MongoDB database that holds the user; blank means `admin`.
+    pub auth_source: String,
 }
 
 impl Default for AdvancedConfig {
@@ -101,6 +104,7 @@ impl Default for AdvancedConfig {
             keep_alive: false,
             on_connect: String::new(),
             allow_insecure: false,
+            auth_source: String::new(),
         }
     }
 }
@@ -176,6 +180,15 @@ impl ConnectionConfig {
                 }
                 if self.user.trim().is_empty() {
                     return Err("Enter a user".into());
+                }
+            }
+            // A MongoDB server without access control takes no user.
+            Driver::Mongodb => {
+                if self.host.trim().is_empty() {
+                    return Err("Enter a host".into());
+                }
+                if self.port == 0 {
+                    return Err("Enter a port".into());
                 }
             }
         }

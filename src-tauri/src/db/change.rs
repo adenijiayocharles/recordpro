@@ -254,7 +254,8 @@ pub(crate) fn q(driver: Driver, name: &str) -> String {
     match driver {
         Driver::Postgres => qi(name),
         Driver::Mysql => mysql::quote_ident(name),
-        Driver::Sqlite => sqlite::quote_ident(name),
+        // Never planned for MongoDB: it has no table detail to plan against.
+        Driver::Sqlite | Driver::Mongodb => sqlite::quote_ident(name),
     }
 }
 
@@ -393,6 +394,7 @@ fn plan_column(
     let mut out = Vec::new();
 
     match driver {
+        Driver::Mongodb => return Err(super::not_sql()),
         Driver::Postgres => {
             if c.position != Position::Last {
                 return invalid("PostgreSQL adds new columns at the end of the table");
@@ -622,6 +624,7 @@ fn plan_drop_index(
         Driver::Postgres => format!("DROP INDEX {}.{}", q(driver, schema), q(driver, name)),
         Driver::Mysql => format!("DROP INDEX {} ON {qt}", q(driver, name)),
         Driver::Sqlite => format!("DROP INDEX {}", q(driver, name)),
+        Driver::Mongodb => return Err(super::not_sql()),
     };
     Ok(destructive(idx, "DROP INDEX", sql))
 }
@@ -765,6 +768,7 @@ fn plan_index(
     let unique = if ix.unique { "UNIQUE " } else { "" };
 
     let (sql, no_tx) = match driver {
+        Driver::Mongodb => return Err(super::not_sql()),
         Driver::Postgres => {
             if let Some(m) = &method
                 && !["btree", "hash", "gin", "gist", "brin", "spgist"].contains(&m.as_str())
@@ -1006,6 +1010,7 @@ impl super::Db {
             super::Db::Sqlite(p) => apply_sqlite(p, planned, one_tx).await,
             super::Db::Postgres(p) => apply_pg(p, planned, one_tx).await,
             super::Db::MySql(p) => apply_mysql(p, planned, one_tx).await,
+            super::Db::Mongo(_) => Err(super::not_sql()),
         }
     }
 }

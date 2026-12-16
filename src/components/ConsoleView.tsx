@@ -7,6 +7,7 @@ import { PlanView } from "./PlanView";
 import { api, errorMessage, type ColumnInfo, type Plan, type QueryError, type QueryResult } from "../lib/api";
 import { describeColumn } from "../lib/columnKind";
 import { statementAt } from "../lib/sql";
+import { rangeText } from "../lib/paging";
 import { countNodes } from "../lib/schemaTools";
 import type { Conn, Status } from "../lib/types";
 
@@ -29,7 +30,7 @@ interface Props {
 type Outcome =
   | { kind: "none" }
   | { kind: "running" }
-  | { kind: "ok"; result: QueryResult; at: number }
+  | { kind: "ok"; result: QueryResult; at: number; sql: string; from: number; skip: number }
   | { kind: "error"; error: QueryError; at: number };
 
 interface LogLine {
@@ -59,12 +60,14 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
   const [plan, setPlan] = useState<{ kind: "none" } | { kind: "running" } | { kind: "ok"; plan: Plan; sql: string; at: number } | { kind: "error"; message: string }>({ kind: "none" });
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [turning, setTurning] = useState(false);
   const doc = useRef(initialSql);
   const runs = useRef(0);
 
   const run = useCallback(
     async (text: string, from: number) => {
       const id = ++runs.current;
+      setTurning(false);
       setOutcome({ kind: "running" });
       setEditorError(null);
       setSelected(null);
@@ -75,7 +78,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
         const first = text.trim().split(/\s+/).slice(0, 8).join(" ");
         if (r.status === "ok") {
           const res = r.result;
-          setOutcome({ kind: "ok", result: res, at: Date.now() });
+          setOutcome({ kind: "ok", result: res, at: Date.now(), sql: text, from, skip: 0 });
           const what =
             res.affected != null
               ? `${fmt(res.affected)} row${res.affected === 1 ? "" : "s"} affected`
@@ -95,6 +98,25 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
         line = { time: clock(), text: error.message, ok: false };
       }
       setLog((l) => [...l, line]);
+    },
+    [conn.id, session],
+  );
+
+  /** Show another page of the result on screen, by running its statement again. */
+  const turn = useCallback(
+    async (sql: string, from: number, skip: number) => {
+      const id = ++runs.current;
+      setTurning(true);
+      let next: Outcome;
+      try {
+        const r = await api.runQuery(conn.id, sql, session, skip);
+        next = r.status === "ok" ? { kind: "ok", result: r.result, at: Date.now(), sql, from, skip } : { kind: "error", error: r.error, at: Date.now() };
+      } catch (e) {
+        next = { kind: "error", error: { message: errorMessage(e), code: null, position: null, hint: null }, at: Date.now() };
+      }
+      if (id !== runs.current) return;
+      setTurning(false);
+      setOutcome(next);
     },
     [conn.id, session],
   );
@@ -156,6 +178,8 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
     [conn.id],
   );
 
+  const paged = outcome.kind === "ok" && (outcome.skip > 0 || (outcome.result.truncated && outcome.result.pageable)) ? outcome : null;
+
   const columns = useMemo(() => (outcome.kind === "ok" ? uniqueColumns(outcome.result.columns) : []), [outcome]);
 
   const onChange = useCallback(
@@ -197,12 +221,25 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
             </button>
           </div>
           <div className="grow" />
+          {paged && tab === "result" && (
+            <div className="pager" title="Turning the page runs the query again">
+              <button type="button" aria-label="Previous page" disabled={turning || paged.skip === 0} onClick={() => void turn(paged.sql, paged.from, Math.max(0, paged.skip - conn.config.advanced.fetch_size))}>
+                <Icon d={PATHS.prev} size={14} />
+              </button>
+              <span className="pager-text" aria-live="polite">
+                {rangeText({ skip: paged.skip, count: paged.result.rows.length, matched: null })}
+              </span>
+              <button type="button" aria-label="Next page" disabled={turning || !paged.result.truncated} onClick={() => void turn(paged.sql, paged.from, paged.skip + paged.result.rows.length)}>
+                <Icon d={PATHS.next} size={14} />
+              </button>
+            </div>
+          )}
           <span className="results-stats" role="status" aria-live="polite">
             {outcome.kind === "running" && "Running…"}
             {outcome.kind === "ok" &&
               (outcome.result.affected != null
                 ? `${fmt(outcome.result.affected)} rows affected · ${fmt(outcome.result.elapsed_ms)} ms · Done`
-                : `${fmt(outcome.result.rows.length)} rows · ${fmt(outcome.result.elapsed_ms)} ms · ${outcome.result.truncated ? "More rows not fetched" : "Done"}`)}
+                : `${fmt(outcome.result.rows.length)} rows · ${fmt(outcome.result.elapsed_ms)} ms · ${outcome.result.truncated && !outcome.result.pageable ? "More rows not fetched" : "Done"}`)}
             {outcome.kind === "error" && <span className="err-text">Failed</span>}
           </span>
           <button
@@ -281,13 +318,13 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
             <DataGrid
               columns={columns}
               rows={outcome.result.rows}
-              offset={0}
+              offset={outcome.skip}
               selectedColumn={selected?.name ?? null}
               onSelectColumn={setSelected}
               resetKey={String(outcome.at)}
             />
-            {outcome.result.truncated && (
-              <p className="trunc-note">Showing the first {fmt(outcome.result.rows.length)} rows. Narrow the query or raise the fetch size under Advanced.</p>
+            {outcome.result.truncated && !outcome.result.pageable && (
+              <p className="trunc-note">Showing the first {fmt(outcome.result.rows.length)} rows. Only a plain SELECT can be paged, so narrow the query or raise the fetch size under Advanced.</p>
             )}
           </div>
         )}
@@ -295,7 +332,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
       {exporting && outcome.kind === "ok" && (
         <ExportDialog
           conn={conn}
-          source={{ kind: "rows", name: "result", label: "this result", columns: uniqueColumns(outcome.result.columns).map((c) => c.name), rows: outcome.result.rows }}
+          source={{ kind: "rows", name: "result", label: paged ? "this page of the result" : "this result", columns: uniqueColumns(outcome.result.columns).map((c) => c.name), rows: outcome.result.rows }}
           onClose={() => setExporting(false)}
         />
       )}

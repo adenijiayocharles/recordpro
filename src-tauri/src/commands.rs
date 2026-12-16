@@ -2,8 +2,10 @@ use std::time::Duration;
 
 use crate::compare::{self, Diff, DiffKind, DiffRow, Script, Target};
 use crate::db::change::{self, ApplyReport, Change, Planned};
+use crate::db::detail::can_page;
 use crate::db::detail::{DdlOptions, ForeignKey, Plan, TableDetail};
 use crate::db::edit::{self, RowEdit};
+use crate::db::mongo::{FindRequest, FindResult};
 use crate::export::{self, ExportOptions, Exporter};
 use crate::import::{self, ColumnMapping, Guess, ImportOptions};
 use serde::{Deserialize, Serialize};
@@ -396,6 +398,7 @@ pub async fn run_query(
     id: String,
     sql: String,
     console: Option<String>,
+    skip: Option<u64>,
     state: State<'_, AppState>,
 ) -> AppResult<QueryRun> {
     let conn = state.conns.get(&id).await?;
@@ -405,21 +408,34 @@ pub async fn run_query(
         });
     }
 
+    let skip = skip.unwrap_or(0);
+    // A later page runs the statement again, which must never repeat a change.
+    let pageable = can_page(&sql);
+    if skip > 0 && !pageable {
+        return Ok(QueryRun::Error {
+            error: QueryError::plain("Only a plain SELECT can be paged through"),
+        });
+    }
+
     let limit = Duration::from_secs(conn.config.advanced.query_timeout_secs.max(1));
     let started = std::time::Instant::now();
     let fetch_size = conn.config.advanced.fetch_size;
-    // A console runs on its own pinned connection, so BEGIN and SET last between runs.
+    // A console runs on its own pinned connection, so BEGIN and SET last between
+    // runs. A later page needs one too, so that rows can be skipped.
     let session = match &console {
         Some(c) => Some(state.conns.session(&id, c).await?),
+        None if skip > 0 => {
+            return Err(AppError::Invalid("Paging needs a console".into()));
+        }
         None => None,
     };
     let work = async {
         match &session {
-            Some(s) => s.lock().await.run(&sql, fetch_size).await,
+            Some(s) => s.lock().await.run_from(&sql, skip, fetch_size).await,
             None => conn.db.run(&sql, fetch_size).await,
         }
     };
-    let run = match tokio::time::timeout(limit, work).await {
+    let mut run = match tokio::time::timeout(limit, work).await {
         Ok(run) => run,
         Err(_) => QueryRun::Error {
             error: QueryError::plain(format!(
@@ -429,6 +445,13 @@ pub async fn run_query(
         },
     };
     let elapsed = started.elapsed().as_millis() as u64;
+    if let QueryRun::Ok { result } = &mut run {
+        result.pageable = pageable;
+    }
+    // Turning a page is not a new query, so it is not logged again.
+    if skip > 0 {
+        return Ok(run);
+    }
 
     let database = match conn.config.driver {
         Driver::Sqlite => "main".to_string(),
@@ -958,4 +981,17 @@ pub async fn compare_tables(
         right_to_left,
         elapsed_ms: started.elapsed().as_millis() as u64,
     })
+}
+
+/// One page of documents from a MongoDB collection.
+#[tauri::command]
+pub async fn mongo_find(
+    id: String,
+    request: FindRequest,
+    state: State<'_, AppState>,
+) -> AppResult<FindResult> {
+    match &state.conns.get(&id).await?.db {
+        Db::Mongo(m) => m.find(&request).await,
+        _ => Err(AppError::Invalid("This data source is not MongoDB".into())),
+    }
 }

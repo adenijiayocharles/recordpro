@@ -11,6 +11,7 @@ import {
   type SshAuth,
   type SslMode,
 } from "../lib/api";
+import { DRIVER_LABEL } from "../lib/types";
 
 const DRIVERS = [
   { id: "postgres", name: "PostgreSQL", sub: "Relational", path: PATHS.table, color: "#7AA2F7" },
@@ -53,7 +54,7 @@ const blankToNull = (s: string | null) => (s && s.trim() ? s.trim() : null);
 
 function urlPreview(c: ConnectionConfig): string {
   if (c.driver === "sqlite") return `sqlite://${c.file ?? ""}`;
-  const scheme = c.driver === "postgres" ? "postgresql" : "mysql";
+  const scheme = c.driver === "postgres" ? "postgresql" : c.driver;
   return `${scheme}://${c.user ? c.user + "@" : ""}${c.host}:${c.port}${c.database ? "/" + c.database : ""}`;
 }
 
@@ -75,6 +76,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
   const [error, setError] = useState<string | null>(null);
 
   const server = cfg.driver !== "sqlite";
+  const mongo = cfg.driver === "mongodb";
 
   useEffect(() => {
     nameRef.current?.focus();
@@ -132,7 +134,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
     user: cfg.user.trim(),
     ssl: { ...cfg.ssl, ca_cert: blankToNull(cfg.ssl.ca_cert), client_cert: blankToNull(cfg.ssl.client_cert), client_key: blankToNull(cfg.ssl.client_key) },
     ssh: { ...cfg.ssh, host: cfg.ssh.host.trim(), user: cfg.ssh.user.trim(), key_file: blankToNull(cfg.ssh.key_file) },
-    advanced: { ...cfg.advanced, time_zone: blankToNull(cfg.advanced.time_zone) },
+    advanced: { ...cfg.advanced, time_zone: blankToNull(cfg.advanced.time_zone), auth_source: cfg.advanced.auth_source.trim() },
   });
 
   const secrets = (): Secrets => ({
@@ -151,7 +153,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
     setTest({ state: "running" });
     try {
       const r = await api.testConnection(prepared(), secrets());
-      const label = cfg.driver === "sqlite" ? "SQLite" : cfg.driver === "postgres" ? "PostgreSQL" : "MySQL";
+      const label = DRIVER_LABEL[cfg.driver];
       setTest({ state: "ok", text: `Connected · ${label} ${r.version} · ${r.millis} ms` });
     } catch (e) {
       setTest({ state: "fail", text: errorMessage(e) });
@@ -277,7 +279,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
           <div className="drivers">
             <span className="section-label">Driver</span>
             {DRIVERS.map((d) => {
-              const supported = d.id === "sqlite" || d.id === "postgres" || d.id === "mysql";
+              const supported = d.id === "sqlite" || d.id === "postgres" || d.id === "mysql" || d.id === "mongodb";
               const current = d.id === cfg.driver;
               const locked = !!editing && !current;
               return (
@@ -396,10 +398,16 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                         className="mono"
                         value={cfg.database}
                         spellCheck={false}
-                        placeholder={cfg.driver === "postgres" ? "defaults to the user name" : "optional"}
+                        placeholder={cfg.driver === "postgres" ? "defaults to the user name" : mongo ? "blank shows every database" : "optional"}
                         onChange={(e) => patch({ database: e.target.value })}
                       />
                     </label>
+                    {mongo && (
+                      <label className="field">
+                        Authentication database
+                        <input type="text" className="mono" value={cfg.advanced.auth_source} spellCheck={false} placeholder="admin" onChange={(e) => patchAdv({ auth_source: e.target.value })} />
+                      </label>
+                    )}
                   </>
                 )}
 
@@ -522,12 +530,14 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                     Query timeout (seconds)
                     <input type="number" className="mono" min={1} value={cfg.advanced.query_timeout_secs} onChange={(e) => patchAdv({ query_timeout_secs: Math.max(1, num(e.target.value, 300)) })} />
                   </label>
+                  {!mongo && (
                   <label className="field grow">
                     Fetch size (rows)
                     <input type="number" className="mono" min={1} value={cfg.advanced.fetch_size} onChange={(e) => patchAdv({ fetch_size: Math.max(1, num(e.target.value, 500)) })} />
                   </label>
+                  )}
                 </div>
-                {server && (
+                {server && !mongo && (
                   <label className="field">
                     Session time zone
                     <input
@@ -540,7 +550,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                     />
                   </label>
                 )}
-                <label className="check">
+                <label className="check" hidden={mongo}>
                   <input type="checkbox" checked={cfg.advanced.read_only} onChange={(e) => patchAdv({ read_only: e.target.checked })} />
                   Read-only: refuse statements that change data
                 </label>
@@ -554,6 +564,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                       <input type="checkbox" checked={cfg.advanced.keep_alive} onChange={(e) => patchAdv({ keep_alive: e.target.checked })} />
                       Keep alive: ping the server every 30 seconds
                     </label>
+                    {!mongo && (
                     <label className="field">
                       Run on connect
                       <textarea
@@ -565,6 +576,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                         onChange={(e) => patchAdv({ on_connect: e.target.value })}
                       />
                     </label>
+                    )}
                   </>
                 )}
               </>

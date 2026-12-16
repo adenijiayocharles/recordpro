@@ -224,6 +224,7 @@ impl Db {
             Db::Sqlite(p) => sqlite::table_detail(p, schema, table).await,
             Db::Postgres(p) => postgres::table_detail(p, schema, table).await,
             Db::MySql(p) => mysql::table_detail(p, schema, table).await,
+            Db::Mongo(_) => Err(crate::db::not_sql()),
         }
     }
 
@@ -237,6 +238,7 @@ impl Db {
             Db::Sqlite(p) => sqlite::table_ddl(p, schema, table, options).await,
             Db::Postgres(p) => postgres::table_ddl(p, schema, table, options).await,
             Db::MySql(p) => mysql::table_ddl(p, schema, table, options).await,
+            Db::Mongo(_) => Err(crate::db::not_sql()),
         }
     }
 
@@ -246,6 +248,7 @@ impl Db {
             Db::Sqlite(p) => sqlite::relations(p, schema).await,
             Db::Postgres(p) => postgres::relations(p, schema).await,
             Db::MySql(p) => mysql::relations(p, schema).await,
+            Db::Mongo(_) => Err(crate::db::not_sql()),
         }
     }
 
@@ -264,8 +267,19 @@ impl Db {
             Db::Sqlite(p) => sqlite::explain(p, sql).await,
             Db::Postgres(p) => postgres::explain(p, sql, analyze).await,
             Db::MySql(p) => mysql::explain(p, sql, analyze).await,
+            Db::Mongo(_) => Err(crate::db::not_sql()),
         }
     }
+}
+
+/// Whether a later page of this statement's rows may be fetched by running it
+/// again: a plain read with no second statement behind it. Each database quotes
+/// text and comments differently, so rather than parse those, any `;` other than
+/// a final one rules paging out, even inside a string.
+pub fn can_page(sql: &str) -> bool {
+    let body = sql.trim_end();
+    let body = body.strip_suffix(';').unwrap_or(body);
+    !body.contains(';') && is_safe_to_analyze(body)
 }
 
 #[cfg(test)]
@@ -314,6 +328,23 @@ mod tests {
             "EXPLAIN SELECT 1",
         ] {
             assert!(!is_safe_to_analyze(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn only_a_single_plain_read_can_be_paged() {
+        assert!(can_page("SELECT * FROM t ORDER BY id;"));
+        for sql in [
+            "DELETE FROM t RETURNING *",
+            "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x",
+            "SELECT 1; DELETE FROM t",
+            "UPDATE t SET a = 1",
+            // Second statements that only some databases' quoting rules reveal.
+            r"SELECT 'a\'; DELETE FROM t; --'",
+            "SELECT 1 # '\n; DELETE FROM t",
+            "SELECT 1 /* /* */ ' */ ; DELETE FROM t; --'",
+        ] {
+            assert!(!can_page(sql), "{sql}");
         }
     }
 }
