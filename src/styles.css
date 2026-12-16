@@ -1920,3 +1920,40 @@ tr.st-row:hover .st-actions { display: inline-flex; }
 .cmp-script-head { display: flex; align-items: center; gap: 10px; }
 .cmp-sql { max-height: 220px; }
 .cmp-foot { font-size: 12px; }
+
+/* ---- MongoDB documents ---- */
+.collection { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 16px 20px; }
+.collection-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.collection-head h1 { margin: 0; font-size: 15px; font-weight: 600; }
+.collection-head h1 span { color: var(--text-3); font-weight: 400; }
+.collection-head .spacer { flex: 1; }
+.find-bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.find-box { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.find-box.find-filter { flex: 3 1 260px; }
+.find-box.find-sort { flex: 1.4 1 160px; }
+.find-box.find-project { flex: 1 1 120px; }
+.find-box.find-limit { flex: 0 0 72px; }
+.find-box input { height: 32px; width: 100%; box-sizing: border-box; padding: 0 10px; background: var(--bg); border: 1px solid var(--line-2); border-radius: 6px; color: var(--text); font-size: 12px; }
+.view-switch { align-self: flex-start; flex: none; }
+.doc-scroll { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+.doc-card { flex: none; border: 1px solid var(--line); border-radius: 8px; background: #161920; overflow: hidden; }
+.doc-head { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 10px 0 6px; font-size: 12px; }
+.doc-summary { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 38px; padding: 0 6px; border: none; background: transparent; color: var(--text-2); text-align: left; }
+.doc-body { border-top: 1px solid var(--line); padding: 6px 0; }
+.doc-field { display: flex; align-items: center; gap: 10px; min-height: 26px; padding-right: 14px; font-family: "JetBrains Mono", monospace; font-size: 12.5px; }
+.doc-twisty { flex: none; width: 14px; display: flex; justify-content: center; padding: 0; border: none; background: transparent; color: var(--text-3); }
+.doc-field .ej-key { min-width: 110px; }
+.doc-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-type { font-family: Inter, system-ui, sans-serif; font-size: 11px; color: #7d8491; }
+.doc-table-wrap { border: 1px solid var(--line); border-radius: 8px; overflow: auto; flex: none; max-height: 100%; }
+.doc-table { width: 100%; border-collapse: separate; border-spacing: 0; font-family: "JetBrains Mono", monospace; font-size: 12px; }
+.doc-table th, .doc-table td { text-align: left; padding: 0 14px; height: 34px; white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid #1e222a; }
+.doc-table th { position: sticky; top: 0; background: #161920; color: var(--text-3); font-family: Inter, system-ui, sans-serif; font-weight: 500; }
+.doc-json { margin: 0; padding: 16px 20px; border: 1px solid var(--line); border-radius: 8px; background: #0b0d11; font-family: "JetBrains Mono", monospace; font-size: 12.5px; line-height: 1.6; color: var(--text-2); }
+.ej-key { color: #7aa2f7; }
+.ej-objectid { color: #7dcfff; }
+.ej-string { color: #9ece6a; }
+.ej-number { color: #ff9e64; }
+.ej-date { color: #e0af68; }
+.ej-bool { color: #bb9af7; }
+.ej-null, .ej-object, .ej-array { color: #9aa1ad; }

@@ -201,6 +201,7 @@ pub async fn schema(pool: &PgPool) -> AppResult<Schema> {
                 name: tname,
                 kind,
                 columns: vec![column],
+                documents: None,
             }),
         }
     }

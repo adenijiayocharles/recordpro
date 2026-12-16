@@ -37,7 +37,8 @@ interface Props {
   onRun: (text: string, from: number) => void;
 }
 
-const DIALECTS: Record<Driver, SQLDialect> = { sqlite: SQLite, postgres: PostgreSQL, mysql: MySQL };
+// MongoDB never opens a SQL editor; its entry only completes the type.
+const DIALECTS: Record<Driver, SQLDialect> = { sqlite: SQLite, postgres: PostgreSQL, mysql: MySQL, mongodb: SQLite };
 
 // Colours from the design's Main and Completion screens.
 const theme = EditorView.theme(

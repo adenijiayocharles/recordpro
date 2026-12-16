@@ -43,7 +43,7 @@ export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSam
               <Icon d={PATHS.database} size={20} />
             </span>
             <span className="card-title">New data source</span>
-            <span className="card-text">PostgreSQL, MySQL or SQLite, with SSH tunnel and SSL.</span>
+            <span className="card-text">PostgreSQL, MySQL, SQLite or MongoDB, with SSH tunnel and SSL.</span>
           </button>
           <button type="button" className="card" onClick={onOpenFile} disabled={busy}>
             <span className="card-icon">

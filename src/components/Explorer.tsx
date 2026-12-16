@@ -8,6 +8,7 @@ import { DRIVER_LABEL, connDetail, type Conn, type TableViewMode } from "../lib/
 
 export interface ExplorerActions {
   onOpenTable: (conn: Conn, schema: string, table: string, view?: TableViewMode) => void;
+  onOpenCollection: (conn: Conn, database: string, collection: string) => void;
   onOpenDiagram: (conn: Conn, schema: string, focus?: string) => void;
   onExport: (conn: Conn, schema: string, table: string) => void;
   onImport: (conn: Conn, schema: string, table: string) => void;
@@ -89,7 +90,31 @@ export function Explorer(props: Props) {
     return out;
   }, [saved, conns]);
 
+  /** MongoDB has no SQL, structure or schema tools, so its menus are short. */
+  const mongoMenu = (t: Target): MenuItem[] => {
+    const refresh = (conn: Conn): MenuItem => ({ label: "Refresh", onSelect: () => props.onRefresh(conn) });
+    if (t.kind === "table")
+      return [
+        { label: "Open documents", onSelect: () => props.onOpenCollection(t.conn, t.schema.name, t.table.name) },
+        { label: "Copy name", onSelect: () => copy(t.table.name) },
+      ];
+    if (t.kind === "schema") return [refresh(t.conn), { label: "Copy name", onSelect: () => copy(t.schema.name) }, { label: "Collapse all", onSelect: () => collapse(t.conn, t.schema.name) }];
+    if (t.kind === "folder") return [refresh(t.conn)];
+    if (t.kind === "column") return [];
+    const { config, conn } = t;
+    return [
+      conn ? refresh(conn) : { label: "Connect", onSelect: () => props.onConnect(config) },
+      { label: "Edit data source…", onSelect: () => props.onEdit(config) },
+      { label: "Copy name", onSelect: () => copy(config.name) },
+      { separator: true },
+      { label: "Disconnect", disabled: !conn, hint: conn ? undefined : "Not connected", onSelect: () => conn && props.onDisconnect(conn) },
+      { label: "Remove data source…", danger: true, onSelect: () => props.onRemove(config) },
+    ];
+  };
+
   const menuItems = (t: Target): MenuItem[] => {
+    const driver = t.kind === "source" ? t.config.driver : t.conn.config.driver;
+    if (driver === "mongodb") return mongoMenu(t);
     switch (t.kind) {
       case "source": {
         const { config, conn } = t;
@@ -175,8 +200,9 @@ export function Explorer(props: Props) {
   };
 
   const renderTables = (conn: Conn, schema: SchemaInfo) => {
+    const mongo = conn.config.driver === "mongodb";
     const groups = [
-      { key: "tables" as const, label: "tables", items: schema.tables.filter((t) => t.kind === "table") },
+      { key: "tables" as const, label: mongo ? "collections" : "tables", items: schema.tables.filter((t) => t.kind === "table") },
       { key: "views" as const, label: "views", items: schema.tables.filter((t) => t.kind === "view") },
     ];
     return groups.map((g) => {
@@ -201,23 +227,29 @@ export function Explorer(props: Props) {
           {gOpen &&
             items.map((t) => {
               const tKey = `${conn.id}/${schema.name}/${t.name}`;
-              const tOpen = isOpen(tKey, false);
+              // Collections have no fixed columns to open out.
+              const tOpen = !mongo && isOpen(tKey, false);
               const active = activeTable?.connId === conn.id && activeTable.schema === schema.name && activeTable.table === t.name;
               return (
                 <div key={t.name} role="none">
                   <div
                     className={"row table-row" + (active ? " active" : "")}
                     role="treeitem"
-                    aria-expanded={tOpen}
+                    aria-expanded={mongo ? undefined : tOpen}
                     aria-selected={active}
                     onContextMenu={(e) => onMenu(e, { kind: "table", conn, schema, table: t })}
                   >
+                    {mongo ? (
+                      <span className="twisty" />
+                    ) : (
                     <button type="button" className="twisty" aria-label={`${tOpen ? "Hide" : "Show"} columns of ${t.name}`} onClick={() => toggle(tKey, false)}>
                       <Chevron open={tOpen} />
                     </button>
-                    <button type="button" className="row-main" onClick={() => props.onOpenTable(conn, schema.name, t.name)}>
+                    )}
+                    <button type="button" className="row-main" onClick={() => (mongo ? props.onOpenCollection : props.onOpenTable)(conn, schema.name, t.name)}>
                       <Icon d={t.kind === "view" ? PATHS.view : PATHS.table} size={14} color="var(--text-3)" />
                       <span className="ellipsis">{t.name}</span>
+                      {t.documents !== undefined && <span className="count">{t.documents.toLocaleString()}</span>}
                     </button>
                   </div>
                   {tOpen && (

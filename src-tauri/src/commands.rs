@@ -4,6 +4,7 @@ use crate::compare::{self, Diff, DiffKind, DiffRow, Script, Target};
 use crate::db::change::{self, ApplyReport, Change, Planned};
 use crate::db::detail::{DdlOptions, ForeignKey, Plan, TableDetail};
 use crate::db::edit::{self, RowEdit};
+use crate::db::mongo::{FindRequest, FindResult};
 use crate::export::{self, ExportOptions, Exporter};
 use crate::import::{self, ColumnMapping, Guess, ImportOptions};
 use serde::{Deserialize, Serialize};
@@ -958,4 +959,17 @@ pub async fn compare_tables(
         right_to_left,
         elapsed_ms: started.elapsed().as_millis() as u64,
     })
+}
+
+/// One page of documents from a MongoDB collection.
+#[tauri::command]
+pub async fn mongo_find(
+    id: String,
+    request: FindRequest,
+    state: State<'_, AppState>,
+) -> AppResult<FindResult> {
+    match &state.conns.get(&id).await?.db {
+        Db::Mongo(m) => m.find(&request).await,
+        _ => Err(AppError::Invalid("This data source is not MongoDB".into())),
+    }
 }

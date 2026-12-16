@@ -91,6 +91,7 @@ pub async fn schema(pool: &SqlitePool) -> AppResult<Schema> {
             name,
             kind,
             columns,
+            documents: None,
         });
     }
     Ok(Schema {

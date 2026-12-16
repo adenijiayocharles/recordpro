@@ -61,6 +61,7 @@ pub fn run() {
             commands::import_sample,
             commands::import_apply,
             commands::compare_tables,
+            commands::mongo_find,
             commands::preview_edits,
             commands::apply_edits,
             commands::edit_current_rows,

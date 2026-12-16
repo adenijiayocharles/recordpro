@@ -6,6 +6,7 @@ import { ConsoleView } from "./components/ConsoleView";
 import { ExportDialog, type ExportSource } from "./components/ExportDialog";
 import { ImportDialog } from "./components/ImportDialog";
 import { CompareView } from "./components/CompareView";
+import { CollectionView } from "./components/CollectionView";
 import { Explorer } from "./components/Explorer";
 import { Header } from "./components/Header";
 import { HistoryView } from "./components/HistoryView";
@@ -51,6 +52,9 @@ export default function App() {
   const activeTab = tabs.find((t) => t.key === activeKey) ?? null;
   const tabConnId = activeTab && activeTab.kind !== "history" && activeTab.kind !== "compare" ? activeTab.connId : null;
   const activeConn = conns.find((c) => c.id === tabConnId) ?? conns[conns.length - 1] ?? null;
+  // Consoles, diagrams and compare are SQL tools.
+  const sqlConns = conns.filter((c) => c.config.driver !== "mongodb");
+  const sqlConn = activeConn && activeConn.config.driver !== "mongodb" ? activeConn : null;
 
   const toConn = (opened: Opened, config: ConnectionConfig, sample = false): Conn => ({
     id: opened.id,
@@ -150,6 +154,9 @@ export default function App() {
     openTab({ key, kind: "diagram", connId: conn.id, schema, focus, title: `${schema} diagram` });
   };
 
+  const openCollection = (conn: Conn, database: string, collection: string) =>
+    openTab({ key: `${conn.id}/${database}/${collection}`, kind: "collection", connId: conn.id, database, collection, title: collection });
+
   const compares = useRef(0);
   const openCompare = (conn: Conn, schema?: string, table?: string) => {
     compares.current += 1;
@@ -224,7 +231,7 @@ export default function App() {
       const conn = toConn(await api.connect(stored.id), stored);
       setConns((cs) => [...cs.filter((c) => c.id !== conn.id), conn]);
       setDialog(null);
-      if (!was) openConsole(conn, "", false);
+      if (!was && stored.driver !== "mongodb") openConsole(conn, "", false);
       return { id: stored.id, error: null };
     } catch (e) {
       return { id: stored.id, error: errorMessage(e) };
@@ -300,7 +307,7 @@ export default function App() {
     );
   }
 
-  const icon = (t: Tab) => (t.kind === "table" ? PATHS.table : t.kind === "console" ? PATHS.console : t.kind === "diagram" ? PATHS.diagram : t.kind === "compare" ? PATHS.compare : PATHS.history);
+  const icon = (t: Tab) => (t.kind === "table" ? PATHS.table : t.kind === "console" ? PATHS.console : t.kind === "diagram" ? PATHS.diagram : t.kind === "compare" ? PATHS.compare : t.kind === "collection" ? PATHS.document : PATHS.history);
 
   return (
     <div className="app">
@@ -310,13 +317,13 @@ export default function App() {
           historyActive={activeTab?.kind === "history"}
           onHistory={openHistory}
           compareActive={activeTab?.kind === "compare"}
-          onCompare={activeConn ? () => openCompare(activeConn) : null}
+          onCompare={sqlConn ? () => openCompare(sqlConn) : null}
           diagramActive={activeTab?.kind === "diagram"}
           onDiagram={
-            activeConn
+            sqlConn
               ? () => {
-                  const s = activeTab?.kind === "table" || activeTab?.kind === "diagram" ? activeTab.schema : defaultSchema(activeConn.schema)?.name;
-                  if (s) openDiagram(activeConn, s);
+                  const s = activeTab?.kind === "table" || activeTab?.kind === "diagram" ? activeTab.schema : defaultSchema(sqlConn.schema)?.name;
+                  if (s) openDiagram(sqlConn, s);
                 }
               : null
           }
@@ -325,7 +332,14 @@ export default function App() {
           saved={saved}
           conns={conns}
           connecting={connecting}
-          activeTable={activeTab?.kind === "table" ? { connId: activeTab.connId, schema: activeTab.schema, table: activeTab.table } : null}
+          activeTable={
+            activeTab?.kind === "table"
+              ? { connId: activeTab.connId, schema: activeTab.schema, table: activeTab.table }
+              : activeTab?.kind === "collection"
+                ? { connId: activeTab.connId, schema: activeTab.database, table: activeTab.collection }
+                : null
+          }
+          onOpenCollection={openCollection}
           onOpenTable={openTable}
           onOpenDiagram={openDiagram}
           onCompare={openCompare}
@@ -378,12 +392,19 @@ export default function App() {
             if (t.kind === "compare") {
               return (
                 <div key={t.key} className="tab-pane" hidden={!active}>
-                  <CompareView conns={conns} initial={t.left} active={active} onStatus={setStatus} onOpenInEditor={(conn, sql) => openConsole(conn, sql, false)} />
+                  <CompareView conns={sqlConns} initial={t.left} active={active} onStatus={setStatus} onOpenInEditor={(conn, sql) => openConsole(conn, sql, false)} />
                 </div>
               );
             }
             const conn = conns.find((c) => c.id === t.connId);
             if (!conn) return null;
+            if (t.kind === "collection") {
+              return (
+                <div key={t.key} className="tab-pane" hidden={!active}>
+                  <CollectionView conn={conn} database={t.database} collection={t.collection} active={active} onStatus={setStatus} />
+                </div>
+              );
+            }
             if (t.kind === "console") {
               return (
                 <div key={t.key} className="tab-pane" hidden={!active}>
@@ -437,10 +458,10 @@ export default function App() {
           {!activeTab && (
             <div className="main-empty">
               <Icon d={PATHS.table} size={32} width={1.5} />
-              <strong>Open a table or a console</strong>
-              <span>Pick a table in the Database Explorer, or write SQL in a console.</span>
-              {activeConn && (
-                <button type="button" className="btn" onClick={() => openConsole(activeConn, "", false)}>
+              <strong>{sqlConn || !activeConn ? "Open a table or a console" : "Open a collection"}</strong>
+              <span>{sqlConn || !activeConn ? "Pick a table in the Database Explorer, or write SQL in a console." : "Pick a collection in the Database Explorer."}</span>
+              {sqlConn && (
+                <button type="button" className="btn" onClick={() => openConsole(sqlConn, "", false)}>
                   Open query console
                 </button>
               )}

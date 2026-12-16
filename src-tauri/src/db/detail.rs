@@ -224,6 +224,7 @@ impl Db {
             Db::Sqlite(p) => sqlite::table_detail(p, schema, table).await,
             Db::Postgres(p) => postgres::table_detail(p, schema, table).await,
             Db::MySql(p) => mysql::table_detail(p, schema, table).await,
+            Db::Mongo(_) => Err(crate::db::not_sql()),
         }
     }
 
@@ -237,6 +238,7 @@ impl Db {
             Db::Sqlite(p) => sqlite::table_ddl(p, schema, table, options).await,
             Db::Postgres(p) => postgres::table_ddl(p, schema, table, options).await,
             Db::MySql(p) => mysql::table_ddl(p, schema, table, options).await,
+            Db::Mongo(_) => Err(crate::db::not_sql()),
         }
     }
 
@@ -246,6 +248,7 @@ impl Db {
             Db::Sqlite(p) => sqlite::relations(p, schema).await,
             Db::Postgres(p) => postgres::relations(p, schema).await,
             Db::MySql(p) => mysql::relations(p, schema).await,
+            Db::Mongo(_) => Err(crate::db::not_sql()),
         }
     }
 
@@ -264,6 +267,7 @@ impl Db {
             Db::Sqlite(p) => sqlite::explain(p, sql).await,
             Db::Postgres(p) => postgres::explain(p, sql, analyze).await,
             Db::MySql(p) => mysql::explain(p, sql, analyze).await,
+            Db::Mongo(_) => Err(crate::db::not_sql()),
         }
     }
 }

@@ -17,6 +17,7 @@ export type Tab =
   | { key: string; kind: "diagram"; connId: string; schema: string; focus?: string; title: string }
   | { key: string; kind: "console"; connId: string; title: string; initialSql: string; autoRun?: boolean }
   | { key: string; kind: "compare"; title: string; left?: { connId: string; schema: string; table: string } }
+  | { key: string; kind: "collection"; connId: string; database: string; collection: string; title: string }
   | { key: string; kind: "history"; title: string };
 
 export interface Status {
@@ -31,4 +32,4 @@ export function connDetail(c: ConnectionConfig, sample = false): string {
   return `${c.host}:${c.port}${c.database ? "/" + c.database : ""}`;
 }
 
-export const DRIVER_LABEL = { sqlite: "SQLite", postgres: "PostgreSQL", mysql: "MySQL" } as const;
+export const DRIVER_LABEL = { sqlite: "SQLite", postgres: "PostgreSQL", mysql: "MySQL", mongodb: "MongoDB" } as const;

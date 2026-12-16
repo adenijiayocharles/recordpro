@@ -12,6 +12,8 @@ export interface TableInfo {
   name: string;
   kind: "table" | "view";
   columns: ColumnInfo[];
+  /** Rough number of documents in a MongoDB collection. */
+  documents?: number;
 }
 
 export interface SchemaInfo {
@@ -46,7 +48,7 @@ export interface Sort {
 
 // ---- saved data sources (mirrors src-tauri/src/config.rs) ----
 
-export type Driver = "sqlite" | "postgres" | "mysql";
+export type Driver = "sqlite" | "postgres" | "mysql" | "mongodb";
 export type SslMode = "disable" | "prefer" | "require" | "verify-ca" | "verify-full";
 export type SshAuth = "key" | "password" | "agent";
 
@@ -86,6 +88,8 @@ export interface ConnectionConfig {
     on_connect: string;
     /** Accepts a MySQL password over an unencrypted remote connection. */
     allow_insecure: boolean;
+    /** MongoDB database that holds the user; blank means `admin`. */
+    auth_source: string;
   };
 }
 
@@ -443,12 +447,34 @@ export const api = {
     invoke<ApplyReport>("import_apply", { id, schema, table, path, delimiter, mappings, options, oneTransaction }),
   compareTables: (left: CompareSide, right: CompareSide, key: string[], leftName: string, rightName: string) =>
     invoke<CompareResult>("compare_tables", { left, right, key, leftName, rightName }),
+  mongoFind: (id: string, request: FindRequest) => invoke<FindResult>("mongo_find", { id, request }),
   /** `console` pins one connection to that console, so BEGIN and SET last between runs. */
   runQuery: (id: string, sql: string, console?: string) => invoke<QueryRun>("run_query", { id, sql, console: console ?? null }),
   endSession: (id: string, console: string) => invoke<void>("end_session", { id, console }),
   historyList: (search: string | null, limit: number) => invoke<HistoryEntry[]>("history_list", { search, limit }),
   historyClear: () => invoke<void>("history_clear"),
 };
+
+// ---- MongoDB ----
+
+export interface FindRequest {
+  database: string;
+  collection: string;
+  /** Extended JSON objects; blank means none. */
+  filter: string;
+  sort: string;
+  project: string;
+  limit: number;
+  skip: number;
+}
+
+export interface FindResult {
+  /** Canonical Extended JSON; read it with `lib/ejson`. */
+  documents: unknown[];
+  matched: number | null;
+  truncated: boolean;
+  elapsed_ms: number;
+}
 
 /** A blank config for a driver, with that driver's usual port. */
 export function blankConfig(driver: Driver): ConnectionConfig {
@@ -458,7 +484,7 @@ export function blankConfig(driver: Driver): ConnectionConfig {
     driver,
     file: null,
     host: driver === "sqlite" ? "" : "localhost",
-    port: driver === "postgres" ? 5432 : driver === "mysql" ? 3306 : 0,
+    port: driver === "postgres" ? 5432 : driver === "mysql" ? 3306 : driver === "mongodb" ? 27017 : 0,
     database: "",
     user: driver === "postgres" ? "postgres" : driver === "mysql" ? "root" : "",
     ssl: { enabled: false, mode: "verify-full", ca_cert: null, client_cert: null, client_key: null },
@@ -473,6 +499,7 @@ export function blankConfig(driver: Driver): ConnectionConfig {
       keep_alive: false,
       on_connect: "",
       allow_insecure: false,
+      auth_source: "",
     },
   };
 }

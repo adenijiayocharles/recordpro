@@ -182,6 +182,7 @@ pub async fn schema(pool: &MySqlPool) -> AppResult<Schema> {
             name: tname,
             kind,
             columns: vec![],
+            documents: None,
         });
     }
     // The database in use appears even when it has no tables.
