@@ -121,74 +121,13 @@ pub struct Plan {
     pub summary: Vec<(String, String)>,
 }
 
-/// True when `sql` is exactly one statement: no `;` outside strings, quoted
-/// names and comments is followed by anything but blanks and comments. The
-/// plan commands prefix `EXPLAIN` to user text, so a second statement would
-/// otherwise ride along.
+/// True when `sql` cannot hold a second statement. `explain` sends user text in
+/// a form that runs several, and each database quotes text and comments
+/// differently, so nothing is parsed: any `;` other than a final one is refused,
+/// even inside a string.
 pub fn is_single_statement(sql: &str) -> bool {
-    let b: Vec<char> = sql.chars().collect();
-    let n = b.len();
-    let (mut i, mut ended) = (0, false);
-    while i < n {
-        let c = b[i];
-        let next = b.get(i + 1).copied();
-        if c == '-' && next == Some('-') {
-            while i < n && b[i] != '\n' {
-                i += 1;
-            }
-        } else if c == '/' && next == Some('*') {
-            i += 2;
-            while i + 1 < n && !(b[i] == '*' && b[i + 1] == '/') {
-                i += 1;
-            }
-            i += 2;
-        } else if c.is_whitespace() {
-            i += 1;
-        } else if ended {
-            return false;
-        } else if c == ';' {
-            ended = true;
-            i += 1;
-        } else if c == '\'' || c == '"' || c == '`' {
-            i += 1;
-            while i < n {
-                if b[i] == '\\' && c == '\'' {
-                    i += 2;
-                } else if b[i] == c {
-                    if b.get(i + 1) == Some(&c) {
-                        i += 2;
-                    } else {
-                        break;
-                    }
-                } else {
-                    i += 1;
-                }
-            }
-            i += 1;
-        } else if c == '$' {
-            // Dollar-quoted block: $tag$ ... $tag$
-            let mut j = i + 1;
-            while j < n && (b[j].is_alphanumeric() || b[j] == '_') {
-                j += 1;
-            }
-            if j < n && b[j] == '$' {
-                let tag = &b[i..=j];
-                let mut k = j + 1;
-                while k + tag.len() <= n && &b[k..k + tag.len()] != tag {
-                    k += 1;
-                }
-                if k + tag.len() > n {
-                    return true; // unterminated: the server will reject it anyway
-                }
-                i = k + tag.len();
-            } else {
-                i += 1;
-            }
-        } else {
-            i += 1;
-        }
-    }
-    true
+    let body = sql.trim_end();
+    !body.strip_suffix(';').unwrap_or(body).contains(';')
 }
 
 /// The first word of a statement after comments and parentheses, upper-cased.
@@ -255,7 +194,7 @@ impl Db {
     pub async fn explain(&self, sql: &str, analyze: bool) -> AppResult<Plan> {
         if !is_single_statement(sql) {
             return Err(AppError::Invalid(
-                "Explain works on one statement at a time".into(),
+                "Explain works on one statement at a time, with no ';' except at the end".into(),
             ));
         }
         if analyze && !is_safe_to_analyze(sql) {
@@ -273,13 +212,9 @@ impl Db {
 }
 
 /// Whether a later page of this statement's rows may be fetched by running it
-/// again: a plain read with no second statement behind it. Each database quotes
-/// text and comments differently, so rather than parse those, any `;` other than
-/// a final one rules paging out, even inside a string.
+/// again: the same plain read that is safe to run for timing.
 pub fn can_page(sql: &str) -> bool {
-    let body = sql.trim_end();
-    let body = body.strip_suffix(';').unwrap_or(body);
-    !body.contains(';') && is_safe_to_analyze(body)
+    is_safe_to_analyze(sql)
 }
 
 #[cfg(test)]
@@ -287,22 +222,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_statement_with_or_without_a_trailing_semicolon() {
-        assert!(is_single_statement("SELECT 1"));
-        assert!(is_single_statement("SELECT 1;"));
-        assert!(is_single_statement("SELECT 1;  -- done\n /* c */ "));
-        assert!(is_single_statement("SELECT ';' , \";\", `;`; "));
-        assert!(is_single_statement("SELECT 'it''s;' -- ; x"));
-        assert!(is_single_statement("SELECT $a$ ; $a$, $$;$$;"));
-        assert!(is_single_statement("/* ; */ SELECT 1"));
-    }
-
-    #[test]
-    fn a_second_statement_is_caught() {
-        assert!(!is_single_statement("SELECT 1; DROP TABLE t"));
-        assert!(!is_single_statement("SELECT 1;SELECT 2;"));
-        assert!(!is_single_statement("SELECT 1; -- x\n DELETE FROM t"));
-        assert!(!is_single_statement("SELECT 'a'; SELECT '😀'"));
+    fn only_a_final_semicolon_is_allowed() {
+        for ok in [
+            "SELECT 1",
+            "SELECT 1;",
+            "SELECT 1 ;\n  ",
+            "/* c */ SELECT 'a'",
+        ] {
+            assert!(is_single_statement(ok), "{ok}");
+        }
+        for sql in [
+            "SELECT 1; DROP TABLE t",
+            "SELECT 1;SELECT 2;",
+            "SELECT 1; -- x\n DELETE FROM t",
+            "SELECT ';'",
+            // Writes that only one database's quoting rules reveal.
+            r"SELECT 'a\'; COMMIT; DELETE FROM t; --'",
+            "SELECT 1 # '\n; COMMIT; DELETE FROM t",
+            "SELECT 1 /* /* */ ' */ ; COMMIT; DELETE FROM t; --'",
+        ] {
+            assert!(!is_single_statement(sql), "{sql}");
+        }
     }
 
     #[test]
