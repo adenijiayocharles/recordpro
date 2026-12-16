@@ -189,15 +189,24 @@ pub async fn run(
     sql: &str,
     fetch_size: usize,
 ) -> Result<QueryResult, QueryError> {
-    let started = Instant::now();
-    // SQLite's "rows changed" figure is per connection and survives the
-    // statement, so a CREATE would report the previous UPDATE's count. Pin one
-    // connection and count the difference in `total_changes()` instead.
     let mut conn = pool
         .acquire()
         .await
         .map_err(|e| QueryError::plain(e.to_string()))?;
-    let before = total_changes(&mut conn).await;
+    run_on(&mut conn, sql, fetch_size).await
+}
+
+/// Run on one given connection, so a pinned session keeps its transaction.
+pub async fn run_on(
+    conn: &mut sqlx::SqliteConnection,
+    sql: &str,
+    fetch_size: usize,
+) -> Result<QueryResult, QueryError> {
+    let started = Instant::now();
+    // SQLite's "rows changed" figure is per connection and survives the
+    // statement, so a CREATE would report the previous UPDATE's count. Pin one
+    // connection and count the difference in `total_changes()` instead.
+    let before = total_changes(conn).await;
     let statement = AssertSqlSafe(sql.to_string());
     let mut stream = sqlx::raw_sql(statement).fetch_many(&mut *conn);
 
@@ -233,16 +242,15 @@ pub async fn run(
     }
     drop(stream);
     if saw_result {
-        let after = total_changes(&mut conn).await;
+        let after = total_changes(conn).await;
         affected = Some(after.saturating_sub(before) as u64);
     }
-    drop(conn);
 
     // A SELECT that matched nothing produced no row to read the columns from.
     if columns.is_empty()
         && rows.is_empty()
         && saw_result
-        && let Ok(described) = pool
+        && let Ok(described) = (&mut *conn)
             .prepare(AssertSqlSafe(sql.to_string()).into_sql_str())
             .await
     {

@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ExportDialog } from "./ExportDialog";
 import { DataGrid } from "./DataGrid";
 import { Icon, PATHS } from "./Icon";
 import { SqlEditor, type EditorError } from "./SqlEditor";
-import { api, errorMessage, type ColumnInfo, type QueryError, type QueryResult } from "../lib/api";
+import { PlanView } from "./PlanView";
+import { api, errorMessage, type ColumnInfo, type Plan, type QueryError, type QueryResult } from "../lib/api";
 import { describeColumn } from "../lib/columnKind";
 import { statementAt } from "../lib/sql";
+import { countNodes } from "../lib/schemaTools";
 import type { Conn, Status } from "../lib/types";
 
 interface Props {
@@ -16,6 +19,9 @@ interface Props {
   onSql: (sql: string) => void;
   onStatus: (status: Status) => void;
   onOpenHistory: () => void;
+  /** Names this console's pinned connection. */
+  session: string;
+  onOpenInEditor: (sql: string) => void;
   /** Gives the header's Run button a way in. */
   registerRun: (run: (() => void) | null) => void;
 }
@@ -45,12 +51,14 @@ function uniqueColumns(columns: ColumnInfo[]): ColumnInfo[] {
   });
 }
 
-export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus, onOpenHistory, registerRun }: Props) {
+export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus, onOpenHistory, session, onOpenInEditor, registerRun }: Props) {
   const [outcome, setOutcome] = useState<Outcome>({ kind: "none" });
   const [editorError, setEditorError] = useState<EditorError | null>(null);
   const [log, setLog] = useState<LogLine[]>([]);
-  const [tab, setTab] = useState<"result" | "output">("result");
+  const [tab, setTab] = useState<"result" | "output" | "plan">("result");
+  const [plan, setPlan] = useState<{ kind: "none" } | { kind: "running" } | { kind: "ok"; plan: Plan; sql: string; at: number } | { kind: "error"; message: string }>({ kind: "none" });
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
+  const [exporting, setExporting] = useState(false);
   const doc = useRef(initialSql);
   const runs = useRef(0);
 
@@ -62,7 +70,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
       setSelected(null);
       let line: LogLine;
       try {
-        const r = await api.runQuery(conn.id, text);
+        const r = await api.runQuery(conn.id, text, session);
         if (id !== runs.current) return;
         const first = text.trim().split(/\s+/).slice(0, 8).join(" ");
         if (r.status === "ok") {
@@ -88,7 +96,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
       }
       setLog((l) => [...l, line]);
     },
-    [conn.id],
+    [conn.id, session],
   );
 
   // The header's Run button runs the statement under the caret, like ⌘↵.
@@ -118,12 +126,35 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
   useEffect(() => {
     if (!active) return;
     let rows: string | undefined;
-    if (outcome.kind === "ok") {
+    if (tab === "plan") {
+      if (plan.kind === "ok") rows = `${countNodes(plan.plan.root)} plan nodes · Ran ${clock(new Date(plan.at)).slice(0, 5)}`;
+    } else if (outcome.kind === "ok") {
       const r = outcome.result;
       rows = r.affected != null ? `${fmt(r.affected)} rows affected` : `${fmt(r.rows.length)} rows · ${fmt(r.elapsed_ms)} ms`;
     }
     onStatus({ rows, column: selected ? describeColumn(selected) : undefined });
-  }, [active, onStatus, outcome, selected]);
+  }, [active, onStatus, outcome, selected, tab, plan]);
+
+  // Plans the statement under the caret. Analyze runs it, so the server only allows that for a plain SELECT.
+  const explain = useCallback(
+    async (analyze: boolean) => {
+      const text = doc.current;
+      const span = statementAt(text, text.length);
+      setTab("plan");
+      if (!span) {
+        setPlan({ kind: "error", message: "Write a statement to explain." });
+        return;
+      }
+      const sql = text.slice(span.from, span.to);
+      setPlan({ kind: "running" });
+      try {
+        setPlan({ kind: "ok", plan: await api.explainQuery(conn.id, sql, analyze), sql, at: Date.now() });
+      } catch (e) {
+        setPlan({ kind: "error", message: errorMessage(e) });
+      }
+    },
+    [conn.id],
+  );
 
   const columns = useMemo(() => (outcome.kind === "ok" ? uniqueColumns(outcome.result.columns) : []), [outcome]);
 
@@ -158,9 +189,9 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
               Output
               {log.some((l) => !l.ok) && <span className="pill-dot" aria-label="has errors" />}
             </button>
-            <span role="tab" aria-selected="false" aria-disabled="true" className="seg" title="Explain plan arrives in phase 3">
+            <button type="button" role="tab" aria-selected={tab === "plan"} className={"seg" + (tab === "plan" ? " active" : "")} onClick={() => (plan.kind === "none" ? void explain(false) : setTab("plan"))}>
               Explain plan
-            </span>
+            </button>
             <button type="button" role="tab" aria-selected="false" className="seg" onClick={onOpenHistory}>
               History
             </button>
@@ -174,12 +205,46 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
                 : `${fmt(outcome.result.rows.length)} rows · ${fmt(outcome.result.elapsed_ms)} ms · ${outcome.result.truncated ? "More rows not fetched" : "Done"}`)}
             {outcome.kind === "error" && <span className="err-text">Failed</span>}
           </span>
-          <button type="button" className="btn small" disabled title="Export arrives in phase 3">
+          <button
+            type="button"
+            className="btn small"
+            disabled={outcome.kind !== "ok" || outcome.result.columns.length === 0}
+            title={outcome.kind === "ok" && outcome.result.columns.length > 0 ? undefined : "Run a query that returns rows first"}
+            onClick={() => setExporting(true)}
+          >
             Export
           </button>
         </div>
 
-        {tab === "output" ? (
+        {tab === "plan" ? (
+          <div className="plan-wrap">
+            <div className="plan-actions">
+              <button type="button" className="btn small" onClick={() => void explain(false)} disabled={plan.kind === "running"}>
+                Explain
+              </button>
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => void explain(true)}
+                disabled={plan.kind === "running" || conn.config.driver === "sqlite"}
+                title={conn.config.driver === "sqlite" ? "SQLite cannot time a statement" : "Runs the statement to time it. Only plain SELECTs are allowed."}
+              >
+                Analyze
+              </button>
+            </div>
+            {plan.kind === "running" ? (
+              <p className="results-empty">Planning…</p>
+            ) : plan.kind === "error" ? (
+              <div className="banner error plan-error" role="alert">
+                {plan.message}
+              </div>
+            ) : plan.kind === "ok" ? (
+              <PlanView plan={plan.plan} sql={plan.sql} driver={conn.config.driver} onOpenInEditor={onOpenInEditor} />
+            ) : (
+              <p className="results-empty">Choose Explain to see how the database would run the statement under the cursor.</p>
+            )}
+          </div>
+        ) : tab === "output" ? (
           <div className="output-log" role="log" aria-label="Output">
             {log.length === 0 ? (
               <p className="results-empty">Nothing has run yet.</p>
@@ -227,6 +292,13 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
           </div>
         )}
       </section>
+      {exporting && outcome.kind === "ok" && (
+        <ExportDialog
+          conn={conn}
+          source={{ kind: "rows", name: "result", label: "this result", columns: uniqueColumns(outcome.result.columns).map((c) => c.name), rows: outcome.result.rows }}
+          onClose={() => setExporting(false)}
+        />
+      )}
     </div>
   );
 }

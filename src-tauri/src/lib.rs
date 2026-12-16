@@ -1,8 +1,11 @@
 mod commands;
+mod compare;
 mod config;
 mod db;
 mod error;
+mod export;
 mod history;
+mod import;
 mod secrets;
 mod state;
 mod store;
@@ -45,6 +48,24 @@ pub fn run() {
             commands::disconnect,
             commands::get_schema,
             commands::table_page,
+            commands::table_detail,
+            commands::table_ddl,
+            commands::schema_relations,
+            commands::explain_query,
+            commands::end_session,
+            commands::export_table,
+            commands::export_rows,
+            commands::export_preview,
+            commands::save_text,
+            commands::import_inspect,
+            commands::import_sample,
+            commands::import_apply,
+            commands::compare_tables,
+            commands::preview_edits,
+            commands::apply_edits,
+            commands::edit_current_rows,
+            commands::preview_changes,
+            commands::apply_changes,
             commands::run_query,
             commands::history_list,
             commands::history_clear,

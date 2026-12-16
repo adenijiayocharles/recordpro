@@ -30,6 +30,7 @@ uuid = { version = "1.29.3", features = ["v4"] }
 futures-util = "0.3.34"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 keyring = "4.2.0"
+csv = "1.4.0"
 
 # Keep target/ small: line tables only for our code, no debug info for dependencies.
 [profile.dev]

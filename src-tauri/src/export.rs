@@ -1,0 +1,533 @@
+//! Writing rows out as CSV, TSV, JSON, SQL INSERT statements or a Markdown
+//! table. Formatting is pure (and tested); files are written by `write_file`.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::config::Driver;
+use crate::db::change::{literal, q};
+use crate::error::{AppError, AppResult};
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Format {
+    Csv,
+    Tsv,
+    Json,
+    SqlInsert,
+    Markdown,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Quoting {
+    WhenNeeded,
+    Always,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Encoding {
+    Utf8,
+    Utf8Bom,
+    Latin1,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExportOptions {
+    pub format: Format,
+    /// CSV only: one character.
+    #[serde(default = "comma")]
+    pub delimiter: String,
+    #[serde(default = "when_needed")]
+    pub quoting: Quoting,
+    /// Text written for NULL in CSV, TSV and Markdown.
+    #[serde(default)]
+    pub null_text: String,
+    #[serde(default = "utf8")]
+    pub encoding: Encoding,
+    #[serde(default = "yes")]
+    pub header: bool,
+    /// CSV and TSV: a text cell that starts with `=`, `+`, `-`, `@`, a tab or a
+    /// carriage return gets a leading `'`, so a spreadsheet shows it as text
+    /// instead of running it as a formula. Plain numbers are left alone.
+    #[serde(default = "yes")]
+    pub guard_formulas: bool,
+}
+
+fn comma() -> String {
+    ",".into()
+}
+fn when_needed() -> Quoting {
+    Quoting::WhenNeeded
+}
+fn utf8() -> Encoding {
+    Encoding::Utf8
+}
+fn yes() -> bool {
+    true
+}
+
+/// Writes one export a chunk at a time: `begin`, then `rows` as often as needed, then `end`.
+pub struct Exporter {
+    opts: ExportOptions,
+    columns: Vec<String>,
+    driver: Driver,
+    /// `schema.table`, already quoted, for SQL INSERT.
+    table: String,
+    delimiter: char,
+    wrote_row: bool,
+}
+
+fn text_of(v: &Value) -> Option<String> {
+    match v {
+        Value::Null => None,
+        Value::String(s) => Some(s.clone()),
+        other => Some(other.to_string()),
+    }
+}
+
+impl Exporter {
+    pub fn new(
+        opts: ExportOptions,
+        columns: Vec<String>,
+        driver: Driver,
+        table: String,
+    ) -> AppResult<Self> {
+        let delimiter = match opts.format {
+            Format::Tsv => '\t',
+            _ => {
+                let mut it = opts.delimiter.chars();
+                match (it.next(), it.next()) {
+                    (Some(c), None) if c != '"' && c != '\n' && c != '\r' => c,
+                    _ => {
+                        return Err(AppError::Invalid(
+                            "The delimiter must be one character, other than a quote or a line break"
+                                .into(),
+                        ));
+                    }
+                }
+            }
+        };
+        Ok(Self {
+            opts,
+            columns,
+            driver,
+            table,
+            delimiter,
+            wrote_row: false,
+        })
+    }
+
+    fn field(&self, text: &str) -> String {
+        let guarded;
+        let text = if self.opts.guard_formulas && is_formula_like(text) {
+            guarded = format!("'{text}");
+            guarded.as_str()
+        } else {
+            text
+        };
+        let needs = text.contains(self.delimiter)
+            || text.contains('"')
+            || text.contains('\n')
+            || text.contains('\r');
+        match self.opts.quoting {
+            Quoting::Never => text.to_string(),
+            Quoting::Always => format!("\"{}\"", text.replace('"', "\"\"")),
+            Quoting::WhenNeeded if needs => format!("\"{}\"", text.replace('"', "\"\"")),
+            Quoting::WhenNeeded => text.to_string(),
+        }
+    }
+
+    fn delimited_line(&self, cells: impl Iterator<Item = String>) -> String {
+        let d = self.delimiter.to_string();
+        let mut line = cells.collect::<Vec<_>>().join(&d);
+        line.push('\n');
+        line
+    }
+
+    pub fn begin(&self) -> String {
+        match self.opts.format {
+            Format::Csv | Format::Tsv if self.opts.header => {
+                self.delimited_line(self.columns.iter().map(|c| self.field(c)))
+            }
+            Format::Json => "[".into(),
+            Format::Markdown if self.opts.header => {
+                let head = self
+                    .columns
+                    .iter()
+                    .map(|c| md(c))
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                let rule = self
+                    .columns
+                    .iter()
+                    .map(|_| "---")
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                format!("| {head} |\n| {rule} |\n")
+            }
+            _ => String::new(),
+        }
+    }
+
+    pub fn rows(&mut self, rows: &[Vec<Value>]) -> String {
+        let mut out = String::new();
+        for row in rows {
+            match self.opts.format {
+                Format::Csv | Format::Tsv => {
+                    out.push_str(&self.delimited_line(row.iter().map(|v| match text_of(v) {
+                        None => self.opts.null_text.clone(),
+                        Some(t) => self.field(&t),
+                    })));
+                }
+                Format::Json => {
+                    let object: serde_json::Map<String, Value> = self
+                        .columns
+                        .iter()
+                        .cloned()
+                        .zip(row.iter().cloned())
+                        .collect();
+                    out.push_str(if self.wrote_row { ",\n  " } else { "\n  " });
+                    out.push_str(&serde_json::to_string(&object).unwrap_or_else(|_| "{}".into()));
+                }
+                Format::SqlInsert => {
+                    let names = self
+                        .columns
+                        .iter()
+                        .map(|c| q(self.driver, c))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let values = row
+                        .iter()
+                        .map(|v| self.sql_value(v))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    out.push_str(&format!(
+                        "INSERT INTO {} ({names}) VALUES ({values});\n",
+                        self.table
+                    ));
+                }
+                Format::Markdown => {
+                    let cells = row
+                        .iter()
+                        .map(|v| md(&text_of(v).unwrap_or_else(|| self.opts.null_text.clone())))
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    out.push_str(&format!("| {cells} |\n"));
+                }
+            }
+            self.wrote_row = true;
+        }
+        out
+    }
+
+    pub fn end(&self) -> String {
+        match self.opts.format {
+            Format::Json if self.wrote_row => "\n]\n".into(),
+            Format::Json => "]\n".into(),
+            _ => String::new(),
+        }
+    }
+
+    fn sql_value(&self, v: &Value) -> String {
+        match v {
+            Value::Null => "NULL".into(),
+            Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
+            Value::Number(n) => n.to_string(),
+            Value::String(s) => literal(self.driver, &s.replace('\0', "")),
+            other => literal(self.driver, &other.to_string()),
+        }
+    }
+}
+
+/// Starts the way a spreadsheet formula does, and is not just a number.
+fn is_formula_like(text: &str) -> bool {
+    text.starts_with(['=', '+', '-', '@', '\t', '\r']) && text.trim().parse::<f64>().is_err()
+}
+
+/// A Markdown table cell: the pipe and line breaks would end it.
+fn md(text: &str) -> String {
+    text.replace('|', "\\|")
+        .replace("\r\n", "<br>")
+        .replace(['\n', '\r'], "<br>")
+}
+
+/// The text as bytes in the chosen encoding. Latin-1 cannot hold every character: those become `?`.
+pub fn encode(text: &str, encoding: Encoding) -> Vec<u8> {
+    match encoding {
+        Encoding::Utf8 => text.as_bytes().to_vec(),
+        Encoding::Utf8Bom => {
+            let mut out = vec![0xEF, 0xBB, 0xBF];
+            out.extend_from_slice(text.as_bytes());
+            out
+        }
+        Encoding::Latin1 => text
+            .chars()
+            .map(|c| u8::try_from(c as u32).unwrap_or(b'?'))
+            .collect(),
+    }
+}
+
+/// `~` and `~/` at the start of a path mean the home folder.
+pub fn expand_path(path: &str) -> PathBuf {
+    let path = path.trim();
+    let rest = if path == "~" {
+        Some("")
+    } else {
+        path.strip_prefix("~/")
+    };
+    if let Some(rest) = rest
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return Path::new(&home).join(rest);
+    }
+    PathBuf::from(path)
+}
+
+/// Write a file the user named. It must be an absolute path in a folder that
+/// exists, and an existing file is only replaced when `overwrite` says so. The
+/// bytes go to a temporary file first, so a failure never leaves half a file.
+pub fn write_file(path: &str, bytes: &[u8], overwrite: bool) -> AppResult<PathBuf> {
+    let target = expand_path(path);
+    if path.trim().is_empty() || !target.is_absolute() {
+        return Err(AppError::Invalid(
+            "Give the full path of the file, such as ~/Exports/data.csv".into(),
+        ));
+    }
+    let Some(name) = target.file_name() else {
+        return Err(AppError::Invalid("The path does not name a file".into()));
+    };
+    let dir = target
+        .parent()
+        .filter(|d| d.is_dir())
+        .ok_or_else(|| AppError::Invalid("That folder does not exist".into()))?;
+    if target.is_dir() {
+        return Err(AppError::Invalid("That path is a folder".into()));
+    }
+    if target.exists() && !overwrite {
+        return Err(AppError::Invalid(format!(
+            "{} already exists",
+            target.display()
+        )));
+    }
+    // A random name, created only if nothing is there (and so never through a
+    // symlink someone left behind), then moved over the target.
+    let tmp = dir.join(format!(
+        ".{}.{}.part",
+        name.to_string_lossy(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| AppError::Invalid(format!("Could not write the file: {e}")))?;
+        if let Err(e) = file.write_all(bytes) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(AppError::Invalid(format!("Could not write the file: {e}")));
+        }
+    }
+    if let Err(e) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(AppError::Invalid(format!("Could not write the file: {e}")));
+    }
+    Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn opts(format: Format) -> ExportOptions {
+        ExportOptions {
+            format,
+            delimiter: ",".into(),
+            quoting: Quoting::WhenNeeded,
+            null_text: String::new(),
+            encoding: Encoding::Utf8,
+            header: true,
+            guard_formulas: false,
+        }
+    }
+    fn render(o: ExportOptions, rows: Vec<Vec<Value>>) -> String {
+        let mut e = Exporter::new(
+            o,
+            vec!["id".into(), "name".into()],
+            Driver::Postgres,
+            "public.t".into(),
+        )
+        .unwrap();
+        let mut s = e.begin();
+        s.push_str(&e.rows(&rows));
+        s.push_str(&e.end());
+        s
+    }
+    fn data() -> Vec<Vec<Value>> {
+        vec![
+            vec![json!(1), json!("Halden & Co.")],
+            vec![json!("2"), json!("say \"hi\", ok")],
+            vec![json!(3), Value::Null],
+        ]
+    }
+
+    #[test]
+    fn csv_quotes_only_when_needed_and_writes_nulls_as_asked() {
+        let mut o = opts(Format::Csv);
+        o.null_text = "NULL".into();
+        assert_eq!(
+            render(o.clone(), data()),
+            "id,name\n1,Halden & Co.\n2,\"say \"\"hi\"\", ok\"\n3,NULL\n"
+        );
+        o.quoting = Quoting::Always;
+        assert!(render(o.clone(), data()).starts_with("\"id\",\"name\"\n\"1\",\"Halden & Co.\"\n"));
+        o.quoting = Quoting::Never;
+        assert!(render(o.clone(), data()).contains("2,say \"hi\", ok\n"));
+        o.header = false;
+        assert!(render(o, data()).starts_with("1,"));
+    }
+
+    #[test]
+    fn formula_looking_cells_are_made_text_but_numbers_are_not() {
+        let mut o = opts(Format::Csv);
+        o.guard_formulas = true;
+        let rows = vec![
+            vec![json!("=SUM(A1:A9)"), json!("+1 555")],
+            vec![json!("-5"), json!("@cmd")],
+            vec![json!("-5.5e3"), json!("\tx")],
+            vec![json!("plain"), json!("a=b")],
+        ];
+        assert_eq!(
+            render(o.clone(), rows.clone()),
+            "id,name\n'=SUM(A1:A9),'+1 555\n-5,'@cmd\n-5.5e3,'\tx\nplain,a=b\n"
+        );
+        o.guard_formulas = false;
+        assert!(render(o, rows).contains("\n=SUM(A1:A9),+1 555\n"));
+        // The header row is guarded too.
+        let mut o = opts(Format::Csv);
+        o.guard_formulas = true;
+        let mut e = Exporter::new(o, vec!["=evil".into()], Driver::Sqlite, String::new()).unwrap();
+        assert_eq!(e.begin(), "'=evil\n");
+        assert_eq!(e.rows(&[]), "");
+    }
+
+    #[test]
+    fn delimiter_must_be_one_safe_character() {
+        let mut o = opts(Format::Csv);
+        o.delimiter = ";".into();
+        assert!(render(o.clone(), vec![vec![json!("a;b"), json!(1)]]).contains("\"a;b\";1"));
+        for bad in ["", ",,", "\"", "\n"] {
+            o.delimiter = bad.into();
+            assert!(
+                Exporter::new(o.clone(), vec![], Driver::Sqlite, String::new()).is_err(),
+                "{bad:?}"
+            );
+        }
+        let tsv = render(opts(Format::Tsv), vec![vec![json!("a\tb"), json!("c")]]);
+        assert_eq!(tsv, "id\tname\n\"a\tb\"\tc\n");
+    }
+
+    #[test]
+    fn json_is_an_array_of_objects() {
+        assert_eq!(
+            render(opts(Format::Json), data()),
+            "[\n  {\"id\":1,\"name\":\"Halden & Co.\"},\n  {\"id\":\"2\",\"name\":\"say \\\"hi\\\", ok\"},\n  {\"id\":3,\"name\":null}\n]\n"
+        );
+        assert_eq!(render(opts(Format::Json), vec![]), "[]\n");
+        let parsed: Value = serde_json::from_str(&render(opts(Format::Json), data())).unwrap();
+        assert_eq!(parsed.as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn sql_insert_escapes_per_dialect() {
+        let rows = vec![
+            vec![json!(1), json!("it's a \\ test")],
+            vec![json!(2), Value::Null],
+        ];
+        let cols = || vec!["id".to_string(), "name".to_string()];
+        let mut pg = Exporter::new(
+            opts(Format::SqlInsert),
+            cols(),
+            Driver::Postgres,
+            "public.t".into(),
+        )
+        .unwrap();
+        assert_eq!(
+            pg.rows(&rows),
+            "INSERT INTO public.t (id, name) VALUES (1, E'it''s a \\\\ test');\nINSERT INTO public.t (id, name) VALUES (2, NULL);\n"
+        );
+        let mut my = Exporter::new(
+            opts(Format::SqlInsert),
+            cols(),
+            Driver::Mysql,
+            "`db`.`t`".into(),
+        )
+        .unwrap();
+        assert!(
+            my.rows(&rows).starts_with(
+                "INSERT INTO `db`.`t` (`id`, `name`) VALUES (1, 'it''s a \\\\ test');"
+            )
+        );
+        assert_eq!(pg.begin(), "", "no header line in SQL");
+    }
+
+    #[test]
+    fn markdown_escapes_pipes_and_line_breaks() {
+        let out = render(
+            opts(Format::Markdown),
+            vec![vec![json!(1), json!("a|b\nc")]],
+        );
+        assert_eq!(out, "| id | name |\n| --- | --- |\n| 1 | a\\|b<br>c |\n");
+    }
+
+    #[test]
+    fn encodings() {
+        assert_eq!(encode("é", Encoding::Utf8), [0xC3, 0xA9]);
+        assert_eq!(
+            encode("é", Encoding::Utf8Bom),
+            [0xEF, 0xBB, 0xBF, 0xC3, 0xA9]
+        );
+        assert_eq!(encode("é€", Encoding::Latin1), [0xE9, b'?']);
+    }
+
+    #[test]
+    fn writes_files_safely() {
+        let dir = std::env::temp_dir().join(format!("rp-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("out.csv");
+        let path = file.to_string_lossy().to_string();
+        assert_eq!(write_file(&path, b"a", false).unwrap(), file);
+        assert!(
+            write_file(&path, b"b", false)
+                .unwrap_err()
+                .to_string()
+                .contains("already exists")
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), b"a");
+        write_file(&path, b"c", true).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"c");
+        assert!(
+            std::fs::read_dir(&dir).unwrap().count() == 1,
+            "no temporary file is left behind"
+        );
+        assert!(
+            write_file(&dir.to_string_lossy(), b"x", true).is_err(),
+            "a folder"
+        );
+        assert!(write_file("relative.csv", b"x", true).is_err());
+        assert!(
+            write_file(&dir.join("missing/x.csv").to_string_lossy(), b"x", true)
+                .unwrap_err()
+                .to_string()
+                .contains("folder")
+        );
+        assert!(write_file("", b"x", true).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

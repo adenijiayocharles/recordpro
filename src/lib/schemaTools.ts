@@ -1,0 +1,290 @@
+import type { ColumnInfo, ForeignKey, PlanNode, TableInfo } from "./api";
+
+/**
+ * The `-- schema.table · generated today HH:MM` line. Names are database
+ * content and may hold a newline, which would end the comment and leave the
+ * rest of the name as live SQL once the text is copied or opened in an editor.
+ * Every control and line-separator character becomes a space.
+ */
+export function ddlHeader(schema: string, table: string, clock: string): string {
+  const safe = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ");
+  return `-- ${safe(schema)}.${safe(table)} · generated today ${clock}`;
+}
+
+export function countNodes(node: PlanNode | null): number {
+  return node ? 1 + node.children.reduce((n, c) => n + countNodes(c), 0) : 0;
+}
+
+/** 1,536 B → "1.5 KB". Sizes in the structure view are estimates, so one decimal is plenty. */
+export function formatBytes(n: number | null | undefined): string {
+  if (n == null) return "—";
+  if (n < 1024) return `${n} B`;
+  const units = ["kB", "MB", "GB", "TB"];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
+
+export function formatMs(ms: number | null | undefined): string {
+  if (ms == null) return "—";
+  if (ms < 1) return `${ms.toFixed(2)} ms`;
+  if (ms < 1000) return `${ms.toFixed(1)} ms`;
+  return `${(ms / 1000).toFixed(2)} s`;
+}
+
+// ---- DDL highlighting ----
+
+export type TokenKind = "kw" | "str" | "num" | "ident" | "comment" | "type" | "plain";
+export interface Token {
+  text: string;
+  kind: TokenKind;
+}
+
+const KEYWORDS = new Set(
+  (
+    "ALTER TABLE ADD COLUMN CREATE INDEX UNIQUE VIEW MATERIALIZED AS ON USING PRIMARY KEY FOREIGN REFERENCES CONSTRAINT CHECK DEFAULT NOT NULL " +
+    "GENERATED ALWAYS BY IDENTITY STORED COMMENT IS IF EXISTS CASCADE RESTRICT SET NO ACTION DELETE UPDATE AND OR IN SELECT FROM WHERE JOIN " +
+    "DROP CONCURRENTLY AUTO_INCREMENT ENGINE CHARSET COLLATE ROWID WITHOUT TEMPORARY TEMP VIRTUAL"
+  ).split(" "),
+);
+
+const TYPES = new Set(
+  "bigint int integer smallint tinyint mediumint text varchar char character numeric decimal real double float boolean bool date time timestamp timestamptz interval json jsonb uuid bytea blob serial bigserial smallserial money varying".split(" "),
+);
+
+/** Splits one line of SQL for colouring. Not a parser: only to tell keywords, strings and names apart. */
+export function tokenize(line: string): Token[] {
+  const out: Token[] = [];
+  const push = (text: string, kind: TokenKind) => {
+    const last = out[out.length - 1];
+    if (last && last.kind === kind && kind === "plain") last.text += text;
+    else out.push({ text, kind });
+  };
+  let i = 0;
+  while (i < line.length) {
+    const c = line[i];
+    if (c === "-" && line[i + 1] === "-") {
+      push(line.slice(i), "comment");
+      break;
+    }
+    if (c === "'") {
+      let j = i + 1;
+      while (j < line.length) {
+        if (line[j] === "'" && line[j + 1] === "'") j += 2;
+        else if (line[j] === "'") break;
+        else j++;
+      }
+      push(line.slice(i, j + 1), "str");
+      i = j + 1;
+    } else if (c === '"' || c === "`") {
+      const j = line.indexOf(c, i + 1);
+      const end = j === -1 ? line.length : j + 1;
+      push(line.slice(i, end), "ident");
+      i = end;
+    } else if (/[0-9]/.test(c) && !/[A-Za-z0-9_$]/.test(line[i - 1] ?? " ")) {
+      const m = /^[0-9]+(\.[0-9]+)?/.exec(line.slice(i))!;
+      push(m[0], "num");
+      i += m[0].length;
+    } else if (/[A-Za-z_]/.test(c)) {
+      const m = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(line.slice(i))!;
+      const word = m[0];
+      const upper = word.toUpperCase();
+      // A word that is not a keyword is a type or a function when it is a known type or is called: varchar(255), now().
+      const isType = !KEYWORDS.has(upper) && (TYPES.has(word.toLowerCase()) || line[i + word.length] === "(");
+      push(word, KEYWORDS.has(upper) ? "kw" : isType ? "type" : "plain");
+      i += word.length;
+    } else {
+      push(c, "plain");
+      i++;
+    }
+  }
+  return out;
+}
+
+// ---- schema diagram ----
+
+export const CARD_W = 240;
+export const CARD_HEAD = 34;
+export const ROW_H = 22;
+const GAP_X = 120;
+const GAP_Y = 48;
+const MAX_ROWS = 12;
+
+export interface Card {
+  name: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** Columns drawn: keys first, then the rest, cut at MAX_ROWS. */
+  rows: (ColumnInfo & { unique: boolean })[];
+  hidden: number;
+  view: boolean;
+}
+
+export interface Edge {
+  from: string;
+  to: string;
+  /** y of the foreign-key column row on the child card, and of the parent's key row. */
+  fromY: number;
+  toY: number;
+  name: string;
+}
+
+export interface Layout {
+  cards: Card[];
+  edges: Edge[];
+  width: number;
+  height: number;
+}
+
+/**
+ * Tables with no outgoing foreign key go in the first column, and each table
+ * sits one column to the right of the furthest table it points at, so
+ * arrows mostly run one way. Cycles and self references are ignored for placement.
+ */
+export function layoutDiagram(tables: TableInfo[], relations: ForeignKey[], uniques: Record<string, Set<string>> = {}): Layout {
+  const names = new Set(tables.map((t) => t.name));
+  const rels = relations.filter((r) => names.has(r.from_table) && names.has(r.to_table) && r.from_table !== r.to_table);
+
+  const depth = new Map<string, number>();
+  const visiting = new Set<string>();
+  const depthOf = (n: string): number => {
+    const known = depth.get(n);
+    if (known !== undefined) return known;
+    if (visiting.has(n)) return 0; // cycle
+    visiting.add(n);
+    const d = rels.filter((r) => r.from_table === n).reduce((m, r) => Math.max(m, depthOf(r.to_table) + 1), 0);
+    visiting.delete(n);
+    depth.set(n, d);
+    return d;
+  };
+  tables.forEach((t) => depthOf(t.name));
+  // A table that only others point at sits just left of its nearest child, so its arrows stay short.
+  for (const t of tables) {
+    if (rels.some((r) => r.from_table === t.name)) continue;
+    const kids = rels.filter((r) => r.to_table === t.name).map((r) => depth.get(r.from_table) ?? 0);
+    if (kids.length) depth.set(t.name, Math.max(0, Math.min(...kids) - 1));
+  }
+
+  const columns: TableInfo[][] = [];
+  for (const t of [...tables].sort((a, b) => a.name.localeCompare(b.name))) {
+    (columns[depth.get(t.name)!] ??= []).push(t);
+  }
+
+  const cards: Card[] = [];
+  let width = 0;
+  let height = 0;
+  columns.forEach((col, ci) => {
+    if (!col) return;
+    let y = 40;
+    for (const t of col) {
+      const ordered = [...t.columns].sort((a, b) => Number(b.primary_key) - Number(a.primary_key) || Number(b.foreign_key) - Number(a.foreign_key));
+      // Keep every column an edge attaches to, whatever the cut.
+      const needed = new Set(relations.filter((r) => r.from_table === t.name).flatMap((r) => r.from_columns).concat(relations.filter((r) => r.to_table === t.name).flatMap((r) => r.to_columns)));
+      const shown = ordered.filter((c, i) => i < MAX_ROWS || needed.has(c.name));
+      const h = CARD_HEAD + shown.length * ROW_H + 12;
+      cards.push({
+        name: t.name,
+        x: 40 + ci * (CARD_W + GAP_X),
+        y,
+        w: CARD_W,
+        h,
+        rows: shown.map((c) => ({ ...c, unique: !!uniques[t.name]?.has(c.name) })),
+        hidden: t.columns.length - shown.length,
+        view: t.kind === "view",
+      });
+      y += h + GAP_Y;
+    }
+    width = Math.max(width, 40 + ci * (CARD_W + GAP_X) + CARD_W + 40);
+    height = Math.max(height, y);
+  });
+
+  const byName = new Map(cards.map((c) => [c.name, c]));
+  const rowY = (card: Card, col: string | undefined) => {
+    const i = Math.max(0, card.rows.findIndex((r) => r.name === col));
+    return card.y + CARD_HEAD + i * ROW_H + ROW_H / 2;
+  };
+  const edges: Edge[] = [];
+  for (const r of relations) {
+    const a = byName.get(r.from_table);
+    const b = byName.get(r.to_table);
+    if (!a || !b) continue;
+    edges.push({ from: a.name, to: b.name, fromY: rowY(a, r.from_columns[0]), toY: rowY(b, r.to_columns[0]), name: r.name });
+  }
+  return { cards, edges, width: Math.max(width, 480), height: Math.max(height, 320) };
+}
+
+/** An SVG path from the right or left edge of one card to the near edge of the other. */
+export function edgePath(from: Card, to: Card, fromY: number, toY: number): { d: string; lx: number; ly: number } {
+  if (from === to) {
+    const x = from.x + from.w;
+    return { d: `M${x} ${fromY} h28 v28 h-28`, lx: x + 34, ly: fromY + 14 };
+  }
+  const toRight = to.x >= from.x + from.w;
+  const toLeft = to.x + to.w <= from.x;
+  let x1: number, x2: number;
+  if (toRight) {
+    x1 = from.x + from.w;
+    x2 = to.x;
+  } else if (toLeft) {
+    x1 = from.x;
+    x2 = to.x + to.w;
+  } else {
+    // Same column: leave on the right and come back in on the right.
+    x1 = from.x + from.w;
+    x2 = to.x + to.w;
+    const bulge = Math.max(x1, x2) + 36;
+    return { d: `M${x1} ${fromY} H${bulge} V${toY} H${x2}`, lx: bulge + 6, ly: (fromY + toY) / 2 };
+  }
+  // Turn in the gutter beside the parent, so a long edge does not run down the middle of other cards.
+  const gutter = toRight ? x2 - 36 : x2 + 36;
+  const mid = Math.abs(x2 - x1) <= 2 * 36 + 8 ? (x1 + x2) / 2 : gutter;
+  return { d: `M${x1} ${fromY} H${mid} V${toY} H${x2}`, lx: mid + 4, ly: (fromY + toY) / 2 - 4 };
+}
+
+// ---- explain plan ----
+
+export interface PlanRow {
+  node: PlanNode;
+  depth: number;
+  path: string;
+  /** Share of the slowest path's time, 0–1, when the plan was timed. */
+  share: number | null;
+  slow: boolean;
+  /** Last child of its parent, for the └ / ├ glyph. */
+  last: boolean;
+}
+
+/** Depth-first rows for the tree table. `slow` marks the node with the most own time when it is over a fifth of the total. */
+export function flattenPlan(root: PlanNode | null, collapsed: Set<string> = new Set()): PlanRow[] {
+  if (!root) return [];
+  const total = root.total_ms ?? null;
+  const all: PlanRow[] = [];
+  const walk = (node: PlanNode, depth: number, path: string, last: boolean) => {
+    all.push({ node, depth, path, share: total && node.self_ms != null ? node.self_ms / total : null, slow: false, last });
+    if (!collapsed.has(path)) node.children.forEach((c, i) => walk(c, depth + 1, `${path}.${i}`, i === node.children.length - 1));
+  };
+  walk(root, 0, "0", true);
+  const timed = all.filter((r) => r.share != null);
+  if (timed.length) {
+    const worst = timed.reduce((a, b) => (b.share! > a.share! ? b : a));
+    if (worst.share! >= 0.2) worst.slow = true;
+  }
+  return all;
+}
+
+/** A Seq Scan with a filter that threw most rows away is the usual place for a missing index. */
+export function missingIndexHint(node: PlanNode): { table: string; columns: string[] } | null {
+  if (!/seq scan|table scan|^SCAN$/i.test(node.label)) return null;
+  const filter = node.extra.find(([k]) => k === "Filter")?.[1];
+  const removed = Number(node.extra.find(([k]) => k === "Rows removed by filter")?.[1].replace(/,/g, ""));
+  const table = /on (\w+)/.exec(node.detail ?? "")?.[1];
+  if (!filter || !table || !(removed > 1000)) return null;
+  const columns = [...new Set([...filter.matchAll(/\(?"?([a-z_][a-z0-9_]*)"?\s*(?:=|>=|<=|>|<|~~|IN\b)/gi)].map((m) => m[1].toLowerCase()))];
+  return columns.length ? { table, columns } : null;
+}

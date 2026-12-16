@@ -142,18 +142,49 @@ pub async fn test(
 }
 
 /// Open connections by id.
+type SessionMap = HashMap<(String, String), Arc<tokio::sync::Mutex<db::Session>>>;
+
 #[derive(Default)]
 pub struct Connections {
     map: RwLock<HashMap<String, Arc<OpenConn>>>,
+    /// Pinned console sessions by (connection id, console id). One query runs
+    /// per session at a time.
+    sessions: tokio::sync::Mutex<SessionMap>,
 }
 
 impl Connections {
     /// Register a connection, replacing (and closing) any earlier one with the same id.
     pub async fn insert(&self, id: String, conn: OpenConn) {
+        self.sessions.lock().await.retain(|(c, _), _| c != &id);
         let previous = self.map.write().await.insert(id, Arc::new(conn));
         if let Some(old) = previous {
             old.db.close().await;
         }
+    }
+
+    /// The pinned session for a console, opened on first use.
+    pub async fn session(
+        &self,
+        id: &str,
+        console: &str,
+    ) -> AppResult<Arc<tokio::sync::Mutex<db::Session>>> {
+        let conn = self.get(id).await?;
+        let mut sessions = self.sessions.lock().await;
+        let key = (id.to_string(), console.to_string());
+        if let Some(s) = sessions.get(&key) {
+            return Ok(s.clone());
+        }
+        let s = Arc::new(tokio::sync::Mutex::new(conn.db.open_session().await?));
+        sessions.insert(key, s.clone());
+        Ok(s)
+    }
+
+    /// Drop a console's session (closing its connection and so any open transaction).
+    pub async fn end_session(&self, id: &str, console: &str) {
+        self.sessions
+            .lock()
+            .await
+            .remove(&(id.to_string(), console.to_string()));
     }
 
     pub async fn get(&self, id: &str) -> AppResult<Arc<OpenConn>> {
@@ -166,6 +197,7 @@ impl Connections {
     }
 
     pub async fn remove(&self, id: &str) {
+        self.sessions.lock().await.retain(|(conn, _), _| conn != id);
         let conn = self.map.write().await.remove(id);
         if let Some(conn) = conn {
             conn.db.close().await;
@@ -302,5 +334,84 @@ mod tests {
             .expect("must fail")
             .to_string();
         assert!(err.starts_with("SSH tunnel: "), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_console_session_keeps_its_connection_between_runs() {
+        use crate::db::QueryRun;
+        let dir = std::env::temp_dir().join(format!("rp-session-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("s.sqlite");
+        std::fs::File::create(&file).unwrap();
+        let db = Db::Sqlite(
+            sqlite::open_file(&file, false, Duration::from_secs(5), false)
+                .await
+                .unwrap(),
+        );
+        let conns = Connections::default();
+        let mut config =
+            ConnectionConfig::sqlite("s".into(), "s".into(), file.to_string_lossy().into());
+        config.advanced.read_only = false;
+        conns
+            .insert("s".into(), OpenConn::new(db.clone(), config))
+            .await;
+
+        let one = conns.session("s", "console-1").await.unwrap();
+        let again = conns.session("s", "console-1").await.unwrap();
+        assert!(
+            Arc::ptr_eq(&one, &again),
+            "the same console gets the same session"
+        );
+        let other = conns.session("s", "console-2").await.unwrap();
+        assert!(!Arc::ptr_eq(&one, &other));
+
+        // A temporary table exists only on the connection that made it.
+        let ok = |r: QueryRun| matches!(r, QueryRun::Ok { .. });
+        assert!(ok(one
+            .lock()
+            .await
+            .run("CREATE TEMP TABLE scratch (x INTEGER)", 10)
+            .await));
+        assert!(
+            ok(one
+                .lock()
+                .await
+                .run("INSERT INTO scratch VALUES (1)", 10)
+                .await),
+            "next run, same connection"
+        );
+        assert!(
+            !ok(other.lock().await.run("SELECT * FROM scratch", 10).await),
+            "other console does not see it"
+        );
+        assert!(
+            !ok(db.run("SELECT * FROM scratch", 10).await),
+            "the pool does not see it"
+        );
+
+        // A transaction left open dies with the session and does not leak into the pool.
+        assert!(ok(other
+            .lock()
+            .await
+            .run("CREATE TABLE kept (x INTEGER)", 10)
+            .await));
+        assert!(ok(other.lock().await.run("BEGIN", 10).await));
+        assert!(ok(other
+            .lock()
+            .await
+            .run("INSERT INTO kept VALUES (1)", 10)
+            .await));
+        drop(other);
+        conns.end_session("s", "console-2").await;
+        let QueryRun::Ok { result } = db.run("SELECT count(*) FROM kept", 10).await else {
+            panic!("count failed")
+        };
+        assert_eq!(result.rows[0][0].to_string().trim_matches('"'), "0");
+
+        // Removing the connection drops its sessions (the pool waits for them to be returned).
+        drop((one, again));
+        conns.remove("s").await;
+        assert!(conns.sessions.lock().await.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

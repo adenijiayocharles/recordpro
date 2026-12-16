@@ -137,6 +137,261 @@ export interface HistoryEntry {
 }
 
 /** Commands reject with a plain string. */
+export interface ColumnDetail {
+  name: string;
+  data_type: string;
+  not_null: boolean;
+  default: string | null;
+  generated: string | null;
+  keys: string[];
+  comment: string | null;
+}
+
+export interface IndexDetail {
+  name: string;
+  columns: string[];
+  method: string;
+  unique: boolean;
+  primary: boolean;
+  size_bytes: number | null;
+}
+
+export interface ForeignKey {
+  name: string;
+  from_schema: string;
+  from_table: string;
+  from_columns: string[];
+  to_schema: string;
+  to_table: string;
+  to_columns: string[];
+  on_delete: string;
+  on_update: string;
+}
+
+export interface TableDetail {
+  schema: string;
+  name: string;
+  kind: "table" | "view";
+  columns: ColumnDetail[];
+  indexes: IndexDetail[];
+  foreign_keys: ForeignKey[];
+  referenced_by: ForeignKey[];
+  checks: { name: string; definition: string }[];
+  stats: {
+    rows_estimate: number | null;
+    total_bytes: number | null;
+    owner: string | null;
+    last_analyzed: string | null;
+    comment: string | null;
+  };
+}
+
+export interface DdlOptions {
+  indexes: boolean;
+  comments: boolean;
+  qualify: boolean;
+}
+
+export interface PlanNode {
+  label: string;
+  detail: string | null;
+  est_rows: number | null;
+  actual_rows: number | null;
+  self_ms: number | null;
+  total_ms: number | null;
+  loops: number | null;
+  extra: [string, string][];
+  children: PlanNode[];
+}
+
+export interface Plan {
+  root: PlanNode | null;
+  raw: string;
+  planning_ms: number | null;
+  execution_ms: number | null;
+  analyzed: boolean;
+  summary: [string, string][];
+}
+
+export type ColumnKey = "none" | "primary_key" | "unique" | "index";
+export type ColumnPosition = { at: "last" } | { at: "first" } | { at: "after"; column: string };
+
+export interface AddColumn {
+  kind: "add_column";
+  name: string;
+  data_type: string;
+  default: string | null;
+  not_null: boolean;
+  key: ColumnKey;
+  comment: string | null;
+  position: ColumnPosition;
+  check: string | null;
+  references: Reference | null;
+}
+
+export interface Reference {
+  schema: string | null;
+  table: string;
+  column: string;
+  on_delete: string | null;
+  on_update: string | null;
+}
+
+export interface AddIndex {
+  kind: "add_index";
+  name: string;
+  columns: string[];
+  method: string | null;
+  unique: boolean;
+  descending: boolean;
+  nulls_first: boolean | null;
+  partial: string | null;
+  concurrently: boolean;
+  if_not_exists: boolean;
+}
+
+export interface DropColumn {
+  kind: "drop_column";
+  name: string;
+}
+export interface DropIndex {
+  kind: "drop_index";
+  name: string;
+}
+export interface RenameColumn {
+  kind: "rename_column";
+  from: string;
+  to: string;
+}
+export interface ChangeType {
+  kind: "change_type";
+  name: string;
+  data_type: string;
+  using: string | null;
+}
+
+export type Change = AddColumn | AddIndex | DropColumn | DropIndex | RenameColumn | ChangeType;
+
+export interface Value {
+  column: string;
+  /** `null` is NULL. */
+  value: string | null;
+}
+
+export type RowEdit =
+  | { kind: "update"; key: Value[]; set: Value[] }
+  | { kind: "insert"; values: Value[] }
+  | { kind: "delete"; key: Value[] };
+
+export interface CurrentRow {
+  columns: string[];
+  row: Cell[] | null;
+}
+
+export type ExportFormat = "csv" | "tsv" | "json" | "sql_insert" | "markdown";
+
+export interface ExportOptions {
+  format: ExportFormat;
+  delimiter: string;
+  quoting: "when_needed" | "always" | "never";
+  null_text: string;
+  encoding: "utf8" | "utf8_bom" | "latin1";
+  header: boolean;
+}
+
+export type Destination = { kind: "file"; path: string; overwrite: boolean } | { kind: "clipboard" };
+
+export interface ExportOutcome {
+  rows: number;
+  bytes: number;
+  path: string | null;
+  /** For the clipboard. */
+  text: string | null;
+}
+
+export type DateFormat = "dmy" | "mdy";
+
+export interface ColumnMapping {
+  file_index: number;
+  /** `null` skips the column. */
+  column: string | null;
+  clean_number: boolean;
+  date_format: DateFormat | null;
+}
+
+export interface ImportOptions {
+  empty_as_null: boolean;
+}
+
+export interface FileInfo {
+  headers: string[];
+  sample: string[][];
+  total_rows: number;
+  delimiter: string;
+  encoding: string;
+  guesses: { needs_number_cleanup: boolean; date_format: DateFormat | null }[];
+}
+
+export interface ImportSample {
+  rows: number;
+  statements: Planned[];
+  problems: string[];
+}
+
+export interface CompareSide {
+  id: string;
+  schema: string;
+  table: string;
+}
+
+export type DiffKind = "changed" | "only_left" | "only_right";
+
+export interface DiffRow {
+  kind: DiffKind;
+  key: (string | null)[];
+  left: (string | null)[] | null;
+  right: (string | null)[] | null;
+  differs: boolean[];
+}
+
+export interface Script {
+  text: string;
+  statements: number;
+}
+
+export interface CompareResult {
+  columns: string[];
+  left_only_columns: string[];
+  right_only_columns: string[];
+  left_rows: number;
+  right_rows: number;
+  identical: number;
+  changed: number;
+  only_left: number;
+  only_right: number;
+  rows: DiffRow[];
+  shown: number;
+  left_to_right: Script;
+  right_to_left: Script;
+  elapsed_ms: number;
+}
+
+export interface Planned {
+  sql: string;
+  label: string;
+  change: number;
+  no_transaction: boolean;
+  /** Drops or renames something, or converts data: needs an explicit confirmation. */
+  destructive: boolean;
+}
+
+export interface ApplyReport {
+  statements: { sql: string; ran: boolean; error: string | null }[];
+  committed: boolean;
+  rolled_back: boolean;
+  note: string | null;
+}
+
 export function errorMessage(e: unknown): string {
   if (typeof e === "string") return e;
   if (e instanceof Error) return e.message;
@@ -160,7 +415,37 @@ export const api = {
   getSchema: (id: string) => invoke<Schema>("get_schema", { id }),
   tablePage: (id: string, schema: string, table: string, sort: Sort | null, offset: number, limit: number) =>
     invoke<Page>("table_page", { id, schema, table, sort, offset, limit }),
-  runQuery: (id: string, sql: string) => invoke<QueryRun>("run_query", { id, sql }),
+  tableDetail: (id: string, schema: string, table: string) => invoke<TableDetail>("table_detail", { id, schema, table }),
+  tableDdl: (id: string, schema: string, table: string, options: DdlOptions) =>
+    invoke<string>("table_ddl", { id, schema, table, options }),
+  schemaRelations: (id: string, schema: string) => invoke<ForeignKey[]>("schema_relations", { id, schema }),
+  explainQuery: (id: string, sql: string, analyze: boolean) => invoke<Plan>("explain_query", { id, sql, analyze }),
+  previewChanges: (id: string, schema: string, table: string, changes: Change[]) =>
+    invoke<Planned[]>("preview_changes", { id, schema, table, changes }),
+  applyChanges: (id: string, schema: string, table: string, changes: Change[], oneTransaction: boolean, confirmDestructive: boolean) =>
+    invoke<ApplyReport>("apply_changes", { id, schema, table, changes, oneTransaction, confirmDestructive }),
+  previewEdits: (id: string, schema: string, table: string, edits: RowEdit[]) => invoke<Planned[]>("preview_edits", { id, schema, table, edits }),
+  applyEdits: (id: string, schema: string, table: string, edits: RowEdit[], oneTransaction: boolean) =>
+    invoke<ApplyReport>("apply_edits", { id, schema, table, edits, oneTransaction }),
+  editCurrentRows: (id: string, schema: string, table: string, edits: RowEdit[]) =>
+    invoke<(CurrentRow | null)[]>("edit_current_rows", { id, schema, table, edits }),
+  exportTable: (id: string, schema: string, table: string, options: ExportOptions, to: Destination) =>
+    invoke<ExportOutcome>("export_table", { id, schema, table, options, to }),
+  exportRows: (id: string, name: string, columns: string[], rows: Cell[][], options: ExportOptions, to: Destination) =>
+    invoke<ExportOutcome>("export_rows", { id, name, columns, rows, options, to }),
+  exportPreview: (id: string, name: string, columns: string[], rows: Cell[][], options: ExportOptions) =>
+    invoke<string>("export_preview", { id, name, columns, rows, options }),
+  saveText: (path: string, text: string, overwrite: boolean) => invoke<string>("save_text", { path, text, overwrite }),
+  importInspect: (path: string, delimiter: string | null) => invoke<FileInfo>("import_inspect", { path, delimiter }),
+  importSample: (id: string, schema: string, table: string, path: string, delimiter: string | null, mappings: ColumnMapping[], options: ImportOptions) =>
+    invoke<ImportSample>("import_sample", { id, schema, table, path, delimiter, mappings, options }),
+  importApply: (id: string, schema: string, table: string, path: string, delimiter: string | null, mappings: ColumnMapping[], options: ImportOptions, oneTransaction: boolean) =>
+    invoke<ApplyReport>("import_apply", { id, schema, table, path, delimiter, mappings, options, oneTransaction }),
+  compareTables: (left: CompareSide, right: CompareSide, key: string[], leftName: string, rightName: string) =>
+    invoke<CompareResult>("compare_tables", { left, right, key, leftName, rightName }),
+  /** `console` pins one connection to that console, so BEGIN and SET last between runs. */
+  runQuery: (id: string, sql: string, console?: string) => invoke<QueryRun>("run_query", { id, sql, console: console ?? null }),
+  endSession: (id: string, console: string) => invoke<void>("end_session", { id, console }),
   historyList: (search: string | null, limit: number) => invoke<HistoryEntry[]>("history_list", { search, limit }),
   historyClear: () => invoke<void>("history_clear"),
 };

@@ -18,6 +18,20 @@ interface Meta {
 const features = tableFeatures({ columnSizingFeature });
 const helper = createColumnHelper<typeof features, Cell[]>();
 
+/** What the grid needs to make rows editable. Leave it out for a read-only grid. */
+export interface GridEdit {
+  /** Rows from the database; rows after them are new, unsaved ones. */
+  loadedCount: number;
+  /** The value to show, with this row's pending edits applied. `undefined` is "use the default" in a new row. */
+  valueAt: (row: number, column: string, raw: Cell) => Cell | undefined;
+  rowState: (row: number) => "deleted" | "new" | undefined;
+  isChanged: (row: number, column: string) => boolean;
+  /** `null` sets NULL. */
+  commit: (row: number, column: string, text: string | null) => void;
+  selectedRow: number | null;
+  onSelectRow: (row: number | null) => void;
+}
+
 interface Props {
   columns: ColumnInfo[];
   rows: Cell[][];
@@ -30,10 +44,13 @@ interface Props {
   onSelectColumn: (column: ColumnInfo) => void;
   /** Changes when the data behind the rows changes, to scroll back to the top. */
   resetKey: string;
+  edit?: GridEdit;
 }
 
-export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedColumn, onSelectColumn, resetKey }: Props) {
+export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedColumn, onSelectColumn, resetKey, edit }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [editing, setEditing] = useState<{ row: number; col: string } | null>(null);
+  useEffect(() => setEditing(null), [resetKey, columns]);
 
   const meta = useMemo(() => {
     const byId = new Map<string, Meta>();
@@ -158,31 +175,58 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
         <div className="grid-body" role="rowgroup" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((v) => {
             const row = tableRows[v.index];
+            const state = edit?.rowState(v.index);
+            const isNew = state === "new";
             return (
               <div
                 key={row.id}
                 role="row"
                 aria-rowindex={v.index + 2}
-                className="grid-row"
+                aria-selected={edit ? edit.selectedRow === v.index : undefined}
+                className={"grid-row" + (state === "deleted" ? " row-deleted" : "") + (isNew ? " row-new" : "") + (edit?.selectedRow === v.index ? " row-selected" : "")}
                 style={{ height: ROW_HEIGHT, transform: `translateY(${v.start}px)` }}
               >
-                <div className="cell rownum" role="rowheader">
-                  {offset + v.index + 1}
+                <div
+                  className={"cell rownum" + (edit ? " pickable" : "")}
+                  role="rowheader"
+                  title={edit ? "Select this row" : undefined}
+                  onClick={edit ? () => edit.onSelectRow(edit.selectedRow === v.index ? null : v.index) : undefined}
+                >
+                  {isNew ? "+" : offset + v.index + 1}
                 </div>
                 {row.getAllCells().map((cell) => {
                   const m = meta.get(cell.column.id)!;
                   const k = KINDS[m.kind];
-                  const value = cell.getValue() as Cell;
+                  const raw = cell.getValue() as Cell;
+                  const value = edit ? edit.valueAt(v.index, cell.column.id, raw) : raw;
+                  const changed = edit?.isChanged(v.index, cell.column.id) ?? false;
+                  const isEditing = editing?.row === v.index && editing.col === cell.column.id;
+                  const width = widthOf(cell.column.id, cell.column.getSize());
+                  if (isEditing) {
+                    return (
+                      <div key={cell.id} role="gridcell" className="cell editing" style={{ width }}>
+                        <CellEditor
+                          initial={value === null || value === undefined ? "" : String(value)}
+                          onCommit={(text) => {
+                            edit?.commit(v.index, cell.column.id, text);
+                            setEditing(null);
+                          }}
+                          onCancel={() => setEditing(null)}
+                        />
+                      </div>
+                    );
+                  }
                   return (
                     <div
                       key={cell.id}
                       role="gridcell"
-                      className={"cell" + (k.right ? " right" : "")}
-                      style={{ width: widthOf(cell.column.id, cell.column.getSize()), color: value === null ? undefined : cellColor(m.kind, m.info) }}
+                      className={"cell" + (k.right ? " right" : "") + (changed ? " cell-changed" : "")}
+                      style={{ width, color: value === null || value === undefined ? undefined : cellColor(m.kind, m.info) }}
                       onClick={() => onSelectColumn(m.info)}
-                      title={value === null ? "NULL" : String(value)}
+                      onDoubleClick={edit && state !== "deleted" ? () => setEditing({ row: v.index, col: cell.column.id }) : undefined}
+                      title={value === null ? "NULL" : value === undefined ? "Uses the column's default" : String(value)}
                     >
-                      {value === null ? <span className="null">NULL</span> : formatCell(value, m.kind)}
+                      {value === null ? <span className="null">NULL</span> : value === undefined ? <span className="null">DEFAULT</span> : formatCell(value, m.kind)}
                     </div>
                   );
                 })}
@@ -200,4 +244,38 @@ function cellColor(kind: Kind, info: ColumnInfo): string {
   if (kind === "money") return "var(--text)";
   if (info.primary_key || info.name === "name") return "var(--text)";
   return "var(--text-2)";
+}
+
+/** One cell's text box. Enter or leaving it keeps the value, Escape drops it. */
+function CellEditor({ initial, onCommit, onCancel }: { initial: string; onCommit: (text: string | null) => void; onCancel: () => void }) {
+  const [text, setText] = useState(initial);
+  const done = useRef(false);
+  const finish = (value: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onCommit(value);
+  };
+  return (
+    <>
+      <input
+        className="cell-input mono"
+        autoFocus
+        aria-label="Cell value"
+        value={text}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => finish(text)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") finish(text);
+          if (e.key === "Escape") {
+            done.current = true;
+            onCancel();
+          }
+        }}
+      />
+      <button type="button" className="cell-null" title="Set to NULL" onMouseDown={(e) => (e.preventDefault(), finish(null))}>
+        NULL
+      </button>
+    </>
+  );
 }

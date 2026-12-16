@@ -275,8 +275,21 @@ pub async fn page(
 /// Run SQL typed by the user. The simple query protocol is used on purpose:
 /// every value then arrives as text, which one decoder shows for every type.
 pub async fn run(pool: &PgPool, sql: &str, fetch_size: usize) -> Result<QueryResult, QueryError> {
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| QueryError::plain(e.to_string()))?;
+    run_on(&mut conn, sql, fetch_size).await
+}
+
+/// Run on one given connection, so a pinned session keeps its transaction and settings.
+pub async fn run_on(
+    conn: &mut sqlx::PgConnection,
+    sql: &str,
+    fetch_size: usize,
+) -> Result<QueryResult, QueryError> {
     let started = Instant::now();
-    let mut stream = sqlx::raw_sql(AssertSqlSafe(sql.to_string())).fetch_many(pool);
+    let mut stream = sqlx::raw_sql(AssertSqlSafe(sql.to_string())).fetch_many(&mut *conn);
 
     let mut columns: Vec<ColumnInfo> = Vec::new();
     let mut rows = Vec::new();
@@ -307,7 +320,7 @@ pub async fn run(pool: &PgPool, sql: &str, fetch_size: usize) -> Result<QueryRes
     if columns.is_empty()
         && rows.is_empty()
         && saw_result
-        && let Ok(described) = pool
+        && let Ok(described) = (&mut *conn)
             .prepare(AssertSqlSafe(sql.to_string()).into_sql_str())
             .await
     {

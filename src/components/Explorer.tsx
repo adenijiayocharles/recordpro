@@ -4,10 +4,14 @@ import { Icon, PATHS } from "./Icon";
 import { KINDS, kindOf } from "../lib/columnKind";
 import type { ColumnInfo, ConnectionConfig, SchemaInfo, TableInfo } from "../lib/api";
 import { qualifiedName, quoteIdent, selectDistinct, selectTop } from "../lib/sql";
-import { DRIVER_LABEL, connDetail, type Conn } from "../lib/types";
+import { DRIVER_LABEL, connDetail, type Conn, type TableViewMode } from "../lib/types";
 
 export interface ExplorerActions {
-  onOpenTable: (conn: Conn, schema: string, table: string) => void;
+  onOpenTable: (conn: Conn, schema: string, table: string, view?: TableViewMode) => void;
+  onOpenDiagram: (conn: Conn, schema: string, focus?: string) => void;
+  onExport: (conn: Conn, schema: string, table: string) => void;
+  onImport: (conn: Conn, schema: string, table: string) => void;
+  onCompare: (conn: Conn, schema?: string, table?: string) => void;
   onOpenConsole: (conn: Conn, sql: string, run: boolean) => void;
   onConnect: (config: ConnectionConfig) => void;
   onDisconnect: (conn: Conn) => void;
@@ -32,7 +36,7 @@ type Target =
   | { kind: "table"; conn: Conn; schema: SchemaInfo; table: TableInfo }
   | { kind: "column"; conn: Conn; schema: SchemaInfo; table: TableInfo; column: ColumnInfo };
 
-const PHASE3 = "Arrives in phase 3";
+const PHASE3 = "Not built yet";
 
 function Chevron({ open }: { open: boolean }) {
   return (
@@ -101,7 +105,7 @@ export function Explorer(props: Props) {
           { separator: true },
           { label: "New schema…", ...later(PHASE3) },
           { label: "Export…", ...later(PHASE3) },
-          { label: "Compare…", ...later(PHASE3) },
+          { label: "Compare…", disabled: !conn, hint: conn ? undefined : "Connect first", onSelect: () => conn && props.onCompare(conn) },
           { separator: true },
           { label: "Disconnect", disabled: !conn, hint: conn ? undefined : "Not connected", onSelect: () => conn && props.onDisconnect(conn) },
           { label: "Remove data source…", danger: true, disabled: !!conn?.sample, hint: conn?.sample ? "The sample is not saved" : undefined, onSelect: () => props.onRemove(config) },
@@ -116,7 +120,7 @@ export function Explorer(props: Props) {
           { label: "Collapse all", onSelect: () => collapse(t.conn, t.schema.name) },
           { separator: true },
           { label: "New table…", ...later(PHASE3) },
-          { label: "Schema diagram", ...later(PHASE3) },
+          { label: "Schema diagram", onSelect: () => props.onOpenDiagram(t.conn, t.schema.name) },
           { label: "Export…", ...later(PHASE3) },
         ];
       case "folder":
@@ -135,11 +139,12 @@ export function Explorer(props: Props) {
           { label: "Copy name", onSelect: () => copy(t.table.name) },
           { label: "Copy qualified name", onSelect: () => copy(qualifiedName(d, t.schema.name, t.table.name)) },
           { separator: true },
-          { label: "Structure", ...later(PHASE3) },
-          { label: "DDL", ...later(PHASE3) },
-          { label: "Schema diagram", ...later(PHASE3) },
-          { label: "Export…", ...later(PHASE3) },
-          { label: "Import data…", ...later(PHASE3) },
+          { label: "Structure", onSelect: () => props.onOpenTable(t.conn, t.schema.name, t.table.name, "structure") },
+          { label: "DDL", onSelect: () => props.onOpenTable(t.conn, t.schema.name, t.table.name, "ddl") },
+          { label: "Schema diagram", onSelect: () => props.onOpenDiagram(t.conn, t.schema.name, t.table.name) },
+          { label: "Export…", onSelect: () => props.onExport(t.conn, t.schema.name, t.table.name) },
+          { label: "Import data…", onSelect: () => props.onImport(t.conn, t.schema.name, t.table.name) },
+          { label: "Compare…", onSelect: () => props.onCompare(t.conn, t.schema.name, t.table.name) },
           { separator: true },
           { label: "Rename…", ...later(PHASE3) },
           { label: "Truncate…", ...later(PHASE3) },

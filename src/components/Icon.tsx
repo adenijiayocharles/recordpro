@@ -14,6 +14,7 @@ export const PATHS = {
   sortUp: "m7 14 5-5 5 5",
   sortDown: "m7 10 5 5 5-5",
   diagram: "M4 4h6v6H4zM14 14h6v6h-6zM10 7h2a2 2 0 0 1 2 2v5",
+  compare: "M8 3 4 7l4 4M4 7h13M16 21l4-4-4-4M20 17H7",
   history: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2",
   table: "M3 4h18v16H3zM3 10h18M3 15h18M9 10v10",
   view: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",

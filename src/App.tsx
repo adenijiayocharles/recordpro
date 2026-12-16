@@ -3,6 +3,9 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
 import { ConsoleView } from "./components/ConsoleView";
+import { ExportDialog, type ExportSource } from "./components/ExportDialog";
+import { ImportDialog } from "./components/ImportDialog";
+import { CompareView } from "./components/CompareView";
 import { Explorer } from "./components/Explorer";
 import { Header } from "./components/Header";
 import { HistoryView } from "./components/HistoryView";
@@ -10,9 +13,11 @@ import { Icon, PATHS } from "./components/Icon";
 import { StatusBar } from "./components/StatusBar";
 import { TableView } from "./components/TableView";
 import { ToolRail } from "./components/ToolRail";
+import { DiagramView } from "./components/DiagramView";
+import { defaultSchema } from "./components/SqlEditor";
 import { Welcome } from "./components/Welcome";
 import { api, blankConfig, errorMessage, type ConnectionConfig, type HistoryEntry, type Opened, type Secrets } from "./lib/api";
-import type { Conn, Status, Tab } from "./lib/types";
+import type { Conn, Status, Tab, TableViewMode } from "./lib/types";
 
 const HISTORY_TAB: Tab = { key: "history", kind: "history", title: "History" };
 
@@ -23,6 +28,9 @@ export default function App() {
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ editing: ConnectionConfig | null } | null>(null);
   const [removing, setRemoving] = useState<ConnectionConfig | null>(null);
+  const [importing, setImporting] = useState<{ conn: Conn; schema: string; table: string } | null>(null);
+  const [importTick, setImportTick] = useState(0);
+  const [exporting, setExporting] = useState<{ conn: Conn; source: ExportSource } | null>(null);
   const [status, setStatus] = useState<Status>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -41,7 +49,7 @@ export default function App() {
   }, []);
 
   const activeTab = tabs.find((t) => t.key === activeKey) ?? null;
-  const tabConnId = activeTab && activeTab.kind !== "history" ? activeTab.connId : null;
+  const tabConnId = activeTab && activeTab.kind !== "history" && activeTab.kind !== "compare" ? activeTab.connId : null;
   const activeConn = conns.find((c) => c.id === tabConnId) ?? conns[conns.length - 1] ?? null;
 
   const toConn = (opened: Opened, config: ConnectionConfig, sample = false): Conn => ({
@@ -126,8 +134,32 @@ export default function App() {
     setActiveKey(tab.key);
   }, []);
 
-  const openTable = (conn: Conn, schema: string, table: string) =>
-    openTab({ key: `${conn.id}/${schema}/${table}`, kind: "table", connId: conn.id, schema, table, title: table });
+  const openTable = (conn: Conn, schema: string, table: string, view: TableViewMode = "data") => {
+    const key = `${conn.id}/${schema}/${table}`;
+    // An open tab switches to the view asked for rather than opening a second one.
+    setTabs((ts) => ts.map((t) => (t.kind === "table" && t.key === key ? { ...t, view } : t)));
+    openTab({ key, kind: "table", connId: conn.id, schema, table, title: table, view });
+  };
+
+  const setTableView = (key: string, view: TableViewMode) =>
+    setTabs((ts) => ts.map((t) => (t.kind === "table" && t.key === key ? { ...t, view } : t)));
+
+  const openDiagram = (conn: Conn, schema: string, focus?: string) => {
+    const key = `diagram:${conn.id}/${schema}`;
+    setTabs((ts) => ts.map((t) => (t.kind === "diagram" && t.key === key ? { ...t, focus } : t)));
+    openTab({ key, kind: "diagram", connId: conn.id, schema, focus, title: `${schema} diagram` });
+  };
+
+  const compares = useRef(0);
+  const openCompare = (conn: Conn, schema?: string, table?: string) => {
+    compares.current += 1;
+    openTab({
+      key: `compare:${compares.current}`,
+      kind: "compare",
+      title: table ? `Compare ${table}` : "Data compare",
+      left: schema && table ? { connId: conn.id, schema, table } : undefined,
+    });
+  };
 
   const openConsole = (conn: Conn, sql: string, run: boolean) => {
     consoles.current += 1;
@@ -146,6 +178,9 @@ export default function App() {
   const closeTab = (key: string) => {
     const index = tabs.findIndex((t) => t.key === key);
     const rest = tabs.filter((t) => t.key !== key);
+    const closing = tabs[index];
+    // Closing a console closes its pinned connection, rolling back anything left open.
+    if (closing?.kind === "console") void api.endSession(closing.connId, key).catch(() => undefined);
     setTabs(rest);
     if (activeKey === key) {
       setActiveKey(rest.length ? rest[Math.min(index, rest.length - 1)].key : null);
@@ -154,10 +189,10 @@ export default function App() {
   };
 
   const dropConn = (id: string) => {
-    const rest = tabs.filter((t) => t.kind === "history" || t.connId !== id);
+    const rest = tabs.filter((t) => t.kind === "history" || t.kind === "compare" || t.connId !== id);
     setConns((cs) => cs.filter((c) => c.id !== id));
     setTabs(rest);
-    if (activeTab && activeTab.kind !== "history" && activeTab.connId === id) {
+    if (activeTab && activeTab.kind !== "history" && activeTab.kind !== "compare" && activeTab.connId === id) {
       setActiveKey(rest.length ? rest[rest.length - 1].key : null);
       setStatus({});
     }
@@ -230,6 +265,20 @@ export default function App() {
     />
   );
 
+  const importEl = importing && (
+    <ImportDialog
+      conn={importing.conn}
+      schema={importing.schema}
+      table={importing.table}
+      onClose={() => setImporting(null)}
+      onImported={() => {
+        setImportTick((n) => n + 1);
+        void refresh(importing.conn);
+      }}
+    />
+  );
+  const exportEl = exporting && <ExportDialog conn={exporting.conn} source={exporting.source} onClose={() => setExporting(null)} />;
+
   if (conns.length === 0) {
     return (
       <>
@@ -245,23 +294,43 @@ export default function App() {
         />
         {dialogEl}
         {confirmEl}
+{exportEl}
+{importEl}
       </>
     );
   }
 
-  const icon = (t: Tab) => (t.kind === "table" ? PATHS.table : t.kind === "console" ? PATHS.console : PATHS.history);
+  const icon = (t: Tab) => (t.kind === "table" ? PATHS.table : t.kind === "console" ? PATHS.console : t.kind === "diagram" ? PATHS.diagram : t.kind === "compare" ? PATHS.compare : PATHS.history);
 
   return (
     <div className="app">
       <Header conn={activeConn} onRun={activeTab?.kind === "console" && canRun ? () => runRef.current?.() : null} />
       <div className="workspace">
-        <ToolRail historyActive={activeTab?.kind === "history"} onHistory={openHistory} />
+        <ToolRail
+          historyActive={activeTab?.kind === "history"}
+          onHistory={openHistory}
+          compareActive={activeTab?.kind === "compare"}
+          onCompare={activeConn ? () => openCompare(activeConn) : null}
+          diagramActive={activeTab?.kind === "diagram"}
+          onDiagram={
+            activeConn
+              ? () => {
+                  const s = activeTab?.kind === "table" || activeTab?.kind === "diagram" ? activeTab.schema : defaultSchema(activeConn.schema)?.name;
+                  if (s) openDiagram(activeConn, s);
+                }
+              : null
+          }
+        />
         <Explorer
           saved={saved}
           conns={conns}
           connecting={connecting}
           activeTable={activeTab?.kind === "table" ? { connId: activeTab.connId, schema: activeTab.schema, table: activeTab.table } : null}
           onOpenTable={openTable}
+          onOpenDiagram={openDiagram}
+          onCompare={openCompare}
+          onImport={(conn, schema, table) => setImporting({ conn, schema, table })}
+          onExport={(conn, schema, table) => setExporting({ conn, source: { kind: "table", schema, table, columns: conn.schema.schemas.find((s) => s.name === schema)?.tables.find((t) => t.name === table)?.columns.map((c) => c.name) ?? [] } })}
           onOpenConsole={openConsole}
           onConnect={(c) => void connectConfig(c)}
           onDisconnect={disconnect}
@@ -306,6 +375,13 @@ export default function App() {
                 </div>
               );
             }
+            if (t.kind === "compare") {
+              return (
+                <div key={t.key} className="tab-pane" hidden={!active}>
+                  <CompareView conns={conns} initial={t.left} active={active} onStatus={setStatus} onOpenInEditor={(conn, sql) => openConsole(conn, sql, false)} />
+                </div>
+              );
+            }
             const conn = conns.find((c) => c.id === t.connId);
             if (!conn) return null;
             if (t.kind === "console") {
@@ -319,8 +395,17 @@ export default function App() {
                     onSql={noop}
                     onStatus={setStatus}
                     onOpenHistory={openHistory}
+                    session={t.key}
+                    onOpenInEditor={(sql) => openConsole(conn, sql, false)}
                     registerRun={registerRun}
                   />
+                </div>
+              );
+            }
+            if (t.kind === "diagram") {
+              return (
+                <div key={t.key} className="tab-pane" hidden={!active}>
+                  <DiagramView conn={conn} schema={t.schema} focus={t.focus} active={active} onStatus={setStatus} onBackToEditor={() => openConsole(conn, "", false)} />
                 </div>
               );
             }
@@ -328,7 +413,18 @@ export default function App() {
             return (
               <div key={t.key} className="tab-pane" hidden={!active}>
                 {table ? (
-                  <TableView conn={conn} schema={t.schema} table={table} active={active} onStatus={setStatus} />
+                  <TableView
+                    conn={conn}
+                    schema={t.schema}
+                    table={table}
+                    active={active}
+                    onStatus={setStatus}
+                    view={t.view}
+                    onView={(v) => setTableView(t.key, v)}
+                    onOpenInEditor={(sql) => openConsole(conn, sql, false)}
+                    onSchemaChanged={() => void refresh(conn)}
+                    externalReload={importTick}
+                  />
                 ) : (
                   <div className="main-empty">
                     <strong>{t.table} is gone</strong>
@@ -355,6 +451,8 @@ export default function App() {
       <StatusBar conn={activeConn} status={status} />
       {dialogEl}
       {confirmEl}
+{exportEl}
+{importEl}
     </div>
   );
 }
