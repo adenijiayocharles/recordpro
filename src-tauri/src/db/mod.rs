@@ -97,6 +97,8 @@ pub struct QueryResult {
     pub rows: Vec<Vec<serde_json::Value>>,
     /// More rows were available than the fetch size allowed.
     pub truncated: bool,
+    /// Later pages can be fetched by running the statement again.
+    pub pageable: bool,
     /// Rows changed, for statements that change rows.
     pub affected: Option<u64>,
     pub elapsed_ms: u64,
@@ -141,11 +143,17 @@ pub enum Session {
 }
 
 impl Session {
+    #[cfg(test)]
     pub async fn run(&mut self, sql: &str, fetch_size: usize) -> QueryRun {
+        self.run_from(sql, 0, fetch_size).await
+    }
+
+    /// `run`, leaving out the first `skip` rows.
+    pub async fn run_from(&mut self, sql: &str, skip: u64, fetch_size: usize) -> QueryRun {
         let outcome = match self {
-            Session::Sqlite(c) => sqlite::run_on(c, sql, fetch_size).await,
-            Session::Postgres(c) => postgres::run_on(c, sql, fetch_size).await,
-            Session::MySql(c) => mysql::run_on(c, sql, fetch_size).await,
+            Session::Sqlite(c) => sqlite::run_from(c, sql, skip, fetch_size).await,
+            Session::Postgres(c) => postgres::run_from(c, sql, skip, fetch_size).await,
+            Session::MySql(c) => mysql::run_from(c, sql, skip, fetch_size).await,
         };
         match outcome {
             Ok(result) => QueryRun::Ok { result },
@@ -333,6 +341,7 @@ mod tests {
                 columns: vec![],
                 rows: vec![],
                 truncated: false,
+                pageable: false,
                 affected: Some(2),
                 elapsed_ms: 3,
             },

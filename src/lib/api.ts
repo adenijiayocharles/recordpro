@@ -113,6 +113,8 @@ export interface QueryResult {
   rows: Cell[][];
   /** More rows matched than the fetch size; the rest were not read. */
   truncated: boolean;
+  /** Later pages can be fetched by running the statement again. */
+  pageable: boolean;
   /** Rows changed by a command; null for a query that returns rows. */
   affected: number | null;
   elapsed_ms: number;
@@ -449,7 +451,7 @@ export const api = {
     invoke<CompareResult>("compare_tables", { left, right, key, leftName, rightName }),
   mongoFind: (id: string, request: FindRequest) => invoke<FindResult>("mongo_find", { id, request }),
   /** `console` pins one connection to that console, so BEGIN and SET last between runs. */
-  runQuery: (id: string, sql: string, console?: string) => invoke<QueryRun>("run_query", { id, sql, console: console ?? null }),
+  runQuery: (id: string, sql: string, console?: string, skip?: number) => invoke<QueryRun>("run_query", { id, sql, console: console ?? null, skip: skip ?? null }),
   endSession: (id: string, console: string) => invoke<void>("end_session", { id, console }),
   historyList: (search: string | null, limit: number) => invoke<HistoryEntry[]>("history_list", { search, limit }),
   historyClear: () => invoke<void>("history_clear"),

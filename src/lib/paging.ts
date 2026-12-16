@@ -1,4 +1,4 @@
-// Page arithmetic for MongoDB finds. A page can come back shorter than asked
+// Page arithmetic for MongoDB finds and console results. A page can come back shorter than asked
 // for (large documents are cut off), so the next page starts after what really
 // arrived, and earlier starts are remembered for going back.
 
@@ -20,7 +20,7 @@ export function hasNext({ skip, count, limit, matched, truncated }: PageInfo): b
   return matched === null ? count >= limit : skip + count < matched;
 }
 
-export function rangeText({ skip, count, matched }: PageInfo): string {
+export function rangeText({ skip, count, matched }: Pick<PageInfo, "skip" | "count" | "matched">): string {
   const total = matched === null ? "" : ` of ${matched.toLocaleString("en-US")}`;
   if (count === 0) return `0${total}`;
   return `${(skip + 1).toLocaleString("en-US")}–${(skip + count).toLocaleString("en-US")}${total}`;

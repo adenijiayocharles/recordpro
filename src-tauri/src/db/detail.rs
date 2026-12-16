@@ -272,6 +272,12 @@ impl Db {
     }
 }
 
+/// Whether a later page of this statement's rows may be fetched by running it
+/// again: one plain read, the same rule as `EXPLAIN ANALYZE`.
+pub fn can_page(sql: &str) -> bool {
+    is_single_statement(sql) && is_safe_to_analyze(sql)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,6 +324,19 @@ mod tests {
             "EXPLAIN SELECT 1",
         ] {
             assert!(!is_safe_to_analyze(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn only_a_single_plain_read_can_be_paged() {
+        assert!(can_page("SELECT * FROM t ORDER BY id;"));
+        for sql in [
+            "DELETE FROM t RETURNING *",
+            "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x",
+            "SELECT 1; DELETE FROM t",
+            "UPDATE t SET a = 1",
+        ] {
+            assert!(!can_page(sql), "{sql}");
         }
     }
 }
