@@ -1934,7 +1934,8 @@ tr.st-row:hover .st-actions { display: inline-flex; }
 .find-box.find-project { flex: 1 1 120px; }
 .find-box.find-limit { flex: 0 0 72px; }
 .find-box input { height: 32px; width: 100%; box-sizing: border-box; padding: 0 10px; background: var(--bg); border: 1px solid var(--line-2); border-radius: 6px; color: var(--text); font-size: 12px; }
-.view-switch { align-self: flex-start; flex: none; }
+.doc-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.view-switch { flex: none; }
 .doc-scroll { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
 .doc-card { flex: none; border: 1px solid var(--line); border-radius: 8px; background: #161920; overflow: hidden; }
 .doc-head { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 10px 0 6px; font-size: 12px; }

@@ -250,7 +250,11 @@ impl Mongo {
 
     pub async fn find(&self, request: &FindRequest) -> AppResult<FindResult> {
         let filter = parse_document("Filter", &request.filter)?;
-        let sort = parse_document("Sort", &request.sort)?;
+        let mut sort = parse_document("Sort", &request.sort)?;
+        // Skipping through pages needs a fixed order, and natural order is not one.
+        if sort.is_empty() {
+            sort.insert("_id", 1_i32);
+        }
         let project = parse_document("Project", &request.project)?;
         let started = std::time::Instant::now();
         let collection = self
@@ -263,9 +267,7 @@ impl Mongo {
             .limit(request.limit.clamp(1, MAX_LIMIT))
             .skip(request.skip)
             .max_time(self.query_timeout);
-        if !sort.is_empty() {
-            find = find.sort(sort);
-        }
+        find = find.sort(sort);
         if !project.is_empty() {
             find = find.projection(project);
         }
@@ -387,6 +389,21 @@ mod tests {
             serde_json::to_string(&found.documents).unwrap(),
             r#"[{"user_id":{"$numberInt":"2"},"status":"active","n":{"$numberLong":"1"}}]"#
         );
+        // Pages follow on from each other, in `_id` order when none is given.
+        let page = |skip| FindRequest {
+            filter: String::new(),
+            sort: String::new(),
+            limit: 2,
+            skip,
+            ..request.clone()
+        };
+        let mut seen = Vec::new();
+        for skip in [0, 2] {
+            for d in mongo.find(&page(skip)).await.unwrap().documents {
+                seen.push(d["user_id"]["$numberInt"].as_str().unwrap().to_string());
+            }
+        }
+        assert_eq!(seen, ["1", "2", "3"]);
         db.drop().await.unwrap();
     }
 }

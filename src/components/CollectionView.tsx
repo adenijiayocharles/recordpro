@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorMessage, type FindResult } from "../lib/api";
 import { describe, documentKey, fieldNames, shellTokens, summary } from "../lib/ejson";
+import { hasNext, rangeText, type PageInfo } from "../lib/paging";
 import { Icon, PATHS } from "./Icon";
 import type { Conn, Status } from "../lib/types";
 
@@ -58,9 +59,13 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
   const [running, setRunning] = useState(false);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const latest = useRef(0);
+  /** The query on screen; paging repeats it, whatever the boxes now say. */
+  const [applied, setApplied] = useState(DEFAULTS);
+  /** `skip` of every page up to the one shown, for going back. */
+  const [starts, setStarts] = useState([0]);
 
   const find = useCallback(
-    async (query: typeof DEFAULTS) => {
+    async (query: typeof DEFAULTS, pages: number[] = [0]) => {
       const limit = Number(query.limit);
       if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
         setError("Limit: enter a whole number from 1 to 1000");
@@ -70,10 +75,12 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
       setRunning(true);
       setError(null);
       try {
-        const found = await api.mongoFind(conn.id, { database, collection, ...query, limit, skip: 0 });
+        const found = await api.mongoFind(conn.id, { database, collection, ...query, limit, skip: pages[pages.length - 1] });
         // A slower, older find must not replace a newer one.
         if (ticket !== latest.current) return;
         setResult(found);
+        setApplied(query);
+        setStarts(pages);
         // The first document starts expanded.
         setOpen(new Set(found.documents.length ? [documentKey(found.documents[0], 0)] : []));
       } catch (e) {
@@ -89,6 +96,14 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
   useEffect(() => {
     void find(DEFAULTS);
   }, [find]);
+
+  const page: PageInfo | null = result && {
+    skip: starts[starts.length - 1],
+    count: result.documents.length,
+    limit: Number(applied.limit),
+    matched: result.matched,
+    truncated: result.truncated,
+  };
 
   useEffect(() => {
     if (active) onStatus(result ? { rows: `${result.documents.length} document${result.documents.length === 1 ? "" : "s"} · ${result.elapsed_ms} ms` } : {});
@@ -118,7 +133,7 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
           <span>{database}.</span>
           {collection}
         </h1>
-        {result && <span className="pill grey">{result.matched === null ? `${docs.length} shown` : `${docs.length} of ${result.matched.toLocaleString()} match`}</span>}
+        {result && result.matched !== null && <span className="pill grey">{result.matched.toLocaleString()} match</span>}
         <span className="spacer" />
         {["Insert document", "Aggregate", "Indexes", "Export"].map((label) => (
           <button key={label} type="button" className="btn" disabled title={LATER}>
@@ -153,6 +168,7 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
         </button>
       </form>
 
+      <div className="doc-toolbar">
       <div className="segmented view-switch" role="group" aria-label="View">
         {(["tree", "table", "json"] as View[]).map((v) => (
           <button key={v} type="button" aria-pressed={view === v} className={"seg" + (view === v ? " active" : "")} onClick={() => setView(v)}>
@@ -160,13 +176,27 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
           </button>
         ))}
       </div>
+      {page && (
+        <div className="pager">
+          <button type="button" aria-label="Previous page" disabled={running || starts.length === 1} onClick={() => void find(applied, starts.slice(0, -1))}>
+            <Icon d={PATHS.prev} size={14} />
+          </button>
+          <span className="pager-text" aria-live="polite">
+            {rangeText(page)}
+          </span>
+          <button type="button" aria-label="Next page" disabled={running || !hasNext(page)} onClick={() => void find(applied, [...starts, page.skip + page.count])}>
+            <Icon d={PATHS.next} size={14} />
+          </button>
+        </div>
+      )}
+      </div>
 
       {error && (
         <div className="banner error" role="alert">
           {error}
         </div>
       )}
-      {result?.truncated && <div className="banner warn">These documents are large, so only the first {docs.length} are shown. Project fewer fields or lower the limit.</div>}
+      {result?.truncated && <div className="banner warn">These documents are large, so this page holds only {docs.length}. Project fewer fields or lower the limit.</div>}
 
       <div className="doc-scroll">
         {result && docs.length === 0 && <p className="tree-empty">No documents match.</p>}
