@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
@@ -236,7 +236,9 @@ export default function App() {
   };
 
   const openHistory = () => openTab(HISTORY_TAB);
-  historyRef.current = openHistory;
+  useLayoutEffect(() => {
+    historyRef.current = openHistory;
+  });
 
   /** Close several tabs at once. If the open tab goes, `keep` (or the nearest one left) takes its place. */
   const closeTabs = (keys: string[], keep?: string) => {
@@ -272,6 +274,8 @@ export default function App() {
     const right = tabs.slice(i + 1).map((t) => t.key);
     const others = [...left, ...right];
     const none = (n: number) => (n === 0 ? "No tabs there" : undefined);
+    // closeTab(s) read a ref, but only when the menu item is chosen, never while rendering.
+    /* eslint-disable react-hooks/refs */
     return [
       { label: "Close", onSelect: () => closeTab(key) },
       { label: "Close other tabs", disabled: others.length === 0, hint: none(others.length), onSelect: () => closeTabs(others, key) },
@@ -279,6 +283,7 @@ export default function App() {
       { label: "Close tabs to the left", disabled: left.length === 0, hint: none(left.length), onSelect: () => closeTabs(left, key) },
       { label: "Close tabs to the right", disabled: right.length === 0, hint: none(right.length), onSelect: () => closeTabs(right, key) },
     ];
+    /* eslint-enable react-hooks/refs */
   };
 
   const dropConn = (id: string) => {

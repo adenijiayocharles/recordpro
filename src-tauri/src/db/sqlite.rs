@@ -494,10 +494,18 @@ mod tests {
         assert_eq!(p.total, 3);
         assert_eq!(p.rows, vec![vec![json!(2), json!("a")]]);
         // A known count is trusted, so page turns skip the count; a missing or negative one counts again.
-        let known = page(&pool, "main", "parent", None, 1, 1, Some(42)).await.unwrap();
+        let known = page(&pool, "main", "parent", None, 1, 1, Some(42))
+            .await
+            .unwrap();
         assert_eq!(known.total, 42);
         assert_eq!(known.rows, p.rows);
-        assert_eq!(page(&pool, "main", "parent", None, 1, 1, Some(-1)).await.unwrap().total, 3);
+        assert_eq!(
+            page(&pool, "main", "parent", None, 1, 1, Some(-1))
+                .await
+                .unwrap()
+                .total,
+            3
+        );
     }
 
     #[tokio::test]

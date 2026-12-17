@@ -168,13 +168,16 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   const keepInView = (row: number, col: number) => {
     const el = scrollRef.current;
     if (!el) return;
-    const top = HEAD_HEIGHT + row * ROW_HEIGHT;
+    const top = HEAD_HEIGHT + row * rowH;
     if (top - HEAD_HEIGHT < el.scrollTop) el.scrollTop = top - HEAD_HEIGHT;
-    else if (top + ROW_HEIGHT > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW_HEIGHT - el.clientHeight;
-    let left = NUM_WIDTH;
+    else if (top + rowH > el.scrollTop + el.clientHeight) el.scrollTop = top + rowH - el.clientHeight;
+    // Pinned key columns stay put, so a column that scrolls must clear them as well.
+    if (pinned.has(headers[col].id)) return;
+    const stuck = pinLeft("") ; // width of the row numbers plus every pinned column
+    let left = numWidth;
     for (let i = 0; i < col; i++) left += widthOf(headers[i].id, headers[i].getSize());
     const width = widthOf(headers[col].id, headers[col].getSize());
-    if (left - NUM_WIDTH < el.scrollLeft) el.scrollLeft = left - NUM_WIDTH;
+    if (left - stuck < el.scrollLeft) el.scrollLeft = left - stuck;
     else if (left + width > el.scrollLeft + el.clientWidth) el.scrollLeft = left + width - el.clientWidth;
   };
 

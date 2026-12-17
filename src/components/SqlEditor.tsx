@@ -155,11 +155,11 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
   const runHereRef = useRef<(v: EditorView) => boolean>(() => false);
   const settings = useSettings();
   const settingsRef = useRef(settings);
-  settingsRef.current = settings;
   const runRef = useRef(onRun);
   const changeRef = useRef(onChange);
   // Kept current after each render, ahead of the effects below that read them.
   useLayoutEffect(() => {
+    settingsRef.current = settings;
     runRef.current = onRun;
     changeRef.current = onChange;
   });
