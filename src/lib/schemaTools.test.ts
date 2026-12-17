@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ForeignKey, PlanNode, TableInfo } from "./api";
-import { columnWidths, ddlHeader, edgePath, flattenPlan, formatBytes, formatMs, layoutDiagram, missingIndexHint, tokenize } from "./schemaTools";
+import { columnWidths, ddlHeader, edgePath, edgeRoute, pathThrough, flattenPlan, formatBytes, formatMs, layoutDiagram, missingIndexHint, tokenize } from "./schemaTools";
 
 const col = (name: string, pk = false, fk = false) => ({ name, data_type: "int", not_null: false, primary_key: pk, foreign_key: fk });
 const table = (name: string, cols = [col("id", true)]): TableInfo => ({ name, kind: "table", columns: cols });
@@ -186,3 +186,41 @@ describe("diagram card width", () => {
   });
 });
 
+describe("edge routing", () => {
+  const card = (name: string, x: number, y: number, w = 240, h = 100) => ({ name, x, y, w, h, rows: [], hidden: 0, view: false });
+
+  it("keeps the direct path when nothing is in the way", () => {
+    const a = card("a", 40, 40);
+    const b = card("b", 400, 40);
+    const r = edgeRoute(a, b, 60, 80, [a, b]);
+    expect(r.points).toHaveLength(4);
+  });
+
+  it("goes around a card that sits between the two ends", () => {
+    const a = card("a", 40, 40);
+    const wall = card("wall", 400, 20, 240, 120); // straight in the way at y = 60
+    const b = card("b", 760, 40);
+    const r = edgeRoute(a, b, 60, 80, [a, wall, b]);
+    expect(r.points!.length).toBeGreaterThan(4);
+    // No horizontal piece of the route passes through the wall.
+    const pts = r.points!;
+    for (let i = 1; i < pts.length; i++) {
+      if (pts[i].y !== pts[i - 1].y) continue;
+      const lo = Math.min(pts[i].x, pts[i - 1].x);
+      const hi = Math.max(pts[i].x, pts[i - 1].x);
+      const crosses = lo < wall.x + wall.w && hi > wall.x && pts[i].y > wall.y && pts[i].y < wall.y + wall.h;
+      expect(crosses).toBe(false);
+    }
+  });
+
+  it("hops over a line that crosses it, and not over one that does not", () => {
+    const line = [{ x: 0, y: 50 }, { x: 100, y: 50 }];
+    const hop = pathThrough(line, [{ x: 50, y1: 0, y2: 100 }]);
+    expect(hop).toContain("a5 5 0 0 1 10 0");
+    expect(pathThrough(line, [{ x: 50, y1: 60, y2: 100 }])).toBe("M0 50 H100");
+    // Leftwards, the arc turns the other way.
+    expect(pathThrough([...line].reverse(), [{ x: 50, y1: 0, y2: 100 }])).toContain("a5 5 0 0 0 -10 0");
+    // A crossing right at a corner is not hopped.
+    expect(pathThrough(line, [{ x: 2, y1: 0, y2: 100 }])).toBe("M0 50 H100");
+  });
+});

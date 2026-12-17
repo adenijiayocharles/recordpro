@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, errorMessage, type ForeignKey } from "../lib/api";
-import { CARD_HEAD, ROW_H, columnWidths, edgePath, layoutDiagram } from "../lib/schemaTools";
+import { CARD_HEAD, ROW_H, columnWidths, edgeRoute, layoutDiagram, pathThrough, verticalSegments } from "../lib/schemaTools";
 import type { Conn, Status } from "../lib/types";
 
 interface Props {
@@ -79,6 +79,13 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
   if (!layout) return <p className="results-empty">Reading relations…</p>;
 
   const byName = new Map(layout.cards.map((c) => [c.name, c]));
+  // Route every line first, so each can hop over the vertical pieces of the others.
+  const routed = layout.edges.map((e) => ({ e, route: edgeRoute(byName.get(e.from)!, byName.get(e.to)!, e.fromY, e.toY, layout.cards) }));
+  const routes = routed.map(({ e, route }, i) => ({
+    e,
+    route,
+    d: route.points ? pathThrough(route.points, routed.flatMap((o, j) => (j === i ? [] : verticalSegments(o.route.points)))) : route.loop!,
+  }));
   const related = new Set(layout.edges.filter((e) => e.from === selected || e.to === selected).flatMap((e) => [e.from, e.to]));
   const title = conn.config.driver === "sqlite" ? conn.config.name : `${conn.schema.database}.${schema}`;
   const keys = layout.edges.length;
@@ -101,10 +108,8 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
                 <path d="M0 0 10 5 0 10z" fill="#7d8491" />
               </marker>
             </defs>
-            {layout.edges.map((e, i) => {
-              const a = byName.get(e.from)!;
-              const b = byName.get(e.to)!;
-              const p = edgePath(a, b, e.fromY, e.toY);
+            {routes.map(({ e, route, d }, i) => {
+              const p = { d, lx: route.lx, ly: route.ly };
               const lit = selected && (e.from === selected || e.to === selected);
               return (
                 <g key={i} opacity={selected && !lit ? 0.3 : 1}>
