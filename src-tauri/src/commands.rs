@@ -402,6 +402,7 @@ pub async fn run_query(
     sql: String,
     console: Option<String>,
     skip: Option<u64>,
+    confirmed: Option<bool>,
     state: State<'_, AppState>,
 ) -> AppResult<QueryRun> {
     let conn = state.conns.get(&id).await?;
@@ -411,6 +412,18 @@ pub async fn run_query(
         });
     }
 
+    // DROP, TRUNCATE and a DELETE or UPDATE with no WHERE wait for a yes. The
+    // front end asks and sends the statement again with `confirmed`.
+    if !confirmed.unwrap_or(false)
+        && let Some(why) = crate::db::detail::destructive_reason(&sql)
+    {
+        return Ok(QueryRun::Error {
+            error: QueryError {
+                code: Some("needs_confirm".into()),
+                ..QueryError::plain(why)
+            },
+        });
+    }
     // The database's read-only setting can be undone from a console, so a
     // read-only source only runs plain reads, inside a read-only transaction.
     let read_only = conn.config.advanced.read_only

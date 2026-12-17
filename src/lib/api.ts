@@ -465,7 +465,8 @@ export const api = {
   mongoExport: (id: string, request: DocumentQuery, format: DocumentFormat, encoding: ExportOptions["encoding"], to: Destination) =>
     invoke<ExportOutcome>("mongo_export", { id, request, format, encoding, to }),
   /** `console` pins one connection to that console, so BEGIN and SET last between runs. */
-  runQuery: (id: string, sql: string, console?: string, skip?: number) => invoke<QueryRun>("run_query", { id, sql, console: console ?? null, skip: skip ?? null }),
+  runQuery: (id: string, sql: string, console?: string, skip?: number, confirmed?: boolean) =>
+    invoke<QueryRun>("run_query", { id, sql, console: console ?? null, skip: skip ?? null, confirmed: confirmed ?? false }),
   endSession: (id: string, console: string) => invoke<void>("end_session", { id, console }),
   historyList: (search: string | null, limit: number) => invoke<HistoryEntry[]>("history_list", { search, limit }),
   historyClear: () => invoke<void>("history_clear"),

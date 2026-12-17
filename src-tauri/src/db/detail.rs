@@ -211,6 +211,31 @@ impl Db {
     }
 }
 
+/// Why a statement deserves a second look before it runs, or `None`. It reads
+/// each `;`-separated piece: DROP and TRUNCATE remove data for good, and a
+/// DELETE or UPDATE with no WHERE touches every row. It reads words, not
+/// quotes, so it errs towards asking.
+pub fn destructive_reason(sql: &str) -> Option<&'static str> {
+    for piece in sql.split(';') {
+        let first = leading_keyword(piece);
+        let has_where = piece
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|w| w.eq_ignore_ascii_case("WHERE"));
+        match first.as_str() {
+            "DROP" => return Some("DROP removes the object and everything in it for good."),
+            "TRUNCATE" => return Some("TRUNCATE empties the table for good."),
+            "DELETE" if !has_where => {
+                return Some("This DELETE has no WHERE, so it removes every row.");
+            }
+            "UPDATE" if !has_where => {
+                return Some("This UPDATE has no WHERE, so it changes every row.");
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Why a statement may not run on a read-only source, or `None` if it may.
 ///
 /// The database's own read-only setting is only a session default that a
@@ -336,6 +361,32 @@ mod tests {
             "SELECT 1 /* /* */ ' */ ; COMMIT; DELETE FROM t; --'",
         ] {
             assert!(!is_single_statement(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn destructive_statements_are_noticed() {
+        for sql in [
+            "DROP TABLE t",
+            "  drop schema s cascade",
+            "TRUNCATE t",
+            "DELETE FROM t",
+            "update t set a = 1",
+            "SELECT 1; DELETE FROM t",
+            "-- tidy\nDROP INDEX i",
+        ] {
+            assert!(destructive_reason(sql).is_some(), "{sql}");
+        }
+        for sql in [
+            "SELECT * FROM t",
+            "DELETE FROM t WHERE id = 1",
+            "update t set a = 1 where b = 2",
+            "INSERT INTO t VALUES (1)",
+            "CREATE TABLE t (a int)",
+            "ALTER TABLE t ADD COLUMN b int",
+            "",
+        ] {
+            assert_eq!(destructive_reason(sql), None, "{sql}");
         }
     }
 
