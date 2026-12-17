@@ -579,12 +579,10 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                   <input type="checkbox" checked={cfg.advanced.read_only} onChange={(e) => patchAdv({ read_only: e.target.checked })} />
                   {mongo ? "Read-only: refuse changes to documents and indexes" : redis ? "Read-only: refuse commands that change keys" : "Read-only: refuse statements that change data"}
                 </label>
-                {!mongo && (
-                  <label className="check">
-                    <input type="checkbox" checked={cfg.advanced.production} onChange={(e) => patchAdv({ production: e.target.checked })} />
-                    Production: ask before any {redis ? "command" : "statement"} that changes data{redis ? "" : " or structure"}
-                  </label>
-                )}
+                <label className="check">
+                  <input type="checkbox" checked={cfg.advanced.production} onChange={(e) => patchAdv({ production: e.target.checked })} />
+                  Production: ask before anything that changes data{mongo || redis ? "" : " or structure"}
+                </label>
                 <label className="check">
                   <input type="checkbox" checked={cfg.advanced.record_history} onChange={(e) => patchAdv({ record_history: e.target.checked })} />
                   Keep a history of what I run here

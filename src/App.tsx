@@ -5,6 +5,7 @@ import { ConnectDialog } from "./components/ConnectDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { getSettings, useSettings } from "./lib/settings";
 import { bindingFor, matches } from "./lib/keymap";
+import { markProduction, setProductionAsker } from "./lib/production";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
 import { ExportDialog, type ExportSource } from "./components/ExportDialog";
 import { Explorer } from "./components/Explorer";
@@ -74,6 +75,17 @@ export default function App() {
   const [canRun, setCanRun] = useState(false);
   const runRef = useRef<(() => void) | null>(null);
   const consoles = useRef(0);
+  /** A write waiting for a yes on a production data source. */
+  const [prodAsk, setProdAsk] = useState<{ what: string; answer: (yes: boolean) => void } | null>(null);
+
+  // Tell the write guard which sources are production, and give it a way to ask.
+  useEffect(() => {
+    conns.forEach((c) => markProduction(c.id, c.config.advanced.production));
+  }, [conns]);
+  useEffect(() => {
+    setProductionAsker((what) => new Promise<boolean>((resolve) => setProdAsk({ what, answer: resolve })));
+    return () => setProductionAsker(null);
+  }, []);
 
   useEffect(() => {
     api.listConnections().then(setSaved).catch((e) => setNotice(`Could not read your saved data sources: ${errorMessage(e)}`));
@@ -351,6 +363,21 @@ export default function App() {
       onSave={save}
     />
   );
+  const prodEl = prodAsk && (
+    <ConfirmDialog
+      title="Change a production data source?"
+      message={`You are about to ${prodAsk.what} on a data source marked as production.`}
+      confirmLabel="Continue"
+      onCancel={() => {
+        prodAsk.answer(false);
+        setProdAsk(null);
+      }}
+      onConfirm={() => {
+        prodAsk.answer(true);
+        setProdAsk(null);
+      }}
+    />
+  );
   const confirmEl = removing && (
     <ConfirmDialog
       title={`Remove ${removing.name}?`}
@@ -586,6 +613,7 @@ export default function App() {
       <StatusBar conn={activeConn} status={status} />
       {dialogEl}
       {confirmEl}
+      {prodEl}
 {exportEl}
 {importEl}
     </div>
