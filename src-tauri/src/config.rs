@@ -170,6 +170,11 @@ impl ConnectionConfig {
         if self.name.trim().is_empty() {
             return Err("Give the data source a name".into());
         }
+        if let Some(word) = destructive_startup_word(&self.advanced.on_connect) {
+            return Err(format!(
+                "\"Run on connect\" runs every time a connection opens, so it cannot hold {word}. Use it for settings such as SET search_path."
+            ));
+        }
         match self.driver {
             Driver::Sqlite => {
                 if self.file.as_deref().unwrap_or("").trim().is_empty() {
@@ -244,6 +249,48 @@ impl ConnectionConfig {
 
 /// The most rows one statement may bring back at a time.
 pub const MAX_FETCH_SIZE: usize = 10_000;
+
+/// Words that change or remove data or access. "Run on connect" runs on every
+/// connection, so a statement with one of them would run again and again.
+const DESTRUCTIVE_WORDS: &[&str] = &[
+    "DELETE", "DROP", "TRUNCATE", "UPDATE", "ALTER", "RENAME", "GRANT", "REVOKE",
+];
+
+/// The first destructive word in a startup script, ignoring text inside
+/// quotes and `--` / `#` comments, or `None`. It reads words, not grammar, so
+/// an unquoted column called `update` is refused too. `/* */` comments are
+/// read as code, because MySQL runs the inside of `/*! ... */`.
+pub fn destructive_startup_word(sql: &str) -> Option<&'static str> {
+    let mut clean = String::with_capacity(sql.len());
+    let mut chars = sql.chars().peekable();
+    while let Some(c) = chars.next() {
+        let skip_to: Option<char> = match c {
+            '\'' | '"' | '`' => Some(c),
+            '#' => Some('\n'),
+            '-' if chars.peek() == Some(&'-') => Some('\n'),
+            _ => None,
+        };
+        match skip_to {
+            Some(end) => {
+                for d in chars.by_ref() {
+                    if d == end {
+                        break;
+                    }
+                }
+                clean.push(' ');
+            }
+            None => clean.push(c),
+        }
+    }
+    clean
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .find_map(|w| {
+            DESTRUCTIVE_WORDS
+                .iter()
+                .copied()
+                .find(|d| w.eq_ignore_ascii_case(d))
+        })
+}
 
 /// A host name or address that is safe to hand to `ssh`: it cannot start with a
 /// dash (which `ssh` would read as an option) and holds no spaces or control
@@ -323,6 +370,16 @@ pub fn is_local_host(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validate_refuses_a_destructive_startup_script() {
+        let mut c = pg();
+        c.advanced.on_connect = "DELETE FROM sessions".into();
+        let e = c.validate().unwrap_err();
+        assert!(e.contains("DELETE"), "{e}");
+        c.advanced.on_connect = "SET search_path TO app".into();
+        assert_eq!(c.validate(), Ok(()));
+    }
 
     fn pg() -> ConnectionConfig {
         ConnectionConfig {
@@ -535,5 +592,40 @@ mod tests {
         let mut lite = mysql("db.internal");
         lite.driver = Driver::Sqlite;
         assert!(!lite.is_unprotected_remote(), "a file has no network");
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[test]
+    fn startup_script_refuses_destructive_words() {
+        for sql in [
+            "DELETE FROM t",
+            "delete from t where a = 1",
+            "SET x = 1; DROP TABLE t",
+            "truncate t",
+            "UPDATE t SET a = 1",
+            "ALTER TABLE t ADD c int",
+            "GRANT ALL ON t TO u",
+            "/*! DROP TABLE t */",
+        ] {
+            assert!(destructive_startup_word(sql).is_some(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn startup_script_allows_settings_and_quoted_text() {
+        for sql in [
+            "",
+            "SET search_path TO app;",
+            "SET application_name = 'update the drop';",
+            "SELECT 1 -- delete later",
+            "SET @x = \"drop\";",
+            "SELECT updated_at FROM t",
+        ] {
+            assert_eq!(destructive_startup_word(sql), None, "{sql}");
+        }
     }
 }

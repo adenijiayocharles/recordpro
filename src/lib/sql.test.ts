@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { qualifiedName, quoteIdent, selectDistinct, selectTop, splitStatements, statementAt } from "./sql";
+import { hasRefusedStartupWord, qualifiedName, quoteIdent, selectDistinct, selectTop, splitStatements, statementAt, unqualifiedTables } from "./sql";
 
 const texts = (sql: string) => splitStatements(sql).map((s) => sql.slice(s.from, s.to));
 
@@ -75,3 +75,21 @@ describe("generated SQL", () => {
     expect(splitStatements(sql)).toHaveLength(1);
   });
 });
+
+describe("startup script checks", () => {
+  it("finds tables with no database in front", () => {
+    expect(unqualifiedTables("SELECT * FROM orders")).toEqual(["orders"]);
+    expect(unqualifiedTables("select 1 from a join b on a.id = b.id")).toEqual(["a", "b"]);
+    expect(unqualifiedTables("SELECT * FROM shop.orders")).toEqual([]);
+    expect(unqualifiedTables("SELECT * FROM generate_series(1, 3)")).toEqual([]);
+    expect(unqualifiedTables("SET search_path TO app; SELECT 'from nowhere'")).toEqual([]);
+    expect(unqualifiedTables("SELECT 1 -- from x")).toEqual([]);
+  });
+
+  it("spots words the backend refuses", () => {
+    expect(hasRefusedStartupWord("DELETE FROM t")).toBe(true);
+    expect(hasRefusedStartupWord("SET x = 'delete'")).toBe(false);
+    expect(hasRefusedStartupWord("SELECT updated_at FROM t")).toBe(false);
+  });
+});
+

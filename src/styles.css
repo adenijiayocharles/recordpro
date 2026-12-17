@@ -1986,3 +1986,7 @@ tr.st-row:hover .st-actions { display: inline-flex; }
 .index-form h2 { margin: 0; font-size: 13px; font-weight: 600; }
 .index-checks { display: flex; gap: 24px; }
 .index-submit { display: flex; justify-content: flex-end; }
+
+.field-note.field-error {
+  color: var(--error);
+}
