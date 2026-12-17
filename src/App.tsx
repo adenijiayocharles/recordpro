@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
+import { SettingsDialog } from "./components/SettingsDialog";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
 import { ExportDialog, type ExportSource } from "./components/ExportDialog";
 import { Explorer } from "./components/Explorer";
@@ -33,6 +34,18 @@ export default function App() {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ editing: ConnectionConfig | null } | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === ",") {
+        e.preventDefault();
+        setSettingsOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const [removing, setRemoving] = useState<ConnectionConfig | null>(null);
   const [importing, setImporting] = useState<{ conn: Conn; schema: string; table: string } | null>(null);
   const [importTick, setImportTick] = useState(0);
@@ -289,6 +302,7 @@ export default function App() {
     if (conn) openConsole(conn, entry.sql, run);
   };
 
+  const settingsEl = settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />;
   const dialogEl = dialog && (
     <ConnectDialog
       editing={dialog.editing}
@@ -335,7 +349,9 @@ export default function App() {
           onOpenSample={openSample}
           onOpenSaved={openSaved}
           onRemove={setRemoving}
+          onSettings={() => setSettingsOpen(true)}
         />
+        {settingsEl}
         {dialogEl}
         {confirmEl}
 {exportEl}
@@ -348,7 +364,8 @@ export default function App() {
 
   return (
     <div className="app">
-      <Header conn={activeConn} onRun={activeTab?.kind === "console" && canRun ? () => runRef.current?.() : null} />
+      <Header conn={activeConn} onRun={activeTab?.kind === "console" && canRun ? () => runRef.current?.() : null} onSettings={() => setSettingsOpen(true)} />
+      {settingsEl}
       <div className="workspace">
         <ToolRail
           historyActive={activeTab?.kind === "history"}

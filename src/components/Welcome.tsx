@@ -13,15 +13,16 @@ interface Props {
   onOpenSample: () => void;
   onOpenSaved: (c: ConnectionConfig) => void;
   onRemove: (c: ConnectionConfig) => void;
+  onSettings: () => void;
 }
 
-export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSample, onOpenSaved, onRemove }: Props) {
+export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSample, onOpenSaved, onRemove, onSettings }: Props) {
   return (
     <div className="welcome">
       <header className="header">
         <Logo />
         <div className="grow" />
-        <button type="button" className="icon-btn" aria-label="Settings" disabled title="Settings arrives in phase 5">
+        <button type="button" className="icon-btn" aria-label="Settings" title="Settings (⌘,)" onClick={onSettings}>
           <Icon d={PATHS.gear} size={18} />
         </button>
       </header>

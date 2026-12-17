@@ -2378,3 +2378,94 @@ tr.st-row:hover .st-actions { display: inline-flex; }
   color: var(--text);
   font: inherit;
 }
+
+/* Settings dialog */
+.settings-dialog {
+  width: 760px;
+  height: 520px;
+}
+.set-nav {
+  width: 190px;
+  flex: none;
+  padding: 12px 8px;
+  border-right: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.set-nav-item {
+  display: block;
+  width: 100%;
+  height: 32px;
+  padding: 0 12px;
+  text-align: left;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  color: var(--text-2);
+}
+.set-nav-item:hover {
+  background: var(--control);
+}
+.set-nav-item.active {
+  background: var(--active);
+  color: var(--text);
+}
+.set-pane {
+  flex: 1;
+  overflow: auto;
+  padding: 18px 24px;
+}
+.set-pane h2 {
+  margin: 0 0 14px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.set-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--row-line);
+}
+.set-label {
+  width: 190px;
+  flex: none;
+  min-height: var(--control-h);
+  display: flex;
+  align-items: center;
+  color: var(--text-2);
+}
+.set-control {
+  flex: 1;
+  min-width: 0;
+}
+.set-control .ui-input[type="number"] {
+  width: 90px;
+}
+.set-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+}
+.set-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.swatches {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  height: var(--control-h);
+}
+.swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+}
+.swatch.on {
+  border-color: var(--text);
+  box-shadow: 0 0 0 2px var(--panel);
+}

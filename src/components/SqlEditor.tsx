@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { MySQL, PostgreSQL, SQLite, sql, type SQLDialect } from "@codemirror/lang-sql";
-import { HighlightStyle, bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
+import { HighlightStyle, bracketMatching, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language";
 import { setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import { Compartment, EditorState, Prec } from "@codemirror/state";
 import {
@@ -18,6 +18,7 @@ import { tags as t } from "@lezer/highlight";
 import type { Driver, Schema } from "../lib/api";
 import { defaultSchema } from "../lib/defaultSchema";
 import { statementAt } from "../lib/sql";
+import { useSettings, type Settings } from "../lib/settings";
 
 /** An error to underline: where it starts is relative to the statement that ran. */
 export interface EditorError {
@@ -44,9 +45,9 @@ const DIALECTS: Record<Driver, SQLDialect> = { sqlite: SQLite, postgres: Postgre
 // Colours from the design's Main and Completion screens.
 const theme = EditorView.theme(
   {
-    "&": { height: "100%", backgroundColor: "var(--bg)", color: "var(--text)", fontSize: "13px" },
+    "&": { height: "100%", backgroundColor: "var(--bg)", color: "var(--text)", fontSize: "var(--editor-size, 13px)" },
     "&.cm-focused": { outline: "none" },
-    ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "22px" },
+    ".cm-scroller": { fontFamily: "var(--editor-font, var(--font-mono))", lineHeight: "var(--editor-line, 22px)" },
     ".cm-content": { caretColor: "var(--accent)", padding: "8px 0" },
     ".cm-cursor": { borderLeftColor: "var(--accent)" },
     ".cm-activeLine": { backgroundColor: "#1a2030" },
@@ -105,10 +106,26 @@ function wordEnd(text: string, pos: number): number {
   return pos + (m ? m[0].length : 1);
 }
 
+/** The parts of the editor a person can change in Settings. */
+function prefsExtension(p: Settings) {
+  return [
+    p.lineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : [],
+    p.highlightLine ? highlightActiveLine() : [],
+    p.wrapLines ? EditorView.lineWrapping : [],
+    p.closeBrackets ? closeBrackets() : [],
+    indentUnit.of(p.indentWith === "tabs" ? "\t" : " ".repeat(p.indentSize)),
+    EditorState.tabSize.of(p.indentSize),
+  ];
+}
+
 export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const language = useRef(new Compartment());
+  const prefs = useRef(new Compartment());
+  const settings = useSettings();
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
   const runRef = useRef(onRun);
   const changeRef = useRef(onChange);
   runRef.current = onRun;
@@ -140,15 +157,12 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
     const state = EditorState.create({
       doc: initialDoc,
       extensions: [
-        lineNumbers(),
-        highlightActiveLine(),
-        highlightActiveLineGutter(),
+        prefs.current.of(prefsExtension(settingsRef.current)),
         drawSelection(),
         history(),
         indentOnInput(),
         bracketMatching(),
-        closeBrackets(),
-        autocompletion({ icons: false }),
+        autocompletion({ icons: false, activateOnTyping: settingsRef.current.suggest }),
         language.current.of(languageExt),
         syntaxHighlighting(highlight),
         placeholder("Write SQL here. ⌘↵ runs the statement under the cursor."),
@@ -173,6 +187,10 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
     // The editor is created once per tab; later changes go through compartments.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: prefs.current.reconfigure(prefsExtension(settings)) });
+  }, [settings]);
 
   useEffect(() => {
     view.current?.dispatch({ effects: language.current.reconfigure(languageExt) });

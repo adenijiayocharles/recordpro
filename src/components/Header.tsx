@@ -15,10 +15,11 @@ interface Props {
   conn: Conn | null;
   /** Set while a console is showing: runs the statement under its caret. */
   onRun: (() => void) | null;
+  onSettings: () => void;
 }
 
-/** Search everywhere and Settings arrive in phase 5, so those two are inert for now. */
-export function Header({ conn, onRun }: Props) {
+/** Search everywhere arrives in a later step, so that box is inert for now. */
+export function Header({ conn, onRun, onSettings }: Props) {
   const detail = conn ? connDetail(conn.config, conn.sample) : "";
   return (
     <header className="header">
@@ -43,7 +44,7 @@ export function Header({ conn, onRun }: Props) {
         <span className="grow">Search tables, columns, files…</span>
         <kbd>⇧⇧</kbd>
       </button>
-      <button type="button" className="icon-btn" aria-label="Settings" disabled title="Settings arrives in phase 5">
+      <button type="button" className="icon-btn" aria-label="Settings" title="Settings (⌘,)" onClick={onSettings}>
         <Icon d={PATHS.gear} size={18} />
       </button>
     </header>

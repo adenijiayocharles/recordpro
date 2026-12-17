@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { columnSizingFeature, createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Icon, PATHS } from "./Icon";
+import { useSettings } from "../lib/settings";
 import { KINDS, MIN_COLUMN_WIDTH, columnWidth, formatCell, kindOf, type Kind } from "../lib/columnKind";
 import type { Cell, ColumnInfo, Sort } from "../lib/api";
 
@@ -48,6 +49,7 @@ interface Props {
 }
 
 export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedColumn, onSelectColumn, resetKey, edit }: Props) {
+  const { nullText } = useSettings();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState<{ row: number; col: string } | null>(null);
   useEffect(() => setEditing(null), [resetKey, columns]);
@@ -226,7 +228,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                       onDoubleClick={edit && state !== "deleted" ? () => setEditing({ row: v.index, col: cell.column.id }) : undefined}
                       title={value === null ? "NULL" : value === undefined ? "Uses the column's default" : String(value)}
                     >
-                      {value === null ? <span className="null">NULL</span> : value === undefined ? <span className="null">DEFAULT</span> : formatCell(value, m.kind)}
+                      {value === null ? <span className="null">{nullText}</span> : value === undefined ? <span className="null">DEFAULT</span> : formatCell(value, m.kind)}
                     </div>
                   );
                 })}
