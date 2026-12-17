@@ -412,8 +412,7 @@ pub async fn run_query(
     }
 
     // The database's read-only setting can be undone from a console, so a
-    // read-only source only runs plain reads, and has the setting put back
-    // before each run (a SELECT can still call set_config).
+    // read-only source only runs plain reads, inside a read-only transaction.
     let read_only = conn.config.advanced.read_only
         && matches!(conn.config.driver, Driver::Postgres | Driver::Mysql);
     if read_only && let Some(why) = crate::db::detail::read_only_violation(&sql) {
@@ -421,9 +420,13 @@ pub async fn run_query(
             error: QueryError::plain(why),
         });
     }
-    let reapply = match conn.config.driver {
-        Driver::Postgres => "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
-        _ => "SET SESSION TRANSACTION READ ONLY",
+    // Each statement runs inside a READ ONLY transaction that the app opens
+    // and always rolls back. A statement cannot undo that (PostgreSQL and
+    // MySQL both refuse READ WRITE inside it), whatever the earlier session
+    // settings were, so the checks above are a second line, not the only one.
+    let (begin, end) = match conn.config.driver {
+        Driver::Postgres => ("BEGIN READ ONLY", "ROLLBACK"),
+        _ => ("START TRANSACTION READ ONLY", "ROLLBACK"),
     };
 
     let skip = skip.unwrap_or(0);
@@ -451,14 +454,19 @@ pub async fn run_query(
         match (&session, read_only) {
             (Some(s), true) => {
                 let mut s = s.lock().await;
-                let _ = s.run_from(reapply, 0, 1).await;
-                s.run_from(&sql, skip, fetch_size).await
+                let _ = s.run_from(end, 0, 1).await;
+                let _ = s.run_from(begin, 0, 1).await;
+                let run = s.run_from(&sql, skip, fetch_size).await;
+                let _ = s.run_from(end, 0, 1).await;
+                run
             }
             (Some(s), false) => s.lock().await.run_from(&sql, skip, fetch_size).await,
             (None, true) => match conn.db.open_session().await {
                 Ok(mut s) => {
-                    let _ = s.run_from(reapply, 0, 1).await;
-                    s.run_from(&sql, 0, fetch_size).await
+                    let _ = s.run_from(begin, 0, 1).await;
+                    let run = s.run_from(&sql, 0, fetch_size).await;
+                    let _ = s.run_from(end, 0, 1).await;
+                    run
                 }
                 Err(e) => QueryRun::Error {
                     error: QueryError::plain(e.to_string()),

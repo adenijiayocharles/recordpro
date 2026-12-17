@@ -224,6 +224,16 @@ pub fn read_only_violation(sql: &str) -> Option<&'static str> {
     if !is_single_statement(sql) {
         return Some("A read-only data source runs one statement at a time");
     }
+    // Databases disagree about block comments (MySQL runs the inside of
+    // `/*! ... */`, PostgreSQL nests them), so none are accepted here; `--`
+    // comments are read the same by a statement's first word either way.
+    if sql.contains("/*") {
+        return Some("A read-only data source does not accept /* */ comments; use -- instead");
+    }
+    // U&"..." can spell a function name with escapes that the word check cannot read.
+    if sql.to_ascii_uppercase().contains("U&") {
+        return Some("A read-only data source does not accept Unicode-escaped names");
+    }
     let first = leading_keyword(sql);
     let words: Vec<String> = sql
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -235,6 +245,26 @@ pub fn read_only_violation(sql: &str) -> Option<&'static str> {
         "INSERT", "UPDATE", "DELETE", "MERGE", "UPSERT", "CREATE", "ALTER", "DROP", "TRUNCATE",
         "GRANT", "REVOKE", "CALL", "COPY", "DO", "LOCK", "VACUUM", "REINDEX", "SET",
     ];
+    // Functions that act on the server or the session rather than on tables.
+    if has(&[
+        "SET_CONFIG",
+        "DBLINK",
+        "DBLINK_EXEC",
+        "DBLINK_CONNECT",
+        "LO_EXPORT",
+        "LO_IMPORT",
+        "LO_UNLINK",
+        "PG_TERMINATE_BACKEND",
+        "PG_CANCEL_BACKEND",
+        "PG_RELOAD_CONF",
+        "PG_ROTATE_LOGFILE",
+        "PG_DROP_REPLICATION_SLOT",
+        "LOAD_FILE",
+    ]) {
+        return Some(
+            "A read-only data source cannot call a function that changes the server or the session",
+        );
+    }
     match first.as_str() {
         "SELECT" | "VALUES" | "TABLE" | "SHOW" | "DESCRIBE" | "DESC" => {
             has(&["INTO"]).then_some("A read-only data source cannot run SELECT ... INTO")
@@ -328,6 +358,18 @@ mod tests {
             "EXPLAIN (ANALYZE) DELETE FROM t",
             "EXPLAIN DELETE FROM t",
             "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
+            // Comment tricks that the two databases read differently.
+            "/*!50000 DROP TABLE t */",
+            "/*!50000 SELECT 1 */ ; DROP TABLE t",
+            "/* /* */ DROP TABLE t */ SELECT 1",
+            "/* hi */ SELECT 1",
+            // Functions that reach outside the tables.
+            "SELECT set_config('default_transaction_read_only', 'off', false)",
+            "SELECT \"set_config\"('x', 'y', false)",
+            "SELECT U&\"set\\005fconfig\"('x', 'y', false)",
+            "SELECT dblink_exec('host=x', 'DROP TABLE t')",
+            "SELECT pg_terminate_backend(1)",
+            "SELECT LOAD_FILE('/etc/passwd')",
             "SELECT 1; DROP TABLE t",
             "SELECT 1; SET default_transaction_read_only = off",
             "",

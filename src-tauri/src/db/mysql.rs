@@ -595,6 +595,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn live_a_read_only_transaction_cannot_be_switched_back_inside() {
+        let Some(pool) = live().await else { return };
+        let mut conn = pool.acquire().await.unwrap();
+        let mut run = async |sql: &str| run_from(&mut conn, sql, 0, 10).await;
+        assert!(run("START TRANSACTION READ ONLY").await.is_ok());
+        // Neither a write nor a switch to READ WRITE gets through.
+        assert!(
+            run("INSERT INTO parent (id, label) VALUES (77, 'x')")
+                .await
+                .is_err()
+        );
+        assert!(run("SET TRANSACTION READ WRITE").await.is_err());
+        assert!(
+            run("START TRANSACTION READ WRITE").await.is_ok(),
+            "this ends the old transaction, which the app's checks refuse"
+        );
+        assert!(run("ROLLBACK").await.is_ok());
+        let seen = run("SELECT count(*) FROM parent WHERE id = 77")
+            .await
+            .unwrap();
+        assert_eq!(seen.rows[0][0], json!("0"));
+    }
+
+    #[tokio::test]
     async fn live_streams_a_table_in_key_order() {
         let Some(pool) = live().await else { return };
         let mut ids = Vec::new();
