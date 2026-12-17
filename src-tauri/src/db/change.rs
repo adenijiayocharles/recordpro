@@ -190,6 +190,10 @@ pub fn check_type(t: &str) -> AppResult<()> {
 /// no `;`, no comment markers and balanced quotes and brackets, so it cannot
 /// end the statement it sits in and start another.
 pub fn check_fragment(what: &str, s: &str) -> AppResult<()> {
+    // Refused even inside quotes: databases disagree on where a string ends.
+    if s.contains(';') {
+        return invalid(format!("{what} cannot contain ';'"));
+    }
     let c: Vec<char> = s.chars().collect();
     let (mut i, mut depth) = (0, 0i32);
     while i < c.len() {
@@ -211,7 +215,6 @@ pub fn check_fragment(what: &str, s: &str) -> AppResult<()> {
                     }
                 }
             }
-            ';' => return invalid(format!("{what} cannot contain ';'")),
             '-' if c.get(i + 1) == Some(&'-') => {
                 return invalid(format!("{what} cannot contain a comment"));
             }
@@ -1105,17 +1108,19 @@ mod tests {
     fn fragments_must_be_one_expression() {
         for ok in [
             "now()",
-            "'it''s; fine'",
+            "'it''s fine'",
             "0",
             "(a + b) * 2",
             "'a\\'b'",
-            "\"odd;name\" > 1",
+            "\"odd name\" > 1",
             "CURRENT_TIMESTAMP",
         ] {
             assert!(check_fragment("x", ok).is_ok(), "{ok}");
         }
         for bad in [
             "1; DROP TABLE t",
+            "'a;b'",
+            r"'x\'; DROP TABLE t; --'",
             "1 -- x",
             "1 /* x */",
             "'open",
