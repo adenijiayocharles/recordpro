@@ -245,11 +245,11 @@ describe("a dense schema", () => {
     let seed = 7;
     const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
     const n = 45;
-    const col = (name: string, pk = false) => ({ name, data_type: "varchar(255)", not_null: false, primary_key: pk, foreign_key: !pk });
+    const col = (name: string, pk = false) => ({ name: name + "x".repeat(Math.floor(rnd() * 14)), data_type: "varchar(255)", not_null: false, primary_key: pk, foreign_key: !pk });
     const tables = Array.from({ length: n }, (_, i) => ({
       name: `t${i}`,
       kind: "table" as const,
-      columns: [col("id", true), ...Array.from({ length: 3 + Math.floor(rnd() * 10) }, (_, j) => col(`c${j}`))],
+      columns: [{ ...col("id", true), name: "id" }, ...Array.from({ length: 3 + Math.floor(rnd() * 10) }, (_, j) => col(`c${j}`))],
     }));
     const rels = Array.from({ length: 70 }, (_, i) => {
       const a = Math.floor(rnd() * n);

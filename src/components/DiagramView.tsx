@@ -81,10 +81,16 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
   // Route every line first, so each can hop over the vertical pieces of the others.
   const allRoutes = routeAll(layout);
   const routed = layout.edges.map((e, i) => ({ e, route: allRoutes[i] }));
+  // Past this many relationships, every line at full strength is just noise:
+  // lines are thin and faint until a table is selected, which lights up its own.
+  const dense = layout.edges.length > 40;
+  const isLit = (e: { from: string; to: string }) => !!selected && (e.from === selected || e.to === selected);
   const routes = routed.map(({ e, route }, i) => ({
     e,
     route,
-    d: route.points ? pathThrough(route.points, routed.flatMap((o, j) => (j === i ? [] : verticalSegments(o.route.points)))) : route.loop!,
+    d: route.points
+      ? pathThrough(route.points, !dense || isLit(e) ? routed.flatMap((o, j) => (j === i ? [] : verticalSegments(o.route.points))) : [])
+      : route.loop!,
   }));
   const related = new Set(layout.edges.filter((e) => e.from === selected || e.to === selected).flatMap((e) => [e.from, e.to]));
   const title = conn.config.driver === "sqlite" ? conn.config.name : `${conn.schema.database}.${schema}`;
@@ -108,17 +114,25 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
                 <path d="M0 0 10 5 0 10z" fill="#7d8491" />
               </marker>
             </defs>
-            {routes.map(({ e, route, d }, i) => {
+            {/* Lit lines are drawn last, so they sit on top of the faint ones. */}
+            {routes
+              .map((r, i) => ({ ...r, i }))
+              .sort((a, b) => Number(isLit(a.e)) - Number(isLit(b.e)))
+              .map(({ e, route, d, i }) => {
               const p = { d, lx: route.lx, ly: route.ly };
-              const lit = selected && (e.from === selected || e.to === selected);
+              const lit = isLit(e);
+              const faint = dense && !lit;
+              const opacity = selected ? (lit ? 1 : dense ? 0.06 : 0.3) : faint ? 0.5 : 1;
               return (
-                <g key={i} opacity={selected && !lit ? 0.3 : 1}>
-                  <path d={p.d} fill="none" stroke={lit ? "#4c9aff" : "#7d8491"} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" markerEnd="url(#arrow)">
+                <g key={i} opacity={opacity}>
+                  <path d={p.d} fill="none" stroke={lit ? "#4c9aff" : "#7d8491"} strokeWidth={faint ? 1.25 : 2} strokeLinecap="round" strokeLinejoin="round" markerEnd="url(#arrow)">
                     <title>{`${e.from} → ${e.to} (${e.name})`}</title>
                   </path>
-                  <text x={p.lx} y={p.ly} fill="#9aa1ad" fontSize={13} fontFamily="Inter, sans-serif">
-                    n : 1
-                  </text>
+                  {!faint && (
+                    <text x={p.lx} y={p.ly} fill="#9aa1ad" fontSize={13} fontFamily="Inter, sans-serif">
+                      n : 1
+                    </text>
+                  )}
                 </g>
               );
             })}

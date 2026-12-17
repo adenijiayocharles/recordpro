@@ -322,8 +322,10 @@ export function edgeRoute(from: Card, to: Card, fromY: number, toY: number, card
   // Turn in the gutter beside the parent, so a long edge does not run down the middle of other cards.
   // Each line gets its own track in the gutter, so lines side by side do not lie on top of each other.
   const near = Math.abs(x2 - x1) <= 2 * 36 + 8;
-  const slot = near ? 0 : lanes.next("in", x2);
-  const mid = near ? (x1 + x2) / 2 : toRight ? x2 - 28 - slot * LANE_STEP : x2 + 28 + slot * LANE_STEP;
+  // Beside a parent on the left, the gutter starts after the widest box of its column, not after the parent.
+  const inEdge = toRight ? x2 : columnRight(to, cards);
+  const slot = near ? 0 : lanes.next("in", inEdge);
+  const mid = near ? (x1 + x2) / 2 : toRight ? inEdge - 28 - slot * LANE_STEP : inEdge + 28 + slot * LANE_STEP;
   const direct: Pt[] = [{ x: x1, y: fromY }, { x: mid, y: fromY }, { x: mid, y: toY }, { x: x2, y: toY }];
   const label = { lx: mid + 4, ly: (fromY + toY) / 2 - 4 };
 
