@@ -63,8 +63,16 @@ pub async fn open(
 ) -> AppResult<OpenConn> {
     config.validate().map_err(AppError::Invalid)?;
     if config.is_unprotected_remote() && !config.advanced.allow_insecure {
+        let (kind, risk) = match config.driver {
+            Driver::Mysql => ("MySQL", "the password could be intercepted"),
+            Driver::Postgres => (
+                "PostgreSQL",
+                "everything sent, data included, could be read",
+            ),
+            _ => ("MongoDB", "everything sent, data included, could be read"),
+        };
         return Err(AppError::Invalid(format!(
-            "{} is a remote MySQL server and this connection is not encrypted, so the password could be intercepted. \
+            "{} is a remote {kind} server and this connection is not encrypted, so {risk}. \
              Turn on SSL (verify-ca or verify-full) or an SSH tunnel, or tick \"I accept this risk\" in the data source settings.",
             config.host
         )));

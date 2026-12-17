@@ -151,13 +151,15 @@ impl ConnectionConfig {
         }
     }
 
-    /// A MySQL login that would cross a network with nothing protecting it: no
-    /// SSH tunnel, TLS off (or only "prefer", which an attacker can strip), and a
-    /// host that is not this machine. Without TLS the server's RSA key for the
-    /// password arrives over the same open connection, so it can be swapped.
+    /// A login that would cross a network with nothing protecting it: no SSH
+    /// tunnel, TLS off (or only "prefer", which an attacker can strip), and a
+    /// host that is not this machine. Everything then travels in the clear,
+    /// data included. For MySQL it is worse: without TLS the server's RSA key
+    /// for the password arrives over the same open connection, so it can be
+    /// swapped.
     pub fn is_unprotected_remote(&self) -> bool {
         let tls = self.ssl.enabled && !matches!(self.ssl.mode, SslMode::Disable | SslMode::Prefer);
-        self.driver == Driver::Mysql && !self.ssh.enabled && !tls && !is_local_host(&self.host)
+        self.driver != Driver::Sqlite && !self.ssh.enabled && !tls && !is_local_host(&self.host)
     }
 
     /// Reject settings that cannot work, with a message for the dialog.
@@ -450,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn only_unprotected_remote_mysql_is_flagged() {
+    fn only_unprotected_remote_servers_are_flagged() {
         assert!(mysql("db.internal").is_unprotected_remote());
         assert!(!mysql("localhost").is_unprotected_remote());
 
@@ -473,8 +475,20 @@ mod tests {
             "mode is ignored while SSL is unchecked"
         );
 
-        let mut pg = mysql("db.internal");
-        pg.driver = Driver::Postgres;
-        assert!(!pg.is_unprotected_remote(), "only MySQL is covered");
+        // Every network driver is covered, not only MySQL.
+        for driver in [Driver::Postgres, Driver::Mongodb] {
+            let mut c = mysql("db.internal");
+            c.driver = driver;
+            assert!(c.is_unprotected_remote(), "{driver:?}");
+            c.host = "localhost".into();
+            assert!(!c.is_unprotected_remote(), "{driver:?} on this machine");
+            c.host = "db.internal".into();
+            c.ssl.enabled = true;
+            c.ssl.mode = SslMode::VerifyFull;
+            assert!(!c.is_unprotected_remote(), "{driver:?} with TLS");
+        }
+        let mut lite = mysql("db.internal");
+        lite.driver = Driver::Sqlite;
+        assert!(!lite.is_unprotected_remote(), "a file has no network");
     }
 }
