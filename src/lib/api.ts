@@ -453,6 +453,11 @@ export const api = {
     invoke<CompareResult>("compare_tables", { left, right, key, leftName, rightName }),
   redisScan: (id: string, db: number, pattern: string, kind: RedisKind | null, cursor: string) => invoke<RedisScan>("redis_scan", { id, db, pattern, kind, cursor }),
   redisKey: (id: string, db: number, key: string, offset: number) => invoke<RedisKeyDetail>("redis_key", { id, db, key, offset }),
+  redisEdit: (id: string, db: number, key: string, edit: RedisEdit) => invoke<void>("redis_edit", { id, db, key, edit }),
+  redisRename: (id: string, db: number, key: string, newName: string) => invoke<void>("redis_rename", { id, db, key, newName }),
+  redisDelete: (id: string, db: number, key: string) => invoke<void>("redis_delete", { id, db, key }),
+  redisTtl: (id: string, db: number, key: string, seconds: number | null) => invoke<void>("redis_ttl", { id, db, key, seconds }),
+  redisCommand: (id: string, db: number, line: string, confirmed: boolean) => invoke<RedisReply>("redis_command", { id, db, line, confirmed }),
   redisMemory: (id: string) => invoke<string | null>("redis_memory", { id }),
   mongoFind: (id: string, request: FindRequest) => invoke<FindResult>("mongo_find", { id, request }),
   /** Returns the new `_id` as Extended JSON. */
@@ -509,6 +514,25 @@ export interface RedisKeyDetail {
   encoding: string | null;
   length: number;
   value: RedisValue;
+}
+
+export type RedisEdit =
+  | { op: "set_string"; value: string }
+  | { op: "hash_set"; field: string; value: string }
+  | { op: "hash_delete"; field: string }
+  | { op: "list_set"; index: number; value: string }
+  | { op: "list_push"; value: string }
+  | { op: "set_add"; member: string }
+  | { op: "set_remove"; member: string }
+  | { op: "z_add"; member: string; score: number }
+  | { op: "z_remove"; member: string };
+
+export interface RedisReply {
+  text: string;
+  /** The command changed data, so lists on screen are out of date. */
+  changed: boolean;
+  /** Set instead of running: the command needs a yes first, and this says why. */
+  confirm: string | null;
 }
 
 // ---- MongoDB ----
