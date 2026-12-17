@@ -211,6 +211,51 @@ impl Db {
     }
 }
 
+/// Why a statement may not run on a read-only source, or `None` if it may.
+///
+/// The database's own read-only setting is only a session default that a
+/// console can undo (`SET ...`, `BEGIN READ WRITE`), so the app refuses
+/// anything that is not plainly a read: one statement, starting with SELECT,
+/// VALUES, TABLE, SHOW, DESCRIBE or EXPLAIN (not EXPLAIN ANALYZE, which runs
+/// the statement), or WITH that holds no write keyword. `INTO` is refused
+/// because `SELECT ... INTO` creates a table or, in MySQL, writes a file.
+/// It reads words, not quotes, so a write word inside a string also refuses.
+pub fn read_only_violation(sql: &str) -> Option<&'static str> {
+    if !is_single_statement(sql) {
+        return Some("A read-only data source runs one statement at a time");
+    }
+    let first = leading_keyword(sql);
+    let words: Vec<String> = sql
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_ascii_uppercase())
+        .collect();
+    let has = |names: &[&str]| words.iter().any(|w| names.contains(&w.as_str()));
+    const WRITES: &[&str] = &[
+        "INSERT", "UPDATE", "DELETE", "MERGE", "UPSERT", "CREATE", "ALTER", "DROP", "TRUNCATE",
+        "GRANT", "REVOKE", "CALL", "COPY", "DO", "LOCK", "VACUUM", "REINDEX", "SET",
+    ];
+    match first.as_str() {
+        "SELECT" | "VALUES" | "TABLE" | "SHOW" | "DESCRIBE" | "DESC" => {
+            has(&["INTO"]).then_some("A read-only data source cannot run SELECT ... INTO")
+        }
+        "EXPLAIN" => has(&["ANALYZE", "ANALYSE"])
+            .then_some(
+                "A read-only data source cannot run EXPLAIN ANALYZE, which runs the statement",
+            )
+            .or_else(|| {
+                has(WRITES).then_some(
+                    "A read-only data source cannot explain a statement that changes data",
+                )
+            }),
+        "WITH" => (has(WRITES) || has(&["INTO"]))
+            .then_some("A read-only data source cannot run a WITH query that changes data"),
+        _ => Some(
+            "A read-only data source only runs SELECT, SHOW, DESCRIBE, EXPLAIN, VALUES, TABLE and WITH queries",
+        ),
+    }
+}
+
 /// Whether a later page of this statement's rows may be fetched by running it
 /// again: the same plain read that is safe to run for timing.
 pub fn can_page(sql: &str) -> bool {
@@ -242,6 +287,52 @@ mod tests {
             "SELECT 1 /* /* */ ' */ ; COMMIT; DELETE FROM t; --'",
         ] {
             assert!(!is_single_statement(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_read_only_source_runs_only_reads() {
+        for ok in [
+            "SELECT * FROM t",
+            "select 1;",
+            "(SELECT 1) UNION (SELECT 2)",
+            "VALUES (1)",
+            "TABLE t",
+            "SHOW TABLES",
+            "DESCRIBE t",
+            "EXPLAIN SELECT 1",
+            "WITH a AS (SELECT 1) SELECT * FROM a",
+            "-- note\nSELECT 1",
+        ] {
+            assert_eq!(read_only_violation(ok), None, "{ok}");
+        }
+        for bad in [
+            // The ways a console can switch writes back on.
+            "SET default_transaction_read_only = off",
+            "SET SESSION TRANSACTION READ WRITE",
+            "BEGIN READ WRITE",
+            "START TRANSACTION READ WRITE",
+            "SET TRANSACTION READ WRITE",
+            "RESET default_transaction_read_only",
+            // Writes and things that look like reads.
+            "INSERT INTO t VALUES (1)",
+            "UPDATE t SET a = 1",
+            "DELETE FROM t",
+            "DROP TABLE t",
+            "TRUNCATE t",
+            "CALL p()",
+            "COPY t TO '/tmp/x'",
+            "SELECT * INTO newt FROM t",
+            "SELECT 1 INTO OUTFILE '/tmp/x'",
+            "EXPLAIN ANALYZE SELECT 1",
+            "EXPLAIN (ANALYZE) DELETE FROM t",
+            "EXPLAIN DELETE FROM t",
+            "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
+            "SELECT 1; DROP TABLE t",
+            "SELECT 1; SET default_transaction_read_only = off",
+            "",
+        ] {
+            assert!(read_only_violation(bad).is_some(), "{bad:?} was allowed");
         }
     }
 

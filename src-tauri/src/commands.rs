@@ -411,6 +411,21 @@ pub async fn run_query(
         });
     }
 
+    // The database's read-only setting can be undone from a console, so a
+    // read-only source only runs plain reads, and has the setting put back
+    // before each run (a SELECT can still call set_config).
+    let read_only = conn.config.advanced.read_only
+        && matches!(conn.config.driver, Driver::Postgres | Driver::Mysql);
+    if read_only && let Some(why) = crate::db::detail::read_only_violation(&sql) {
+        return Ok(QueryRun::Error {
+            error: QueryError::plain(why),
+        });
+    }
+    let reapply = match conn.config.driver {
+        Driver::Postgres => "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
+        _ => "SET SESSION TRANSACTION READ ONLY",
+    };
+
     let skip = skip.unwrap_or(0);
     // A later page runs the statement again, which must never repeat a change.
     let pageable = can_page(&sql);
@@ -433,9 +448,23 @@ pub async fn run_query(
         None => None,
     };
     let work = async {
-        match &session {
-            Some(s) => s.lock().await.run_from(&sql, skip, fetch_size).await,
-            None => conn.db.run(&sql, fetch_size).await,
+        match (&session, read_only) {
+            (Some(s), true) => {
+                let mut s = s.lock().await;
+                let _ = s.run_from(reapply, 0, 1).await;
+                s.run_from(&sql, skip, fetch_size).await
+            }
+            (Some(s), false) => s.lock().await.run_from(&sql, skip, fetch_size).await,
+            (None, true) => match conn.db.open_session().await {
+                Ok(mut s) => {
+                    let _ = s.run_from(reapply, 0, 1).await;
+                    s.run_from(&sql, 0, fetch_size).await
+                }
+                Err(e) => QueryRun::Error {
+                    error: QueryError::plain(e.to_string()),
+                },
+            },
+            (None, false) => conn.db.run(&sql, fetch_size).await,
         }
     };
     let mut run = match tokio::time::timeout(limit, work).await {
