@@ -299,6 +299,44 @@ pub fn expand_path(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
+/// File types the app writes: exports, saved DDL and document dumps.
+const WRITE_EXTENSIONS: &[&str] = &[
+    "csv", "tsv", "txt", "json", "jsonl", "ndjson", "sql", "md", "markdown",
+];
+/// File types the importer reads.
+pub const READ_EXTENSIONS: &[&str] = &["csv", "tsv", "txt"];
+
+/// Which files the app agrees to read or write on the front end's say-so.
+/// The path comes from a text box, so it is limited to the kinds of file this
+/// app deals in and kept out of hidden folders (`~/.ssh`, `~/.config`) and
+/// hidden files (`~/.zshrc`); that keeps a stray or hostile request from
+/// replacing a shell profile or reading a private key.
+pub fn check_data_path(path: &Path, allowed: &[&str]) -> AppResult<()> {
+    use std::path::Component;
+    let hidden = path
+        .components()
+        .any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')));
+    if hidden {
+        return Err(AppError::Invalid(
+            "Files and folders whose names start with a dot are not allowed here".into(),
+        ));
+    }
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase());
+    if !ext.as_deref().is_some_and(|e| allowed.contains(&e)) {
+        return Err(AppError::Invalid(format!(
+            "Use a file ending in {}",
+            allowed
+                .iter()
+                .map(|e| format!(".{e}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+    Ok(())
+}
+
 /// A file written in pieces, so a large export never sits in memory. The
 /// bytes go to a temporary file (random name, created only if nothing is
 /// there, so never through a symlink someone left behind) that is moved over
@@ -323,6 +361,7 @@ impl FileSink {
         let Some(name) = target.file_name() else {
             return Err(AppError::Invalid("The path does not name a file".into()));
         };
+        check_data_path(&target, WRITE_EXTENSIONS)?;
         let dir = target
             .parent()
             .filter(|d| d.is_dir())
@@ -397,6 +436,39 @@ pub fn write_file(path: &str, bytes: &[u8], overwrite: bool) -> AppResult<PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_data_files_outside_hidden_places_are_accepted() {
+        let w = |p: &str| check_data_path(Path::new(p), WRITE_EXTENSIONS);
+        assert!(w("/Users/a/Downloads/orders.CSV").is_ok());
+        assert!(w("/Users/a/Exports/schema.sql").is_ok());
+        for bad in [
+            "/Users/a/.zshrc",
+            "/Users/a/.ssh/authorized_keys",
+            "/Users/a/.config/x.csv",
+            "/Users/a/Library/LaunchAgents/x.plist",
+            "/Users/a/bin/run.sh",
+            "/Users/a/noextension",
+            "/Users/a/.hidden.csv",
+        ] {
+            assert!(w(bad).is_err(), "{bad} was accepted");
+        }
+        let r = |p: &str| check_data_path(Path::new(p), READ_EXTENSIONS);
+        assert!(r("/Users/a/data.tsv").is_ok());
+        assert!(r("/Users/a/.ssh/id_ed25519").is_err());
+        assert!(r("/Users/a/notes.json").is_err());
+    }
+
+    #[test]
+    fn a_file_sink_refuses_a_shell_profile() {
+        let dir = std::env::temp_dir().join(format!("rp-sink-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir(&dir).unwrap();
+        let bad = dir.join(".zshrc");
+        assert!(FileSink::create(bad.to_str().unwrap(), true).is_err());
+        assert!(FileSink::create(dir.join("run.sh").to_str().unwrap(), true).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_file_sink_leaves_nothing_behind_unless_it_finishes() {
         let dir = std::env::temp_dir().join(format!("rp-sink-{}", uuid::Uuid::new_v4().simple()));

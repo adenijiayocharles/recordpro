@@ -57,6 +57,12 @@ pub struct Parsed {
 /// not valid UTF-8 is read as Latin-1, which accepts any bytes.
 pub fn read_text(path: &str) -> AppResult<(String, &'static str)> {
     let path = crate::export::expand_path(path);
+    // Checked as typed and again after symlinks are followed, so a link named
+    // data.csv cannot lead to a key file.
+    crate::export::check_data_path(&path, crate::export::READ_EXTENSIONS)?;
+    let path = std::fs::canonicalize(&path)
+        .map_err(|e| AppError::Invalid(format!("Could not read {}: {e}", path.display())))?;
+    crate::export::check_data_path(&path, crate::export::READ_EXTENSIONS)?;
     let meta = std::fs::metadata(&path)
         .map_err(|e| AppError::Invalid(format!("Could not read {}: {e}", path.display())))?;
     if !meta.is_file() {
@@ -298,6 +304,24 @@ pub fn to_inserts(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reading_refuses_other_file_types_hidden_folders_and_links_to_them() {
+        let dir = std::env::temp_dir().join(format!("rp-read-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join(".secret")).unwrap();
+        std::fs::write(dir.join("ok.csv"), "a,b\n1,2\n").unwrap();
+        std::fs::write(dir.join("key"), "PRIVATE").unwrap();
+        std::fs::write(dir.join(".secret/data.csv"), "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("key"), dir.join("link.csv")).unwrap();
+        let read = |n: &str| read_text(dir.join(n).to_str().unwrap());
+        assert!(read("ok.csv").is_ok());
+        assert!(read("key").is_err());
+        assert!(read(".secret/data.csv").is_err());
+        #[cfg(unix)]
+        assert!(read("link.csv").is_err(), "a link to a key file was read");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     use super::*;
 
     fn map(i: usize, c: &str) -> ColumnMapping {
