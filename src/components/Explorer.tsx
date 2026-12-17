@@ -253,7 +253,7 @@ export function Explorer(props: Props) {
                     </button>
                     )}
                     <button type="button" className="row-main" onClick={() => (redis ? props.onOpenRedis : mongo ? props.onOpenCollection : props.onOpenTable)(conn, schema.name, t.name)}>
-                      <Icon d={t.kind === "view" ? PATHS.view : redis ? PATHS.folder : PATHS.table} size={14} color={redis ? "#E0AF68" : "var(--text-3)"} />
+                      <Icon d={t.kind === "view" ? PATHS.view : redis ? PATHS.folder : PATHS.table} size={14} color={redis ? "var(--k-e0af68)" : "var(--text-3)"} />
                       <span className="ellipsis">{t.name}</span>
                       {t.documents !== undefined && <span className="count">{t.documents.toLocaleString()}</span>}
                     </button>
@@ -267,7 +267,7 @@ export function Explorer(props: Props) {
                             key={c.name}
                             className="col-row"
                             role="treeitem"
-                            style={{ color: c.primary_key ? "#E0AF68" : c.foreign_key ? "#7AA2F7" : "var(--text-2)" }}
+                            style={{ color: c.primary_key ? "var(--k-e0af68)" : c.foreign_key ? "var(--k-7aa2f7)" : "var(--text-2)" }}
                             title={`${c.name} · ${c.data_type || "any type"} · ${kind.label}`}
                             onContextMenu={(e) => onMenu(e, { kind: "column", conn, schema, table: t, column: c })}
                           >
@@ -322,7 +322,7 @@ export function Explorer(props: Props) {
                   onClick={() => (conn ? toggle(conn.id, true) : props.onConnect(config))}
                 >
                   {conn ? <Chevron open={connOpen} /> : <span className="chev-space" />}
-                  <Icon d={config.driver === "sqlite" ? PATHS.sqlite : PATHS.database} size={14} color={conn ? "#7AA2F7" : "var(--null)"} />
+                  <Icon d={config.driver === "sqlite" ? PATHS.sqlite : PATHS.database} size={14} color={conn ? "var(--k-7aa2f7)" : "var(--null)"} />
                   <span className={"conn-name" + (conn ? "" : " off")}>{config.name}</span>
                   <span className="count">{busy ? "connecting…" : conn ? conn.version : "not connected"}</span>
                 </button>

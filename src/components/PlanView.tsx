@@ -104,7 +104,7 @@ export function PlanView({ plan, onOpenInEditor, driver, sql }: Props) {
                         <span className="dim">—</span>
                       ) : (
                         <div className="bar" role="img" aria-label={`${Math.round(r.share * 100)}% of the total`}>
-                          <div style={{ width: `${Math.max(1, Math.min(100, r.share * 100))}%`, background: r.slow ? "#f5a524" : r.share < 0.05 ? "#5c6370" : "#7aa2f7" }} />
+                          <div style={{ width: `${Math.max(1, Math.min(100, r.share * 100))}%`, background: r.slow ? "var(--k-f5a524)" : r.share < 0.05 ? "var(--k-5c6370)" : "var(--k-7aa2f7)" }} />
                         </div>
                       )}
                     </td>

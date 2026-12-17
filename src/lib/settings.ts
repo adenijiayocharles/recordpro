@@ -2,6 +2,11 @@ import { useSyncExternalStore } from "react";
 
 /** Preferences that change how the app looks and behaves. Nothing secret lives here. */
 export interface Settings {
+  theme: "dark" | "light" | "system";
+  /** New data sources start with Read-only ticked. */
+  newReadOnly: boolean;
+  /** Days of query history to keep. */
+  historyDays: 7 | 30 | 90 | 365;
   accent: string;
   editorFont: "JetBrains Mono" | "SF Mono" | "Menlo";
   editorSize: number;
@@ -19,6 +24,9 @@ export interface Settings {
 export const ACCENTS = ["#4c9aff", "#7dcfff", "#9ece6a", "#e0af68", "#ff9e64", "#bb9af7", "#f7768e"];
 
 export const DEFAULTS: Settings = {
+  theme: "dark",
+  newReadOnly: false,
+  historyDays: 90,
   accent: "#4c9aff",
   editorFont: "JetBrains Mono",
   editorSize: 13,
@@ -35,6 +43,7 @@ export const DEFAULTS: Settings = {
 
 const KEY = "recordpro.settings";
 const FONTS = ["JetBrains Mono", "SF Mono", "Menlo"];
+const HISTORY_DAYS = [7, 30, 90, 365];
 const NULLS = ["<null>", "NULL", ""];
 
 const num = (v: unknown, lo: number, hi: number, d: number) => (typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : d);
@@ -44,6 +53,9 @@ const bool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
 export function sanitize(raw: unknown): Settings {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   return {
+    theme: r.theme === "light" || r.theme === "system" ? r.theme : "dark",
+    newReadOnly: bool(r.newReadOnly, DEFAULTS.newReadOnly),
+    historyDays: HISTORY_DAYS.includes(r.historyDays as number) ? (r.historyDays as Settings["historyDays"]) : DEFAULTS.historyDays,
     accent: typeof r.accent === "string" && ACCENTS.includes(r.accent) ? r.accent : DEFAULTS.accent,
     editorFont: FONTS.includes(r.editorFont as string) ? (r.editorFont as Settings["editorFont"]) : DEFAULTS.editorFont,
     editorSize: num(r.editorSize, 10, 24, DEFAULTS.editorSize),
@@ -74,6 +86,8 @@ const listeners = new Set<() => void>();
 /** Put the values that CSS reads onto the page. */
 export function applyToPage(s: Settings) {
   if (typeof document === "undefined") return;
+  const light = s.theme === "light" || (s.theme === "system" && window.matchMedia("(prefers-color-scheme: light)").matches);
+  document.documentElement.dataset.theme = light ? "light" : "dark";
   const root = document.documentElement.style;
   root.setProperty("--accent", s.accent);
   root.setProperty("--editor-font", `"${s.editorFont}", ui-monospace, monospace`);
@@ -106,3 +120,10 @@ export function useSettings(): Settings {
 }
 
 applyToPage(current);
+
+// "Match system" follows the operating system while the app is open.
+if (typeof window !== "undefined" && window.matchMedia) {
+  window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
+    if (current.theme === "system") applyToPage(current);
+  });
+}

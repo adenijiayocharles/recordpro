@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { useSettings } from "./lib/settings";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
 import { ExportDialog, type ExportSource } from "./components/ExportDialog";
 import { Explorer } from "./components/Explorer";
@@ -35,6 +36,12 @@ export default function App() {
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ editing: ConnectionConfig | null } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const { historyDays } = useSettings();
+
+  // Trim old history to the chosen length at start and whenever the choice changes.
+  useEffect(() => {
+    void api.historyKeep(historyDays).catch(() => {});
+  }, [historyDays]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

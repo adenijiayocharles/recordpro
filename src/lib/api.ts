@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getSettings } from "./settings";
 
 export interface ColumnInfo {
   name: string;
@@ -479,6 +480,7 @@ export const api = {
   endSession: (id: string, console: string) => invoke<void>("end_session", { id, console }),
   historyList: (search: string | null, limit: number) => invoke<HistoryEntry[]>("history_list", { search, limit }),
   historyClear: () => invoke<void>("history_clear"),
+  historyKeep: (days: number) => invoke<void>("history_keep", { days }),
 };
 
 // ---- Redis ----
@@ -616,7 +618,7 @@ export function blankConfig(driver: Driver): ConnectionConfig {
       query_timeout_secs: 300,
       fetch_size: 500,
       time_zone: null,
-      read_only: false,
+      read_only: getSettings().newReadOnly,
       reconnect: true,
       keep_alive: false,
       on_connect: "",

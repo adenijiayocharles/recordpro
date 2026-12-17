@@ -115,7 +115,7 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
           <svg width={layout.width * z} height={layout.height * z} viewBox={`0 0 ${layout.width} ${layout.height}`} role="img" aria-label={`Diagram of ${info.tables.length} tables`}>
             <defs>
               <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M0 0 10 5 0 10z" fill="#7d8491" />
+                <path d="M0 0 10 5 0 10z" fill="var(--k-7d8491)" />
               </marker>
             </defs>
             {/* Lit lines are drawn last, so they sit on top of the faint ones. */}
@@ -132,11 +132,11 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
                 <g key={i} opacity={opacity} onMouseEnter={() => setHover(edgeKey(e))} onMouseLeave={() => setHover(null)}>
                   {/* A wide invisible stroke, so a thin line is easy to hover. */}
                   <path d={p.d} fill="none" stroke="transparent" strokeWidth={12} pointerEvents="stroke" />
-                  <path d={p.d} fill="none" stroke={lit ? "#4c9aff" : "#7d8491"} strokeWidth={hot ? 3 : faint ? 1.25 : 2} strokeLinecap="round" strokeLinejoin="round" markerEnd="url(#arrow)" pointerEvents="none">
+                  <path d={p.d} fill="none" stroke={lit ? "var(--k-4c9aff)" : "var(--k-7d8491)"} strokeWidth={hot ? 3 : faint ? 1.25 : 2} strokeLinecap="round" strokeLinejoin="round" markerEnd="url(#arrow)" pointerEvents="none">
                     <title>{`${e.from} → ${e.to} (${e.name})`}</title>
                   </path>
                   {(!faint || hot) && (
-                    <text x={p.lx} y={p.ly} fill="#9aa1ad" fontSize={13} fontFamily="Inter, sans-serif">
+                    <text x={p.lx} y={p.ly} fill="var(--k-9aa1ad)" fontSize={13} fontFamily="Inter, sans-serif">
                       n : 1
                     </text>
                   )}
@@ -165,8 +165,8 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
                   onKeyDown={(ev) => (ev.key === "Enter" || ev.key === " ") && (ev.preventDefault(), toggle())}
                   style={{ cursor: "pointer" }}
                 >
-                  <rect width={c.w} height={c.h} rx={10} fill={isSel ? "#172033" : "#161920"} stroke={isSel ? "#4c9aff" : "#2e333e"} />
-                  <text x={16} y={28} fill={isSel ? "#ffffff" : "#e6e8ec"} fontSize={13} fontWeight={700} fontFamily={MONO}>
+                  <rect width={c.w} height={c.h} rx={10} fill={isSel ? "var(--k-172033)" : "var(--k-161920)"} stroke={isSel ? "var(--k-4c9aff)" : "var(--k-2e333e)"} />
+                  <text x={16} y={28} fill={isSel ? "var(--k-ffffff)" : "var(--k-e6e8ec)"} fontSize={13} fontWeight={700} fontFamily={MONO}>
                     {c.name}
                     {c.view ? " (view)" : ""}
                   </text>
@@ -175,14 +175,14 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
                     const tag = r.primary_key ? "PK" : r.foreign_key ? "FK" : r.unique ? "UQ" : "";
                     return (
                       <g key={r.name} fontSize={12} fontFamily={MONO}>
-                        <text x={16} y={y} fill={r.primary_key ? "#e0af68" : r.foreign_key ? "#7aa2f7" : "#c4c9d2"}>
+                        <text x={16} y={y} fill={r.primary_key ? "var(--k-e0af68)" : r.foreign_key ? "var(--k-7aa2f7)" : "var(--k-c4c9d2)"}>
                           {r.name}
                         </text>
-                        <text x={16 + nameW} y={y} fill="#c4c9d2">
+                        <text x={16 + nameW} y={y} fill="var(--k-c4c9d2)">
                           {r.data_type}
                         </text>
                         {tag && (
-                          <text x={16 + nameW + typeW} y={y} fill="#c4c9d2">
+                          <text x={16 + nameW + typeW} y={y} fill="var(--k-c4c9d2)">
                             {tag}
                           </text>
                         )}
@@ -190,7 +190,7 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
                     );
                   })}
                   {c.hidden > 0 && (
-                    <text x={16} y={CARD_HEAD + c.rows.length * ROW_H + 15} fontSize={12} fill="#9aa1ad" fontFamily="Inter, sans-serif">
+                    <text x={16} y={CARD_HEAD + c.rows.length * ROW_H + 15} fontSize={12} fill="var(--k-9aa1ad)" fontFamily="Inter, sans-serif">
                       + {c.hidden} more columns
                     </text>
                   )}

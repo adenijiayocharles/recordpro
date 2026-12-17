@@ -576,6 +576,16 @@ pub async fn history_list(
     state.history.list(search.as_deref(), limit).await
 }
 
+/// Drop history older than `days` (the Settings choice).
+#[tauri::command]
+pub async fn history_keep(days: i64, state: State<'_, AppState>) -> AppResult<()> {
+    state
+        .history
+        .purge_days(crate::history::now_ms(), days)
+        .await?;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn history_clear(state: State<'_, AppState>) -> AppResult<()> {
     state.history.clear().await

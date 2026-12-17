@@ -288,7 +288,7 @@ export function RedisView({ conn, db, pattern: initial, active, onStatus }: Prop
         <div className="redis-list" role="listbox" aria-label="Keys">
           {keys.map((k) => (
             <button key={k.name} type="button" role="option" aria-selected={k.name === selected} className={"redis-key" + (k.name === selected ? " on" : "")} onClick={() => void open(k.name, 0)}>
-              <span className="redis-badge" style={{ background: kindColor(k.kind) + "24", color: kindColor(k.kind) }}>
+              <span className="redis-badge" style={{ background: `color-mix(in srgb, ${kindColor(k.kind)} 14%, transparent)`, color: kindColor(k.kind) }}>
                 {kindLabel(k.kind)}
               </span>
               <span className="redis-name">{k.name}</span>
@@ -325,7 +325,7 @@ export function RedisView({ conn, db, pattern: initial, active, onStatus }: Prop
         {detail && (
           <>
             <div className="redis-head">
-              <span className="redis-badge big" style={{ background: kindColor(detail.kind) + "24", color: kindColor(detail.kind) }}>
+              <span className="redis-badge big" style={{ background: `color-mix(in srgb, ${kindColor(detail.kind)} 14%, transparent)`, color: kindColor(detail.kind) }}>
                 {detail.kind.toUpperCase()}
               </span>
               <h1>{detail.name}</h1>

@@ -11,6 +11,10 @@ describe("sanitize", () => {
     const s = sanitize({ editorSize: 16, indentWith: "tabs", nullText: "", accent: "#9ece6a" });
     expect(s).toMatchObject({ editorSize: 16, indentWith: "tabs", nullText: "", accent: "#9ece6a" });
   });
+  it("checks theme and history length", () => {
+    expect(sanitize({ theme: "light", historyDays: 30 })).toMatchObject({ theme: "light", historyDays: 30 });
+    expect(sanitize({ theme: "blue", historyDays: 0 })).toMatchObject({ theme: "dark", historyDays: 90 });
+  });
   it("clamps numbers and drops unknown choices", () => {
     const s = sanitize({ editorSize: 999, editorLine: -3, indentSize: "4", accent: "red; background:url(x)", editorFont: "Comic Sans" });
     expect(s.editorSize).toBe(24);

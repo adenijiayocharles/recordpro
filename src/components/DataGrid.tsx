@@ -242,7 +242,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
 }
 
 function cellColor(kind: Kind, info: ColumnInfo): string {
-  if (kind === "int") return "#FF9E64";
+  if (kind === "int") return "var(--k-ff9e64)";
   if (kind === "money") return "var(--text)";
   if (info.primary_key || info.name === "name") return "var(--text)";
   return "var(--text-2)";

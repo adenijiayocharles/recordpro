@@ -87,6 +87,7 @@ pub fn run() {
             commands::cancel_query,
             commands::history_list,
             commands::history_clear,
+            commands::history_keep,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

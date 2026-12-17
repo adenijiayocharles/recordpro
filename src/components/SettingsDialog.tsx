@@ -2,11 +2,12 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ACCENTS, DEFAULTS, getSettings, saveSettings, type Settings } from "../lib/settings";
 import { Button, Select, TextInput } from "./ui";
 
-type Section = "appearance" | "editor" | "results";
+type Section = "appearance" | "editor" | "results" | "queries";
 const SECTIONS: { id: Section; label: string }[] = [
   { id: "appearance", label: "Appearance" },
   { id: "editor", label: "Editor" },
   { id: "results", label: "Results" },
+  { id: "queries", label: "Queries and history" },
 ];
 
 function Row({ label, note, children }: { label: string; note?: string; children: ReactNode }) {
@@ -64,6 +65,13 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             {section === "appearance" && (
               <>
                 <h2>Appearance</h2>
+                <Row label="Theme">
+                  <Select value={draft.theme} onChange={(e) => set("theme", e.target.value as Settings["theme"])}>
+                    <option value="dark">Dark</option>
+                    <option value="light">Light</option>
+                    <option value="system">Match system</option>
+                  </Select>
+                </Row>
                 <Row label="Accent colour">
                   <div className="swatches" role="radiogroup" aria-label="Accent colour">
                     {ACCENTS.map((c) => (
@@ -121,6 +129,22 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                     <option value="<null>">&lt;null&gt;</option>
                     <option value="NULL">NULL</option>
                     <option value="">Empty cell</option>
+                  </Select>
+                </Row>
+              </>
+            )}
+            {section === "queries" && (
+              <>
+                <h2>Queries and history</h2>
+                <Row label="New data sources" note="Each source can still change this under Advanced.">
+                  <Check label="Start in read-only mode" checked={draft.newReadOnly} onChange={(v) => set("newReadOnly", v)} />
+                </Row>
+                <Row label="Keep history for" note="Older entries are deleted when you press Apply or OK, and each time the app starts.">
+                  <Select value={draft.historyDays} onChange={(e) => set("historyDays", Number(e.target.value) as Settings["historyDays"])}>
+                    <option value={7}>7 days</option>
+                    <option value={30}>30 days</option>
+                    <option value={90}>90 days</option>
+                    <option value={365}>1 year</option>
                   </Select>
                 </Row>
               </>
