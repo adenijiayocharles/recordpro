@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
+import { ContextMenu, type MenuItem } from "./components/ContextMenu";
 import { ExportDialog, type ExportSource } from "./components/ExportDialog";
 import { Explorer } from "./components/Explorer";
 import { Header } from "./components/Header";
@@ -193,17 +194,39 @@ export default function App() {
 
   const openHistory = () => openTab(HISTORY_TAB);
 
-  const closeTab = (key: string) => {
-    const index = tabs.findIndex((t) => t.key === key);
-    const rest = tabs.filter((t) => t.key !== key);
-    const closing = tabs[index];
-    // Closing a console closes its pinned connection, rolling back anything left open.
-    if (closing?.kind === "console") void api.endSession(closing.connId, key).catch(() => undefined);
+  /** Close several tabs at once. If the open tab goes, `keep` (or the nearest one left) takes its place. */
+  const closeTabs = (keys: string[], keep?: string) => {
+    const gone = new Set(keys);
+    if (gone.size === 0) return;
+    for (const t of tabs) {
+      // Closing a console closes its pinned connection, rolling back anything left open.
+      if (gone.has(t.key) && t.kind === "console") void api.endSession(t.connId, t.key).catch(() => undefined);
+    }
+    const rest = tabs.filter((t) => !gone.has(t.key));
     setTabs(rest);
-    if (activeKey === key) {
-      setActiveKey(rest.length ? rest[Math.min(index, rest.length - 1)].key : null);
+    if (activeKey && gone.has(activeKey)) {
+      const index = tabs.findIndex((t) => t.key === activeKey);
+      const next = (keep && rest.find((t) => t.key === keep)) || rest[Math.min(index, rest.length - 1)];
+      setActiveKey(next ? next.key : null);
       setStatus({});
     }
+  };
+  const closeTab = (key: string) => closeTabs([key]);
+
+  const [tabMenu, setTabMenu] = useState<{ x: number; y: number; key: string } | null>(null);
+  const tabMenuItems = (key: string): MenuItem[] => {
+    const i = tabs.findIndex((t) => t.key === key);
+    const left = tabs.slice(0, i).map((t) => t.key);
+    const right = tabs.slice(i + 1).map((t) => t.key);
+    const others = [...left, ...right];
+    const none = (n: number) => (n === 0 ? "No tabs there" : undefined);
+    return [
+      { label: "Close", onSelect: () => closeTab(key) },
+      { label: "Close other tabs", disabled: others.length === 0, hint: none(others.length), onSelect: () => closeTabs(others, key) },
+      { separator: true },
+      { label: "Close tabs to the left", disabled: left.length === 0, hint: none(left.length), onSelect: () => closeTabs(left, key) },
+      { label: "Close tabs to the right", disabled: right.length === 0, hint: none(right.length), onSelect: () => closeTabs(right, key) },
+    ];
   };
 
   const dropConn = (id: string) => {
@@ -381,7 +404,14 @@ export default function App() {
               {tabs.map((t) => {
                 const active = t.key === activeKey;
                 return (
-                  <div key={t.key} className={"doc-tab" + (active ? " active" : "")} ref={active ? (el) => el?.scrollIntoView({ block: "nearest", inline: "nearest" }) : undefined}>
+                  <div
+                    key={t.key}
+                    className={"doc-tab" + (active ? " active" : "")}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setTabMenu({ x: e.clientX, y: e.clientY, key: t.key });
+                    }}
+                    ref={active ? (el) => el?.scrollIntoView({ block: "nearest", inline: "nearest" }) : undefined}>
                     <button type="button" role="tab" aria-selected={active} className="doc-tab-main" onClick={() => setActiveKey(t.key)}>
                       <Icon d={icon(t)} size={13} color="var(--text-3)" />
                       {t.title}
@@ -392,6 +422,7 @@ export default function App() {
                   </div>
                 );
               })}
+              {tabMenu && tabs.some((t) => t.key === tabMenu.key) && <ContextMenu x={tabMenu.x} y={tabMenu.y} items={tabMenuItems(tabMenu.key)} onClose={() => setTabMenu(null)} />}
             </div>
           )}
           {tabs.map((t) => {
