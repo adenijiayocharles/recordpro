@@ -76,6 +76,7 @@ pub fn run() {
             commands::preview_changes,
             commands::apply_changes,
             commands::run_query,
+            commands::cancel_query,
             commands::history_list,
             commands::history_clear,
         ])

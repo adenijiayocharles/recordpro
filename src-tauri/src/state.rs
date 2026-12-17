@@ -159,12 +159,16 @@ pub struct Connections {
     /// Pinned console sessions by (connection id, console id). One query runs
     /// per session at a time.
     sessions: tokio::sync::Mutex<SessionMap>,
+    /// The server's id for each session's connection, kept apart from the
+    /// session itself so a running query (which holds the session) can be stopped.
+    backends: tokio::sync::Mutex<HashMap<(String, String), i64>>,
 }
 
 impl Connections {
     /// Register a connection, replacing (and closing) any earlier one with the same id.
     pub async fn insert(&self, id: String, conn: OpenConn) {
         self.sessions.lock().await.retain(|(c, _), _| c != &id);
+        self.backends.lock().await.retain(|(c, _), _| c != &id);
         let previous = self.map.write().await.insert(id, Arc::new(conn));
         if let Some(old) = previous {
             old.db.close().await;
@@ -183,17 +187,34 @@ impl Connections {
         if let Some(s) = sessions.get(&key) {
             return Ok(s.clone());
         }
-        let s = Arc::new(tokio::sync::Mutex::new(conn.db.open_session().await?));
+        let mut session = conn.db.open_session().await?;
+        if let Some(backend) = session.backend_id().await {
+            self.backends.lock().await.insert(key.clone(), backend);
+        }
+        let s = Arc::new(tokio::sync::Mutex::new(session));
         sessions.insert(key, s.clone());
         Ok(s)
     }
 
     /// Drop a console's session (closing its connection and so any open transaction).
     pub async fn end_session(&self, id: &str, console: &str) {
-        self.sessions
-            .lock()
-            .await
-            .remove(&(id.to_string(), console.to_string()));
+        let key = (id.to_string(), console.to_string());
+        self.sessions.lock().await.remove(&key);
+        self.backends.lock().await.remove(&key);
+    }
+
+    /// Stop the statement a console is running, if the server can. The session
+    /// stays open. Returns whether a stop was asked for.
+    pub async fn cancel(&self, id: &str, console: &str) -> AppResult<bool> {
+        let key = (id.to_string(), console.to_string());
+        let backend = self.backends.lock().await.get(&key).copied();
+        match backend {
+            Some(b) => {
+                self.get(id).await?.db.cancel(b).await?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
     }
 
     pub async fn get(&self, id: &str) -> AppResult<Arc<OpenConn>> {
@@ -207,6 +228,7 @@ impl Connections {
 
     pub async fn remove(&self, id: &str) {
         self.sessions.lock().await.retain(|(conn, _), _| conn != id);
+        self.backends.lock().await.retain(|(conn, _), _| conn != id);
         let conn = self.map.write().await.remove(id);
         if let Some(conn) = conn {
             conn.db.close().await;

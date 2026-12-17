@@ -624,6 +624,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn live_a_running_statement_can_be_stopped_and_the_session_reused() {
+        let Some(pool) = live().await else { return };
+        let db = crate::db::Db::MySql(pool);
+        let mut session = db.open_session().await.unwrap();
+        let backend = session.backend_id().await.expect("a connection id");
+        let started = std::time::Instant::now();
+        let stopper = {
+            let db = db.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                db.cancel(backend).await.unwrap();
+            })
+        };
+        let _ = session.run("SELECT SLEEP(20)", 10).await;
+        stopper.await.unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "the statement kept running for {:?}",
+            started.elapsed()
+        );
+        // The same connection still works afterwards.
+        match session.run("SELECT 1", 10).await {
+            crate::db::QueryRun::Ok { result } => assert_eq!(result.rows[0][0], json!("1")),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
     async fn live_streams_a_table_in_key_order() {
         let Some(pool) = live().await else { return };
         let mut ids = Vec::new();

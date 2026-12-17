@@ -600,6 +600,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn live_a_running_statement_can_be_stopped_and_the_session_reused() {
+        let Some(pool) = live().await else { return };
+        let db = crate::db::Db::Postgres(pool);
+        let mut session = db.open_session().await.unwrap();
+        let backend = session.backend_id().await.expect("a backend pid");
+        let started = std::time::Instant::now();
+        let stopper = {
+            let db = db.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                db.cancel(backend).await.unwrap();
+            })
+        };
+        let cancelled = session.run("SELECT pg_sleep(20)", 10).await;
+        stopper.await.unwrap();
+        assert!(matches!(cancelled, crate::db::QueryRun::Error { .. }));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        // The same connection still works afterwards.
+        assert!(matches!(
+            session.run("SELECT 1", 10).await,
+            crate::db::QueryRun::Ok { .. }
+        ));
+    }
+
+    #[tokio::test]
     async fn live_unsorted_pages_follow_the_primary_key() {
         let Some(pool) = live().await else { return };
         for sql in [

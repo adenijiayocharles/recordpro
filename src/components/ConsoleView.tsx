@@ -306,7 +306,14 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
         ) : outcome.kind === "none" ? (
           <p className="results-empty">Press ⌘↵ to run the statement under the cursor.</p>
         ) : outcome.kind === "running" ? (
-          <p className="results-empty">Running…</p>
+          <div className="results-empty">
+            <p>Running…</p>
+            {session && (
+              <button type="button" className="btn small" onClick={() => void api.cancelQuery(conn.id, session).catch(() => undefined)}>
+                Stop
+              </button>
+            )}
+          </div>
         ) : outcome.kind === "error" ? (
           <div className="query-error" role="alert">
             <strong>{outcome.error.message}</strong>

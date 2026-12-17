@@ -490,12 +490,19 @@ pub async fn run_query(
     };
     let mut run = match tokio::time::timeout(limit, work).await {
         Ok(run) => run,
-        Err(_) => QueryRun::Error {
-            error: QueryError::plain(format!(
-                "The query was stopped after the {} s time limit",
-                limit.as_secs()
-            )),
-        },
+        Err(_) => {
+            // Dropping our side does not stop the statement on the server, so
+            // ask the server to stop it, which also frees the connection.
+            if let Some(c) = &console {
+                let _ = state.conns.cancel(&id, c).await;
+            }
+            QueryRun::Error {
+                error: QueryError::plain(format!(
+                    "The query was stopped after the {} s time limit",
+                    limit.as_secs()
+                )),
+            }
+        }
     };
     let elapsed = started.elapsed().as_millis() as u64;
     if let QueryRun::Ok { result } = &mut run {
@@ -534,6 +541,17 @@ pub async fn run_query(
         })
         .await;
     Ok(run)
+}
+
+/// Stop the statement a console is running. The console stays open; the run
+/// that was waiting comes back with the server's "cancelled" error.
+#[tauri::command]
+pub async fn cancel_query(
+    id: String,
+    console: String,
+    state: State<'_, AppState>,
+) -> AppResult<bool> {
+    state.conns.cancel(&id, &console).await
 }
 
 /// Close a console's pinned connection. Anything left open in it is rolled back.

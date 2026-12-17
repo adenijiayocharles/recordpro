@@ -143,6 +143,27 @@ pub enum Session {
 }
 
 impl Session {
+    /// The server's id for this connection, which another connection can use
+    /// to stop what it is running (`None` for SQLite, which has no server).
+    pub async fn backend_id(&mut self) -> Option<i64> {
+        use sqlx::Row;
+        match self {
+            Session::Postgres(c) => sqlx::query("SELECT pg_backend_pid()::bigint")
+                .fetch_one(&mut **c)
+                .await
+                .ok()?
+                .try_get(0)
+                .ok(),
+            Session::MySql(c) => sqlx::query("SELECT CAST(CONNECTION_ID() AS SIGNED)")
+                .fetch_one(&mut **c)
+                .await
+                .ok()?
+                .try_get(0)
+                .ok(),
+            Session::Sqlite(_) => None,
+        }
+    }
+
     #[cfg(test)]
     pub async fn run(&mut self, sql: &str, fetch_size: usize) -> QueryRun {
         self.run_from(sql, 0, fetch_size).await
@@ -265,6 +286,32 @@ impl Db {
             Db::MySql(p) => Session::MySql(p.acquire().await?),
             Db::Mongo(_) => return Err(not_sql()),
         })
+    }
+
+    /// Ask the server to stop the statement a connection is running (the
+    /// connection itself stays open). Used when a query hits its time limit or
+    /// the user presses Stop; dropping the client side alone would leave the
+    /// statement running on the server.
+    pub async fn cancel(&self, backend: i64) -> AppResult<()> {
+        match self {
+            Db::Postgres(p) => {
+                sqlx::query("SELECT pg_cancel_backend($1::int4)")
+                    .bind(i32::try_from(backend).unwrap_or(0))
+                    .execute(p)
+                    .await?;
+            }
+            Db::MySql(p) => {
+                // KILL takes no bind parameter; the id is a number we read from the server.
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "KILL QUERY {}",
+                    backend.max(0)
+                )))
+                .execute(p)
+                .await?;
+            }
+            Db::Sqlite(_) | Db::Mongo(_) => {}
+        }
+        Ok(())
     }
 
     pub async fn ping(&self) -> AppResult<()> {
