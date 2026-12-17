@@ -483,13 +483,17 @@ p {
 .tabstrip {
   display: flex;
   align-items: stretch;
-  /* A scrollbar sits below the tabs instead of squeezing them. */
-  min-height: 38px;
-  scrollbar-width: thin;
+  /* Tabs scroll with the wheel or trackpad; a scrollbar would take height from
+     the strip (and leave a gap under the tabs after one is closed). */
+  height: 38px;
+  scrollbar-width: none;
   flex: none;
   background: var(--panel-2);
   border-bottom: 1px solid var(--line);
   overflow-x: auto;
+}
+.tabstrip::-webkit-scrollbar {
+  display: none;
 }
 .doc-tab {
   display: flex;

@@ -381,7 +381,7 @@ export default function App() {
               {tabs.map((t) => {
                 const active = t.key === activeKey;
                 return (
-                  <div key={t.key} className={"doc-tab" + (active ? " active" : "")}>
+                  <div key={t.key} className={"doc-tab" + (active ? " active" : "")} ref={active ? (el) => el?.scrollIntoView({ block: "nearest", inline: "nearest" }) : undefined}>
                     <button type="button" role="tab" aria-selected={active} className="doc-tab-main" onClick={() => setActiveKey(t.key)}>
                       <Icon d={icon(t)} size={13} color="var(--text-3)" />
                       {t.title}
