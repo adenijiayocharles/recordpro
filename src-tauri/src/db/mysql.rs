@@ -301,6 +301,7 @@ pub async fn page(
     sort: Option<&Sort>,
     offset: i64,
     limit: i64,
+    known_total: Option<i64>,
 ) -> AppResult<Page> {
     let cols = table_columns(pool, schema, table).await?;
     let tie_break = tie_break(pool, schema, table, &cols).await?;
@@ -308,10 +309,15 @@ pub async fn page(
     let (offset, limit) = clamp_paging(offset, limit);
     let qualified = format!("{}.{}", quote_ident(schema), quote_ident(table));
 
-    let total: i64 = sqlx::query(AssertSqlSafe(format!("SELECT count(*) FROM {qualified}")))
-        .fetch_one(pool)
-        .await?
-        .try_get(0)?;
+    // A count of every row is the slow part of a big table, so a page turn reuses the
+    // count the caller already has. Reload and every write ask for a fresh one.
+    let total: i64 = match known_total {
+        Some(t) if t >= 0 => t,
+        _ => sqlx::query(AssertSqlSafe(format!("SELECT count(*) FROM {qualified}")))
+            .fetch_one(pool)
+            .await?
+            .try_get(0)?,
+    };
     let rows = sqlx::raw_sql(AssertSqlSafe(format!(
         "SELECT * FROM {qualified}{order} LIMIT {limit} OFFSET {offset}"
     )))
@@ -707,16 +713,22 @@ mod tests {
         }
         let first =
             |p: &super::super::Page| p.rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>();
-        let p = page(&pool, "rp_test", "keyed", None, 0, 10).await.unwrap();
+        let p = page(&pool, "rp_test", "keyed", None, 0, 10, None)
+            .await
+            .unwrap();
         assert_eq!(first(&p), [json!("a"), json!("b"), json!("c")]);
         let mut seen = Vec::new();
         for off in 0..3 {
-            let p = page(&pool, "rp_test", "keyed", None, off, 1).await.unwrap();
+            let p = page(&pool, "rp_test", "keyed", None, off, 1, None)
+                .await
+                .unwrap();
             seen.extend(first(&p));
         }
         assert_eq!(seen, [json!("a"), json!("b"), json!("c")]);
         // No key: every column decides, so the order is still fixed.
-        let p = page(&pool, "rp_test", "loose", None, 0, 10).await.unwrap();
+        let p = page(&pool, "rp_test", "loose", None, 0, 10, None)
+            .await
+            .unwrap();
         assert_eq!(first(&p), [json!("x"), json!("y"), json!("z")]);
     }
 
@@ -727,14 +739,14 @@ mod tests {
             column: "label".into(),
             dir: super::super::SortDir::Asc,
         };
-        let p = page(&pool, "rp_test", "parent", Some(&asc), 0, 2)
+        let p = page(&pool, "rp_test", "parent", Some(&asc), 0, 2, None)
             .await
             .unwrap();
         assert_eq!(p.total, 3);
         assert_eq!(p.rows.len(), 2);
         assert_eq!(p.rows[0][1], json!("a"));
         assert!(matches!(
-            page(&pool, "rp_test", "nope", None, 0, 10).await,
+            page(&pool, "rp_test", "nope", None, 0, 10, None).await,
             Err(AppError::UnknownTable(_))
         ));
         let bad = Sort {
@@ -742,11 +754,11 @@ mod tests {
             dir: super::super::SortDir::Asc,
         };
         assert!(matches!(
-            page(&pool, "rp_test", "parent", Some(&bad), 0, 10).await,
+            page(&pool, "rp_test", "parent", Some(&bad), 0, 10, None).await,
             Err(AppError::UnknownColumn(_))
         ));
         assert_eq!(
-            page(&pool, "rp_test", "parent", None, 0, 10)
+            page(&pool, "rp_test", "parent", None, 0, 10, None)
                 .await
                 .unwrap()
                 .total,

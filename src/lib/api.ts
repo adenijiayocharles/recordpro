@@ -431,8 +431,9 @@ export const api = {
   openSample: () => invoke<Opened>("open_sample"),
   disconnect: (id: string) => invoke<void>("disconnect", { id }),
   getSchema: (id: string) => invoke<Schema>("get_schema", { id }),
-  tablePage: (id: string, schema: string, table: string, sort: Sort | null, offset: number, limit: number) =>
-    invoke<Page>("table_page", { id, schema, table, sort, offset, limit }),
+  /** `knownTotal` skips counting the table again when only the page or sort changed. */
+  tablePage: (id: string, schema: string, table: string, sort: Sort | null, offset: number, limit: number, knownTotal?: number) =>
+    invoke<Page>("table_page", { id, schema, table, sort, offset, limit, knownTotal }),
   tableDetail: (id: string, schema: string, table: string) => invoke<TableDetail>("table_detail", { id, schema, table }),
   tableDdl: (id: string, schema: string, table: string, options: DdlOptions) =>
     invoke<string>("table_ddl", { id, schema, table, options }),

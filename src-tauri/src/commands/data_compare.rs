@@ -51,6 +51,8 @@ async fn load_side(
             dir: crate::db::SortDir::Asc,
         });
     let mut rows = Vec::new();
+    // Counting the table once is enough; every later page reuses that count.
+    let mut counted = None;
     loop {
         let page = conn
             .db
@@ -60,8 +62,10 @@ async fn load_side(
                 sort.as_ref(),
                 rows.len() as i64,
                 crate::db::MAX_PAGE_SIZE,
+                counted,
             )
             .await?;
+        counted = Some(page.total);
         if page.rows.is_empty() {
             break;
         }
