@@ -263,6 +263,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_manual_transaction_keeps_changes_until_commit_and_drops_them_on_rollback() {
+        use crate::db::{Isolation, QueryRun, TxnAction, txn_statements};
+        let conns = Connections::default();
+        conns.insert("a".into(), memory_conn("a").await).await;
+        let conn = conns.get("a").await.unwrap();
+        let session = conns.session("a", "c").await.unwrap();
+        let go = |action| txn_statements(&conn.config.driver, action, Isolation::Default);
+        let count = || async {
+            match session
+                .lock()
+                .await
+                .run_from("SELECT count(*) FROM t", 0, 10)
+                .await
+            {
+                QueryRun::Ok { result } => result.rows[0][0].to_string(),
+                QueryRun::Error { error } => panic!("{}", error.message),
+            }
+        };
+        session
+            .lock()
+            .await
+            .run_from("CREATE TABLE t (x INTEGER)", 0, 1)
+            .await;
+
+        session
+            .lock()
+            .await
+            .txn(&go(TxnAction::Begin))
+            .await
+            .unwrap();
+        session
+            .lock()
+            .await
+            .run_from("INSERT INTO t VALUES (1)", 0, 1)
+            .await;
+        assert_eq!(count().await, "1");
+        session
+            .lock()
+            .await
+            .txn(&go(TxnAction::Rollback))
+            .await
+            .unwrap();
+        assert_eq!(count().await, "0");
+
+        session
+            .lock()
+            .await
+            .txn(&go(TxnAction::Begin))
+            .await
+            .unwrap();
+        session
+            .lock()
+            .await
+            .run_from("INSERT INTO t VALUES (2)", 0, 1)
+            .await;
+        session
+            .lock()
+            .await
+            .txn(&go(TxnAction::Commit))
+            .await
+            .unwrap();
+        assert_eq!(count().await, "1");
+        // A commit with nothing open is the database's error, passed on.
+        assert!(
+            session
+                .lock()
+                .await
+                .txn(&go(TxnAction::Commit))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn remove_closes_the_connection_and_forgets_the_id() {
         let conns = Connections::default();
         conns.insert("a".into(), memory_conn("a").await).await;

@@ -180,6 +180,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 </Row>
                 <Row label="Date">{pick("dateFormat", [["iso", "2026-12-13"], ["dmy", "13/12/2026"], ["mdy", "12/13/2026"]])}</Row>
                 <Row label="Time">{pick("timeFormat", [["24", "24-hour"], ["12", "12-hour"]])}</Row>
+                <Row label="Time zone" note="Only for values that carry their own offset, such as timestamptz. A time with no offset has no known zone and is shown as sent.">
+                  {pick("timeZone", [["database", "As the database sent it"], ["local", "This computer's zone"], ["utc", "UTC"]])}
+                </Row>
+                <Row label="Binary" note="Hex and Base64 need the bytes, which only PostgreSQL sends. MySQL and SQLite show their size.">
+                  {pick("binaryAs", [["hex", "Hex"], ["base64", "Base64"], ["size", "Size only"]])}
+                </Row>
                 <Row label="True and false">{pick("boolAs", [["text", "true / false"], ["mark", "✓ / ✗"], ["bit", "1 / 0"]])}</Row>
                 <Row label="Max column width (px)" note="For the starting width; you can still drag wider.">{num("maxColumnWidth", 120, 1200, 100)}</Row>
                 <Row label="Long text cut-off (characters)" note="The full value is in the tooltip.">{num("cutoff", 20, 5000, 100)}</Row>
@@ -264,12 +270,18 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 <Row label="New data sources" note="Each source can still change these under Advanced.">
                   <div className="set-checks">{check("newReadOnly", "Start in read-only mode")}</div>
                 </Row>
+                <Row label="Transactions" note="Manual: a console starts a transaction with its first statement and keeps it until you press Commit or Rollback. Not for read-only sources. MySQL commits by itself after a statement like CREATE TABLE.">
+                  {pick("transaction", [["auto", "Auto-commit"], ["manual", "Manual commit"]])}
+                </Row>
+                <Row label="Isolation level" note="For manual transactions. SQLite has only one level.">
+                  {pick("isolation", [["default", "The database's default"], ["read_committed", "Read committed"], ["repeatable_read", "Repeatable read"], ["serializable", "Serializable"]])}
+                </Row>
                 <Row label="Query timeout (seconds)" note="For new data sources.">{num("newTimeout", 5, 3600, 100)}</Row>
                 <Row label="Rows to fetch" note="For new data sources. Also the page size in a console.">{num("newFetch", 100, 10000, 100)}</Row>
                 <Row label="Keep history for" note="Older entries are deleted when you press Apply or OK, and each time the app starts.">
                   {pick("historyDays", [["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"]])}
                 </Row>
-                <p className="set-foot">Statements that change data without a WHERE clause, and DROP or TRUNCATE, always ask first. That cannot be turned off. Transactions: a console keeps one session, so BEGIN, COMMIT and ROLLBACK work as you type them.</p>
+                <p className="set-foot">Statements that change data without a WHERE clause, and DROP or TRUNCATE, always ask first. That cannot be turned off.</p>
               </>
             )}
             {section === "drivers" && (

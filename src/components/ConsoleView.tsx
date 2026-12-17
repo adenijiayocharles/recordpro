@@ -29,6 +29,8 @@ interface Props {
   onOpenInEditor: (sql: string) => void;
   /** Gives the header's Run button a way in. */
   registerRun: (run: (() => void) | null) => void;
+  /** Tells the window whether this console holds an open transaction. */
+  onTxn: (open: boolean) => void;
 }
 
 type Outcome =
@@ -56,7 +58,22 @@ function uniqueColumns(columns: ColumnInfo[]): ColumnInfo[] {
   });
 }
 
-export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus, onOpenHistory, session, onOpenInEditor, registerRun }: Props) {
+export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus, onOpenHistory, session, onOpenInEditor, registerRun, onTxn }: Props) {
+  const prefs = useSettings();
+  // Manual commit needs a source that can be written to; a read-only one runs each statement alone.
+  const manual = prefs.transaction === "manual" && !conn.config.advanced.read_only;
+  const [txn, setTxn] = useState(false);
+  const [txnBusy, setTxnBusy] = useState(false);
+  const [txnError, setTxnError] = useState<string | null>(null);
+  const txnRef = useRef(false);
+  const setOpen = useCallback(
+    (open: boolean) => {
+      txnRef.current = open;
+      setTxn(open);
+      onTxn(open);
+    },
+    [onTxn],
+  );
   const runKey = show(bindingFor("run", useSettings().keys));
   const [outcome, setOutcome] = useState<Outcome>({ kind: "none" });
   const [editorError, setEditorError] = useState<EditorError | null>(null);
@@ -79,6 +96,11 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
       setSelected(null);
       let line: LogLine;
       try {
+        // In manual mode the first statement opens a transaction that stays until Commit or Rollback.
+        if (manual && !txnRef.current) {
+          await api.consoleTxn(conn.id, session, "begin", prefs.isolation);
+          setOpen(true);
+        }
         const r = await api.runQuery(conn.id, text, session, undefined, confirmed);
         if (id !== runs.current) return;
         if (r.status === "error" && r.error.code === "needs_confirm") {
@@ -89,6 +111,8 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
         }
         const first = text.trim().split(/\s+/).slice(0, 8).join(" ");
         if (r.status === "ok") {
+          // Typing COMMIT or ROLLBACK yourself ends the transaction too.
+          if (txnRef.current && /^\s*(commit|rollback|end|abort)\b/i.test(text)) setOpen(false);
           const res = r.result;
           setOutcome({ kind: "ok", result: res, at: Date.now(), sql: text, from, skip: 0 });
           const what =
@@ -111,8 +135,22 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
       }
       setLog((l) => [...l, line]);
     },
-    [conn.id, session],
+    [conn.id, session, manual, prefs.isolation, setOpen],
   );
+
+  const finish = async (action: "commit" | "rollback") => {
+    setTxnBusy(true);
+    setTxnError(null);
+    try {
+      await api.consoleTxn(conn.id, session, action, prefs.isolation);
+      setOpen(false);
+      setLog((l) => [...l, { time: clock(), text: action === "commit" ? "Committed" : "Rolled back", ok: true }]);
+    } catch (e) {
+      setTxnError(errorMessage(e));
+    } finally {
+      setTxnBusy(false);
+    }
+  };
 
   /** Show another page of the result on screen, by running its statement again. */
   const turn = useCallback(
@@ -215,6 +253,19 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
         />
       </div>
 
+      {manual && (
+        <div className={"txn-bar" + (txn ? " open" : "")} role="status">
+          <span>{txn ? "Transaction open: changes are not saved until you commit." : "Manual commit: a transaction starts with your next statement."}</span>
+          {txnError && <span className="txn-error">{txnError}</span>}
+          <div className="grow" />
+          <Button disabled={!txn || txnBusy} onClick={() => void finish("rollback")}>
+            Rollback
+          </Button>
+          <Button variant="primary" disabled={!txn || txnBusy} onClick={() => void finish("commit")}>
+            Commit
+          </Button>
+        </div>
+      )}
       <section className="results" aria-label="Results">
         <div className="results-head">
           <div className="segmented" role="tablist" aria-label="Result views">

@@ -53,6 +53,7 @@ pub fn run() {
             commands::schema_relations,
             commands::explain_query,
             commands::end_session,
+            commands::console_txn,
             commands::export_table,
             commands::export_rows,
             commands::export_preview,

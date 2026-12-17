@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cutText, formatBool, formatDateTime, formatNumber } from "./format";
+import { convertZone, cutText, formatBinary, formatBool, formatDateTime, formatNumber } from "./format";
 
 describe("formatNumber", () => {
   it("groups in each style", () => {
@@ -57,5 +57,38 @@ describe("cutText", () => {
   it("cuts on characters, not bytes", () => {
     expect(cutText("héllo", 10)).toBe("héllo");
     expect(cutText("😀😀😀😀", 2)).toBe("😀😀…");
+  });
+});
+
+describe("convertZone", () => {
+  it("shows an offset timestamp in UTC", () => {
+    expect(convertZone("2026-12-13 15:04:05+02", "utc")).toBe("2026-12-13 13:04:05+00");
+    expect(convertZone("2026-12-13T23:30:00.250-05:30", "utc")).toBe("2026-12-14 05:00:00.250+00");
+    expect(convertZone("2026-12-13 00:00:00Z", "utc")).toBe("2026-12-13 00:00:00+00");
+  });
+  it("shows it in a chosen local zone", () => {
+    const plusTwo = () => -120; // getTimezoneOffset is minutes behind UTC
+    expect(convertZone("2026-12-13 23:30:00+00", "local", plusTwo)).toBe("2026-12-14 01:30:00+02");
+    const india = () => -330;
+    expect(convertZone("2026-12-13 00:00:00+00", "local", india)).toBe("2026-12-13 05:30:00+05:30");
+  });
+  it("leaves text with no known zone, and the database setting, alone", () => {
+    expect(convertZone("2026-12-13 15:04:05", "utc")).toBe("2026-12-13 15:04:05");
+    expect(convertZone("2026-12-13", "local")).toBe("2026-12-13");
+    expect(convertZone("2026-12-13 15:04:05+02", "database")).toBe("2026-12-13 15:04:05+02");
+  });
+});
+
+describe("formatBinary", () => {
+  it("converts PostgreSQL bytea", () => {
+    expect(formatBinary("\\x48656c6c6f", "base64")).toBe("SGVsbG8=");
+    expect(formatBinary("\\x48656c6c6f", "size")).toBe("<binary 5 bytes>");
+    expect(formatBinary("\\x48656c6c6f", "hex")).toBe("\\x48656c6c6f");
+    expect(formatBinary("\\x", "size")).toBe("<binary 0 bytes>");
+  });
+  it("leaves anything else", () => {
+    expect(formatBinary("<binary 4 bytes>", "base64")).toBe("<binary 4 bytes>");
+    expect(formatBinary("\\x123", "base64")).toBe("\\x123");
+    expect(formatBinary("plain", "size")).toBe("plain");
   });
 });

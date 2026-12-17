@@ -166,6 +166,16 @@ impl Session {
         }
     }
 
+    /// Begin, commit or roll back on this connection.
+    pub async fn txn(&mut self, statements: &[String]) -> Result<(), QueryError> {
+        for s in statements {
+            if let QueryRun::Error { error } = self.run_from(s, 0, 1).await {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     pub async fn run(&mut self, sql: &str, fetch_size: usize) -> QueryRun {
         self.run_from(sql, 0, fetch_size).await
@@ -192,6 +202,63 @@ impl Drop for Session {
             Session::Postgres(c) => c.close_on_drop(),
             Session::MySql(c) => c.close_on_drop(),
         }
+    }
+}
+
+/// What a console does to its transaction. The front end never sends SQL: it
+/// names one of these, so nothing but the statements below can run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TxnAction {
+    Begin,
+    Commit,
+    Rollback,
+}
+
+/// Isolation level for the next transaction (SQLite has only one, so it is ignored there).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Isolation {
+    Default,
+    ReadCommitted,
+    RepeatableRead,
+    Serializable,
+}
+
+impl Isolation {
+    fn sql(self) -> Option<&'static str> {
+        match self {
+            Isolation::Default => None,
+            Isolation::ReadCommitted => Some("READ COMMITTED"),
+            Isolation::RepeatableRead => Some("REPEATABLE READ"),
+            Isolation::Serializable => Some("SERIALIZABLE"),
+        }
+    }
+}
+
+/// The statements, in order, that carry out `action` on this kind of database.
+pub fn txn_statements(
+    driver: &crate::config::Driver,
+    action: TxnAction,
+    iso: Isolation,
+) -> Vec<String> {
+    use crate::config::Driver;
+    match (action, driver) {
+        (TxnAction::Commit, _) => vec!["COMMIT".into()],
+        (TxnAction::Rollback, _) => vec!["ROLLBACK".into()],
+        (TxnAction::Begin, Driver::Postgres) => vec![match iso.sql() {
+            Some(l) => format!("BEGIN ISOLATION LEVEL {l}"),
+            None => "BEGIN".into(),
+        }],
+        (TxnAction::Begin, Driver::Mysql) => {
+            let mut v = Vec::new();
+            if let Some(l) = iso.sql() {
+                v.push(format!("SET TRANSACTION ISOLATION LEVEL {l}"));
+            }
+            v.push("START TRANSACTION".into());
+            v
+        }
+        (TxnAction::Begin, _) => vec!["BEGIN".into()],
     }
 }
 
@@ -489,5 +556,47 @@ mod tests {
             },
         };
         assert_eq!(serde_json::to_value(&ok).unwrap()["status"], "ok");
+    }
+}
+
+#[cfg(test)]
+mod txn_tests {
+    use super::*;
+    use crate::config::Driver;
+
+    #[test]
+    fn statements_per_database() {
+        use Isolation::*;
+        assert_eq!(
+            txn_statements(&Driver::Postgres, TxnAction::Begin, Default),
+            ["BEGIN"]
+        );
+        assert_eq!(
+            txn_statements(&Driver::Postgres, TxnAction::Begin, Serializable),
+            ["BEGIN ISOLATION LEVEL SERIALIZABLE"]
+        );
+        assert_eq!(
+            txn_statements(&Driver::Mysql, TxnAction::Begin, RepeatableRead),
+            [
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+                "START TRANSACTION"
+            ]
+        );
+        assert_eq!(
+            txn_statements(&Driver::Mysql, TxnAction::Begin, Default),
+            ["START TRANSACTION"]
+        );
+        assert_eq!(
+            txn_statements(&Driver::Sqlite, TxnAction::Begin, Serializable),
+            ["BEGIN"]
+        );
+        assert_eq!(
+            txn_statements(&Driver::Postgres, TxnAction::Commit, ReadCommitted),
+            ["COMMIT"]
+        );
+        assert_eq!(
+            txn_statements(&Driver::Mysql, TxnAction::Rollback, Default),
+            ["ROLLBACK"]
+        );
     }
 }

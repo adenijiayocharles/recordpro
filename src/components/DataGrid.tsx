@@ -3,7 +3,7 @@ import { columnSizingFeature, createColumnHelper, tableFeatures, useTable } from
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Icon, PATHS } from "./Icon";
 import { useSettings, type Settings } from "../lib/settings";
-import { cutText, formatBool, formatDateTime, formatNumber } from "../lib/format";
+import { convertZone, cutText, formatBinary, formatBool, formatDateTime, formatNumber } from "../lib/format";
 import { KINDS, MIN_COLUMN_WIDTH, columnWidth, kindOf, type Kind } from "../lib/columnKind";
 import type { Cell, ColumnInfo, Sort } from "../lib/api";
 
@@ -17,7 +17,8 @@ function display(value: Cell, kind: Kind, info: ColumnInfo, s: Settings): string
     if (b !== null) return b;
   }
   let text = String(value);
-  if (kind === "time" && typeof value === "string") text = formatDateTime(value, s.dateFormat, s.timeFormat);
+  if (typeof value === "string" && /bytea/i.test(info.data_type)) text = formatBinary(value, s.binaryAs);
+  else if (kind === "time" && typeof value === "string") text = formatDateTime(convertZone(value, s.timeZone), s.dateFormat, s.timeFormat);
   else if ((kind === "int" || kind === "money") && s.numberFormat !== "raw" || s.decimals >= 0 && kind === "money") {
     if (kind === "int") text = formatNumber(value as string | number, s.numberFormat, -1);
     else if (kind === "money") {

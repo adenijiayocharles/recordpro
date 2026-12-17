@@ -560,6 +560,32 @@ pub async fn cancel_query(
     state.conns.cancel(&id, &console).await
 }
 
+/// Begin, commit or roll back a console's transaction (the "manual commit" mode).
+#[tauri::command]
+pub async fn console_txn(
+    id: String,
+    console: String,
+    action: crate::db::TxnAction,
+    isolation: Option<crate::db::Isolation>,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    let conn = state.conns.get(&id).await?;
+    if conn.config.advanced.read_only {
+        return Err(AppError::Invalid(
+            "A read-only data source runs each statement on its own, so there is nothing to commit"
+                .into(),
+        ));
+    }
+    let statements = crate::db::txn_statements(
+        &conn.config.driver,
+        action,
+        isolation.unwrap_or(crate::db::Isolation::Default),
+    );
+    let session = state.conns.session(&id, &console).await?;
+    let outcome = session.lock().await.txn(&statements).await;
+    outcome.map_err(|e| AppError::Invalid(e.message))
+}
+
 /// Close a console's pinned connection. Anything left open in it is rolled back.
 #[tauri::command]
 pub async fn end_session(id: String, console: String, state: State<'_, AppState>) -> AppResult<()> {

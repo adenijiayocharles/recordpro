@@ -34,6 +34,9 @@ export interface Settings {
   rowNumbers: boolean;
   dateFormat: "iso" | "dmy" | "mdy";
   timeFormat: "24" | "12";
+  /** Only values that carry their own offset are converted. */
+  timeZone: "database" | "local" | "utc";
+  binaryAs: "hex" | "base64" | "size";
   boolAs: "text" | "mark" | "bit";
   maxColumnWidth: number;
   /** Characters of a long value shown in a cell; the full value is in the tooltip. */
@@ -47,6 +50,9 @@ export interface Settings {
   confirmDelete: boolean;
   // Queries and history
   runSelection: boolean;
+  /** "manual": a console opens a transaction and keeps it until Commit or Rollback. */
+  transaction: "auto" | "manual";
+  isolation: "default" | "read_committed" | "repeatable_read" | "serializable";
   newReadOnly: boolean;
   newTimeout: number;
   newFetch: number;
@@ -85,6 +91,8 @@ export const DEFAULTS: Settings = {
   rowNumbers: true,
   dateFormat: "iso",
   timeFormat: "24",
+  timeZone: "database",
+  binaryAs: "hex",
   boolAs: "text",
   maxColumnWidth: 600,
   cutoff: 300,
@@ -96,6 +104,8 @@ export const DEFAULTS: Settings = {
   doubleClickEdit: true,
   confirmDelete: true,
   runSelection: true,
+  transaction: "auto",
+  isolation: "default",
   newReadOnly: false,
   newTimeout: 300,
   newFetch: 500,
@@ -139,6 +149,8 @@ const RULES: { [K in Exclude<keyof Settings, "keys">]: readonly Settings[K][] | 
   rowNumbers: "bool",
   dateFormat: ["iso", "dmy", "mdy"],
   timeFormat: ["24", "12"],
+  timeZone: ["database", "local", "utc"],
+  binaryAs: ["hex", "base64", "size"],
   boolAs: ["text", "mark", "bit"],
   maxColumnWidth: range(120, 1200),
   cutoff: range(20, 5000),
@@ -150,6 +162,8 @@ const RULES: { [K in Exclude<keyof Settings, "keys">]: readonly Settings[K][] | 
   doubleClickEdit: "bool",
   confirmDelete: "bool",
   runSelection: "bool",
+  transaction: ["auto", "manual"],
+  isolation: ["default", "read_committed", "repeatable_read", "serializable"],
   newReadOnly: "bool",
   newTimeout: range(5, 3600),
   newFetch: range(100, 10000),

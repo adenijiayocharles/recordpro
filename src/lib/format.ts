@@ -69,6 +69,60 @@ export function formatDateTime(text: string, date: Settings["dateFormat"], time:
   return text;
 }
 
+const WITH_OFFSET = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(\.\d+)?(Z|[+-]\d{2}(?::?\d{2})?)$/;
+const two = (n: number) => String(n).padStart(2, "0");
+
+/** The zone suffix for an offset in minutes: "Z" for UTC, else "+02" or "+05:30". */
+function suffix(minutes: number, utc: boolean): string {
+  if (utc) return "+00";
+  const sign = minutes >= 0 ? "+" : "-";
+  const a = Math.abs(minutes);
+  return `${sign}${two(Math.floor(a / 60))}${a % 60 ? ":" + two(a % 60) : ""}`;
+}
+
+/**
+ * Show a timestamp that carries its own offset (such as timestamptz) in UTC or
+ * in this computer's zone. Text with no offset has no known zone, so it is left
+ * exactly as it was; nothing is guessed.
+ */
+export function convertZone(text: string, to: "database" | "local" | "utc", localOffset?: (at: Date) => number): string {
+  if (to === "database") return text;
+  const m = WITH_OFFSET.exec(text);
+  if (!m) return text;
+  const [, y, mo, d, h, mi, s = "00", frac = "", zone] = m;
+  let off = 0;
+  if (zone !== "Z") {
+    const digits = zone.slice(1).replace(":", "");
+    off = (zone[0] === "-" ? -1 : 1) * (Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2) || "0"));
+  }
+  const instant = Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s)) - off * 60000;
+  if (!Number.isFinite(instant)) return text;
+  const at = new Date(instant);
+  const minutes = to === "utc" ? 0 : -(localOffset ? localOffset(at) : at.getTimezoneOffset());
+  const shown = new Date(instant + minutes * 60000);
+  const date = `${shown.getUTCFullYear()}-${two(shown.getUTCMonth() + 1)}-${two(shown.getUTCDate())}`;
+  const time = `${two(shown.getUTCHours())}:${two(shown.getUTCMinutes())}:${two(shown.getUTCSeconds())}`;
+  return `${date} ${time}${frac}${suffix(minutes, to === "utc")}`;
+}
+
+/**
+ * PostgreSQL sends bytea as `\x0a1b…`. Show it as hex, base64 or just its size.
+ * Anything that is not that form (MySQL and SQLite send only "<binary N bytes>") comes back unchanged.
+ */
+export function formatBinary(text: string, as: "hex" | "base64" | "size"): string {
+  const m = /^\\x([0-9a-fA-F]*)$/.exec(text);
+  if (!m || m[1].length % 2) return text;
+  const hex = m[1];
+  const n = hex.length / 2;
+  if (as === "hex") return text;
+  if (as === "size") return `<binary ${n} byte${n === 1 ? "" : "s"}>`;
+  const bytes = new Uint8Array(n);
+  for (let i = 0; i < n; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
 /** How a true/false value is drawn. Anything that is not clearly a boolean comes back unchanged. */
 export function formatBool(value: Cell, as: Settings["boolAs"]): string | null {
   let b: boolean | null = null;

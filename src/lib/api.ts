@@ -478,6 +478,7 @@ export const api = {
   runQuery: (id: string, sql: string, console?: string, skip?: number, confirmed?: boolean) =>
     invoke<QueryRun>("run_query", { id, sql, console: console ?? null, skip: skip ?? null, confirmed: confirmed ?? false }),
   endSession: (id: string, console: string) => invoke<void>("end_session", { id, console }),
+  consoleTxn: (id: string, console: string, action: "begin" | "commit" | "rollback", isolation: string) => invoke<void>("console_txn", { id, console, action, isolation }),
   historyList: (search: string | null, limit: number) => invoke<HistoryEntry[]>("history_list", { search, limit }),
   historyClear: () => invoke<void>("history_clear"),
   historyKeep: (days: number) => invoke<void>("history_keep", { days }),
