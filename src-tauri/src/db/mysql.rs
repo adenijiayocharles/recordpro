@@ -90,6 +90,10 @@ pub async fn connect(
     }
 
     let script = session_script(cfg);
+    // sqlx retries a connection whose setup failed until the pool times out, and
+    // then only says "pool timed out"; keep the real error to report instead.
+    let setup_error: std::sync::Arc<std::sync::Mutex<Option<String>>> = Default::default();
+    let setup_seen = setup_error.clone();
     let pool = MySqlPoolOptions::new()
         .max_connections(4)
         .acquire_timeout(Duration::from_secs(
@@ -98,18 +102,33 @@ pub async fn connect(
         .test_before_acquire(cfg.advanced.reconnect)
         .after_connect(move |conn, _meta| {
             let script = script.clone();
+            let setup_seen = setup_seen.clone();
             Box::pin(async move {
                 if !script.trim().is_empty() {
                     // The user's own setup SQL for their own session.
-                    sqlx::raw_sql(AssertSqlSafe(script))
+                    if let Err(e) = sqlx::raw_sql(AssertSqlSafe(script))
                         .execute(&mut *conn)
-                        .await?;
+                        .await
+                    {
+                        let mut seen = setup_seen.lock().unwrap_or_else(|p| p.into_inner());
+                        seen.get_or_insert_with(|| e.to_string());
+                        return Err(e);
+                    }
                 }
                 Ok(())
             })
         })
         .connect_with(options)
-        .await?;
+        .await
+        .map_err(|e| {
+            let seen = setup_error.lock().unwrap_or_else(|p| p.into_inner()).take();
+            match seen {
+                Some(msg) => {
+                    AppError::Invalid(format!("The \"Run on connect\" script failed: {msg}"))
+                }
+                None => e.into(),
+            }
+        })?;
     Ok(pool)
 }
 
@@ -810,6 +829,18 @@ mod tests {
         assert_eq!(e.code.as_deref(), Some("1054"));
         assert_eq!(e.position, Some(7), "{e:?}");
         assert_eq!(run(&pool, "SELECT 1", 5).await.unwrap().rows.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn live_failing_startup_script_reports_its_own_error() {
+        let Some(mut cfg) = live_config() else { return };
+        live().await;
+        cfg.advanced.connect_timeout_secs = 3;
+        cfg.advanced.on_connect = "SELECT * FROM table_that_is_not_there".into();
+        let e = connect(&cfg, password().as_deref(), None).await.unwrap_err();
+        let msg = e.to_string();
+        assert!(msg.contains("Run on connect"), "{msg}");
+        assert!(!msg.contains("pool timed out"), "{msg}");
     }
 
     #[tokio::test]
