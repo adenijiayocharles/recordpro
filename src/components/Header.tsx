@@ -32,6 +32,11 @@ export function Header({ conn, onRun, onSettings }: Props) {
         <span className="chip" title={detail}>
           <span className="dot dot-ok" />
           {conn.config.name}
+          {conn.config.advanced.production && (
+            <span className="prod-badge" title="Marked as production: changes ask first">
+              PRODUCTION
+            </span>
+          )}
           <span className="muted">/ {detail}</span>
         </span>
       )}

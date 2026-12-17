@@ -9,6 +9,8 @@ import type { Cell, ColumnInfo, Sort } from "../lib/api";
 
 const ROW_HEIGHTS = { compact: 24, normal: 29, tall: 36 } as const;
 const NUM_WIDTH = 64;
+/** Height of the sticky header row (34px in styles.css). */
+const HEAD_HEIGHT = 34;
 
 /** The text a cell shows. Only display changes: edits, exports and the tooltip use the real value. */
 function display(value: Cell, kind: Kind, info: ColumnInfo, s: Settings): string {
@@ -77,7 +79,12 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   const numWidth = showNumbers ? NUM_WIDTH : 0;
   const scrollRef = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState<{ row: number; col: string } | null>(null);
-  useEffect(() => setEditing(null), [resetKey, columns]);
+  const [active, setActive] = useState<{ row: number; col: number } | null>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setEditing(null);
+    setActive(null);
+  }, [resetKey, columns]);
 
   const meta = useMemo(() => {
     const byId = new Map<string, Meta>();
@@ -154,11 +161,74 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   const pinStyle = (id: string): React.CSSProperties => (pinned.has(id) ? { position: "sticky", left: pinLeft(id) } : {});
   const totalWidth = numWidth + headers.reduce((sum, h) => sum + widthOf(h.id, h.getSize()), 0);
 
+  /**
+   * Scroll just far enough that a cell is fully visible. The header sticks to the
+   * top and the row-number column to the left, so both are kept clear of the cell.
+   */
+  const keepInView = (row: number, col: number) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const top = HEAD_HEIGHT + row * rowH;
+    if (top - HEAD_HEIGHT < el.scrollTop) el.scrollTop = top - HEAD_HEIGHT;
+    else if (top + rowH > el.scrollTop + el.clientHeight) el.scrollTop = top + rowH - el.clientHeight;
+    // Pinned key columns stay put, so a column that scrolls must clear them as well.
+    if (pinned.has(headers[col].id)) return;
+    const stuck = pinLeft("") ; // width of the row numbers plus every pinned column
+    let left = numWidth;
+    for (let i = 0; i < col; i++) left += widthOf(headers[i].id, headers[i].getSize());
+    const width = widthOf(headers[col].id, headers[col].getSize());
+    if (left - stuck < el.scrollLeft) el.scrollLeft = left - stuck;
+    else if (left + width > el.scrollLeft + el.clientWidth) el.scrollLeft = left + width - el.clientWidth;
+  };
+
+  const cellId = (row: number, col: number) => `cell-${row}-${col}`;
+
+  /** Arrow keys, Home/End and PageUp/PageDown move between cells; Enter or F2 opens the cell to edit. */
+  const onGridKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    // Keys typed in a cell's editor belong to the editor.
+    if (e.target !== e.currentTarget || tableRows.length === 0 || headers.length === 0) return;
+    const last = { row: tableRows.length - 1, col: headers.length - 1 };
+    const at = active ?? { row: 0, col: 0 };
+    let next: { row: number; col: number };
+    switch (e.key) {
+      case "ArrowDown": next = { ...at, row: Math.min(last.row, at.row + 1) }; break;
+      case "ArrowUp": next = { ...at, row: Math.max(0, at.row - 1) }; break;
+      case "ArrowRight": next = { ...at, col: Math.min(last.col, at.col + 1) }; break;
+      case "ArrowLeft": next = { ...at, col: Math.max(0, at.col - 1) }; break;
+      case "PageDown": next = { ...at, row: Math.min(last.row, at.row + 10) }; break;
+      case "PageUp": next = { ...at, row: Math.max(0, at.row - 10) }; break;
+      case "Home": next = e.metaKey || e.ctrlKey ? { row: 0, col: 0 } : { ...at, col: 0 }; break;
+      case "End": next = e.metaKey || e.ctrlKey ? last : { ...at, col: last.col }; break;
+      case "Enter":
+      case "F2": {
+        const id = headers[at.col]?.id;
+        if (edit && id && active && edit.rowState(at.row) !== "deleted") {
+          e.preventDefault();
+          setEditing({ row: at.row, col: id });
+        }
+        return;
+      }
+      default:
+        return;
+    }
+    e.preventDefault();
+    setActive(next);
+    keepInView(next.row, next.col);
+    const id = headers[next.col]?.id;
+    const meta = id ? columns.find((c) => c.name === id) : undefined;
+    if (meta) onSelectColumn(meta);
+  };
+
   return (
     <div className="grid-scroll" ref={scrollRef}>
       <div
         className={"grid" + (st.zebra ? " zebra" : "")}
         role="grid"
+        ref={gridRef}
+        tabIndex={0}
+        aria-label="Table data"
+        aria-activedescendant={active && !editing ? cellId(active.row, active.col) : undefined}
+        onKeyDown={onGridKey}
         aria-rowcount={tableRows.length + 1}
         aria-colcount={headers.length + 1}
         style={{ width: totalWidth, ["--row-h" as string]: `${rowH}px` }}
@@ -241,7 +311,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                   {isNew ? "+" : st.rowNumbers ? offset + v.index + 1 : ""}
                 </div>
                 )}
-                {row.getAllCells().map((cell) => {
+                {row.getAllCells().map((cell, colIndex) => {
                   const m = meta.get(cell.column.id)!;
                   const k = KINDS[m.kind];
                   const raw = cell.getValue() as Cell;
@@ -257,8 +327,12 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                           onCommit={(text) => {
                             edit?.commit(v.index, cell.column.id, text);
                             setEditing(null);
+                            gridRef.current?.focus();
                           }}
-                          onCancel={() => setEditing(null)}
+                          onCancel={() => {
+                            setEditing(null);
+                            gridRef.current?.focus();
+                          }}
                         />
                       </div>
                     );
@@ -266,10 +340,12 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                   return (
                     <div
                       key={cell.id}
+                      id={cellId(v.index, colIndex)}
                       role="gridcell"
-                      className={"cell" + (k.right ? " right" : "") + (changed && st.highlightEdited ? " cell-changed" : "") + (pinned.has(cell.column.id) ? " pinned" : "")}
+                      className={"cell" + (k.right ? " right" : "") + (changed && st.highlightEdited ? " cell-changed" : "") + (pinned.has(cell.column.id) ? " pinned" : "") + (active?.row === v.index && active.col === colIndex ? " active" : "")}
                       style={{ width, ...pinStyle(cell.column.id), color: value === null || value === undefined ? undefined : cellColor(m.kind, m.info) }}
                       onClick={() => {
+                        setActive({ row: v.index, col: colIndex });
                         onSelectColumn(m.info);
                         if (!st.doubleClickEdit && edit && state !== "deleted") setEditing({ row: v.index, col: cell.column.id });
                       }}

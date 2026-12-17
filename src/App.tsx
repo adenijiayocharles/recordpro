@@ -1,10 +1,11 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { getSettings, useSettings } from "./lib/settings";
 import { bindingFor, matches } from "./lib/keymap";
+import { markProduction, setProductionAsker } from "./lib/production";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
 import { ExportDialog, type ExportSource } from "./components/ExportDialog";
 import { Explorer } from "./components/Explorer";
@@ -74,6 +75,17 @@ export default function App() {
   const [canRun, setCanRun] = useState(false);
   const runRef = useRef<(() => void) | null>(null);
   const consoles = useRef(0);
+  /** A write waiting for a yes on a production data source. */
+  const [prodAsk, setProdAsk] = useState<{ what: string; answer: (yes: boolean) => void } | null>(null);
+
+  // Tell the write guard which sources are production, and give it a way to ask.
+  useEffect(() => {
+    conns.forEach((c) => markProduction(c.id, c.config.advanced.production));
+  }, [conns]);
+  useEffect(() => {
+    setProductionAsker((what) => new Promise<boolean>((resolve) => setProdAsk({ what, answer: resolve })));
+    return () => setProductionAsker(null);
+  }, []);
 
   useEffect(() => {
     api.listConnections().then(setSaved).catch((e) => setNotice(`Could not read your saved data sources: ${errorMessage(e)}`));
@@ -224,7 +236,9 @@ export default function App() {
   };
 
   const openHistory = () => openTab(HISTORY_TAB);
-  historyRef.current = openHistory;
+  useLayoutEffect(() => {
+    historyRef.current = openHistory;
+  });
 
   /** Close several tabs at once. If the open tab goes, `keep` (or the nearest one left) takes its place. */
   const closeTabs = (keys: string[], keep?: string) => {
@@ -260,6 +274,8 @@ export default function App() {
     const right = tabs.slice(i + 1).map((t) => t.key);
     const others = [...left, ...right];
     const none = (n: number) => (n === 0 ? "No tabs there" : undefined);
+    // closeTab(s) read a ref, but only when the menu item is chosen, never while rendering.
+    /* eslint-disable react-hooks/refs */
     return [
       { label: "Close", onSelect: () => closeTab(key) },
       { label: "Close other tabs", disabled: others.length === 0, hint: none(others.length), onSelect: () => closeTabs(others, key) },
@@ -267,6 +283,7 @@ export default function App() {
       { label: "Close tabs to the left", disabled: left.length === 0, hint: none(left.length), onSelect: () => closeTabs(left, key) },
       { label: "Close tabs to the right", disabled: right.length === 0, hint: none(right.length), onSelect: () => closeTabs(right, key) },
     ];
+    /* eslint-enable react-hooks/refs */
   };
 
   const dropConn = (id: string) => {
@@ -349,6 +366,21 @@ export default function App() {
       connected={!!dialog.editing && conns.some((c) => c.id === dialog.editing!.id)}
       onClose={() => setDialog(null)}
       onSave={save}
+    />
+  );
+  const prodEl = prodAsk && (
+    <ConfirmDialog
+      title="Change a production data source?"
+      message={`You are about to ${prodAsk.what} on a data source marked as production.`}
+      confirmLabel="Continue"
+      onCancel={() => {
+        prodAsk.answer(false);
+        setProdAsk(null);
+      }}
+      onConfirm={() => {
+        prodAsk.answer(true);
+        setProdAsk(null);
+      }}
     />
   );
   const confirmEl = removing && (
@@ -586,6 +618,7 @@ export default function App() {
       <StatusBar conn={activeConn} status={status} />
       {dialogEl}
       {confirmEl}
+      {prodEl}
 {exportEl}
 {importEl}
     </div>

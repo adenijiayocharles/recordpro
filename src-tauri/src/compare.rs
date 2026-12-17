@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::Driver;
-use crate::db::change::{literal, q, qualified};
+use crate::db::quote::{literal, q};
 use crate::error::{AppError, AppResult};
 
 /// Cells arrive as text from every driver, so they are compared as text.
@@ -290,10 +290,6 @@ pub fn sync_script(
         text,
         statements: n,
     }
-}
-
-pub fn quoted_table(driver: Driver, schema: &str, table: &str) -> String {
-    qualified(driver, schema, table)
 }
 
 #[cfg(test)]

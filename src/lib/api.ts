@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getSettings } from "./settings";
+import { guard } from "./production";
 
 export interface ColumnInfo {
   name: string;
@@ -84,6 +85,8 @@ export interface ConnectionConfig {
     fetch_size: number;
     time_zone: string | null;
     read_only: boolean;
+    /** Ask before any statement or command that changes data or structure. */
+    production: boolean;
     reconnect: boolean;
     keep_alive: boolean;
     on_connect: string;
@@ -109,7 +112,7 @@ export interface SecretStatus {
 
 // ---- running SQL ----
 
-export interface ResultColumn extends ColumnInfo {}
+export type ResultColumn = ColumnInfo;
 
 export interface QueryResult {
   columns: ColumnInfo[];
@@ -407,6 +410,12 @@ export function errorMessage(e: unknown): string {
   return "Something went wrong";
 }
 
+/** Run a write on a data source, after asking first if it is marked Production. */
+const write = async <T>(id: string, what: string, call: () => Promise<T>): Promise<T> => {
+  await guard(id, what);
+  return call();
+};
+
 export const api = {
   listConnections: () => invoke<ConnectionConfig[]>("list_connections"),
   secretStatus: (id: string) => invoke<SecretStatus>("secret_status", { id }),
@@ -422,8 +431,9 @@ export const api = {
   openSample: () => invoke<Opened>("open_sample"),
   disconnect: (id: string) => invoke<void>("disconnect", { id }),
   getSchema: (id: string) => invoke<Schema>("get_schema", { id }),
-  tablePage: (id: string, schema: string, table: string, sort: Sort | null, offset: number, limit: number) =>
-    invoke<Page>("table_page", { id, schema, table, sort, offset, limit }),
+  /** `knownTotal` skips counting the table again when only the page or sort changed. */
+  tablePage: (id: string, schema: string, table: string, sort: Sort | null, offset: number, limit: number, knownTotal?: number) =>
+    invoke<Page>("table_page", { id, schema, table, sort, offset, limit, knownTotal }),
   tableDetail: (id: string, schema: string, table: string) => invoke<TableDetail>("table_detail", { id, schema, table }),
   tableDdl: (id: string, schema: string, table: string, options: DdlOptions) =>
     invoke<string>("table_ddl", { id, schema, table, options }),
@@ -432,10 +442,10 @@ export const api = {
   previewChanges: (id: string, schema: string, table: string, changes: Change[]) =>
     invoke<Planned[]>("preview_changes", { id, schema, table, changes }),
   applyChanges: (id: string, schema: string, table: string, changes: Change[], oneTransaction: boolean, confirmDestructive: boolean) =>
-    invoke<ApplyReport>("apply_changes", { id, schema, table, changes, oneTransaction, confirmDestructive }),
+    write(id, "change the structure of this table", () => invoke<ApplyReport>("apply_changes", { id, schema, table, changes, oneTransaction, confirmDestructive })),
   previewEdits: (id: string, schema: string, table: string, edits: RowEdit[]) => invoke<Planned[]>("preview_edits", { id, schema, table, edits }),
   applyEdits: (id: string, schema: string, table: string, edits: RowEdit[], oneTransaction: boolean) =>
-    invoke<ApplyReport>("apply_edits", { id, schema, table, edits, oneTransaction }),
+    write(id, "write these row changes to the table", () => invoke<ApplyReport>("apply_edits", { id, schema, table, edits, oneTransaction })),
   editCurrentRows: (id: string, schema: string, table: string, edits: RowEdit[]) =>
     invoke<(CurrentRow | null)[]>("edit_current_rows", { id, schema, table, edits }),
   exportTable: (id: string, schema: string, table: string, options: ExportOptions, to: Destination) =>
@@ -449,27 +459,27 @@ export const api = {
   importSample: (id: string, schema: string, table: string, path: string, delimiter: string | null, mappings: ColumnMapping[], options: ImportOptions) =>
     invoke<ImportSample>("import_sample", { id, schema, table, path, delimiter, mappings, options }),
   importApply: (id: string, schema: string, table: string, path: string, delimiter: string | null, mappings: ColumnMapping[], options: ImportOptions, oneTransaction: boolean) =>
-    invoke<ApplyReport>("import_apply", { id, schema, table, path, delimiter, mappings, options, oneTransaction }),
+    write(id, "import these rows into the table", () => invoke<ApplyReport>("import_apply", { id, schema, table, path, delimiter, mappings, options, oneTransaction })),
   compareTables: (left: CompareSide, right: CompareSide, key: string[], leftName: string, rightName: string) =>
     invoke<CompareResult>("compare_tables", { left, right, key, leftName, rightName }),
   redisScan: (id: string, db: number, pattern: string, kind: RedisKind | null, cursor: string) => invoke<RedisScan>("redis_scan", { id, db, pattern, kind, cursor }),
   redisKey: (id: string, db: number, key: string, offset: number) => invoke<RedisKeyDetail>("redis_key", { id, db, key, offset }),
-  redisEdit: (id: string, db: number, key: string, edit: RedisEdit) => invoke<void>("redis_edit", { id, db, key, edit }),
-  redisRename: (id: string, db: number, key: string, newName: string) => invoke<void>("redis_rename", { id, db, key, newName }),
-  redisDelete: (id: string, db: number, key: string) => invoke<void>("redis_delete", { id, db, key }),
-  redisTtl: (id: string, db: number, key: string, seconds: number | null) => invoke<void>("redis_ttl", { id, db, key, seconds }),
+  redisEdit: (id: string, db: number, key: string, edit: RedisEdit) => write(id, "change this key", () => invoke<void>("redis_edit", { id, db, key, edit })),
+  redisRename: (id: string, db: number, key: string, newName: string) => write(id, "rename this key", () => invoke<void>("redis_rename", { id, db, key, newName })),
+  redisDelete: (id: string, db: number, key: string) => write(id, "delete this key", () => invoke<void>("redis_delete", { id, db, key })),
+  redisTtl: (id: string, db: number, key: string, seconds: number | null) => write(id, "change the expiry of this key", () => invoke<void>("redis_ttl", { id, db, key, seconds })),
   redisCommand: (id: string, db: number, line: string, confirmed: boolean) => invoke<RedisReply>("redis_command", { id, db, line, confirmed }),
   redisMemory: (id: string) => invoke<string | null>("redis_memory", { id }),
   mongoFind: (id: string, request: FindRequest) => invoke<FindResult>("mongo_find", { id, request }),
   /** Returns the new `_id` as Extended JSON. */
-  mongoInsert: (id: string, database: string, collection: string, document: string) => invoke<unknown>("mongo_insert", { id, database, collection, document }),
+  mongoInsert: (id: string, database: string, collection: string, document: string) => write(id, "insert this document", () => invoke<unknown>("mongo_insert", { id, database, collection, document })),
   /** `documentId` is the `_id` as Extended JSON text. */
   mongoReplace: (id: string, database: string, collection: string, documentId: string, document: string) =>
-    invoke<void>("mongo_replace", { id, database, collection, documentId, document }),
-  mongoDelete: (id: string, database: string, collection: string, documentId: string) => invoke<void>("mongo_delete", { id, database, collection, documentId }),
+    write(id, "replace this document", () => invoke<void>("mongo_replace", { id, database, collection, documentId, document })),
+  mongoDelete: (id: string, database: string, collection: string, documentId: string) => write(id, "delete this document", () => invoke<void>("mongo_delete", { id, database, collection, documentId })),
   mongoIndexes: (id: string, database: string, collection: string) => invoke<IndexInfo[]>("mongo_indexes", { id, database, collection }),
-  mongoCreateIndex: (id: string, request: IndexRequest) => invoke<string>("mongo_create_index", { id, request }),
-  mongoDropIndex: (id: string, database: string, collection: string, name: string) => invoke<void>("mongo_drop_index", { id, database, collection, name }),
+  mongoCreateIndex: (id: string, request: IndexRequest) => write(id, "create this index", () => invoke<string>("mongo_create_index", { id, request })),
+  mongoDropIndex: (id: string, database: string, collection: string, name: string) => write(id, "drop this index", () => invoke<void>("mongo_drop_index", { id, database, collection, name })),
   mongoAggregate: (id: string, database: string, collection: string, pipeline: string) => invoke<AggregateResult>("mongo_aggregate", { id, database, collection, pipeline }),
   mongoExport: (id: string, request: DocumentQuery, format: DocumentFormat, encoding: ExportOptions["encoding"], to: Destination) =>
     invoke<ExportOutcome>("mongo_export", { id, request, format, encoding, to }),
@@ -620,6 +630,7 @@ export function blankConfig(driver: Driver): ConnectionConfig {
       fetch_size: getSettings().newFetch,
       time_zone: null,
       read_only: getSettings().newReadOnly,
+      production: false,
       reconnect: true,
       keep_alive: false,
       on_connect: "",

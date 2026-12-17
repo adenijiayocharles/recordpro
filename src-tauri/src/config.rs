@@ -80,6 +80,8 @@ pub struct AdvancedConfig {
     /// IANA name such as `Europe/London`; `None` keeps the server default.
     pub time_zone: Option<String>,
     pub read_only: bool,
+    /// A production data source: any statement that changes data or structure asks first.
+    pub production: bool,
     /// Test a pooled connection before using it, so a dropped one is replaced.
     pub reconnect: bool,
     /// Ping the server every 30 seconds so idle connections are not closed.
@@ -103,6 +105,7 @@ impl Default for AdvancedConfig {
             fetch_size: 500,
             time_zone: None,
             read_only: false,
+            production: false,
             reconnect: true,
             keep_alive: false,
             on_connect: String::new(),
@@ -328,15 +331,15 @@ pub fn valid_time_zone(tz: &str) -> bool {
 /// an empty string means "remove it".
 #[derive(Clone, Default, Deserialize)]
 pub struct Secrets {
-    pub password: Option<String>,
-    pub ssh_secret: Option<String>,
+    pub password: Option<crate::secrets::Secret>,
+    pub ssh_secret: Option<crate::secrets::Secret>,
 }
 
 /// Prints whether a secret is present, never what it is, so a stray `{:?}`
 /// cannot put a password in a log or an error.
 impl std::fmt::Debug for Secrets {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let shown = |s: &Option<String>| match s {
+        let shown = |s: &Option<crate::secrets::Secret>| match s {
             None => "unchanged",
             Some(v) if v.is_empty() => "remove",
             Some(_) => "***",
@@ -418,8 +421,8 @@ mod tests {
     #[test]
     fn secrets_never_print_their_values() {
         let s = Secrets {
-            password: Some("hunter2".into()),
-            ssh_secret: Some("correct horse".into()),
+            password: Some("hunter2".to_string().into()),
+            ssh_secret: Some("correct horse".to_string().into()),
         };
         let shown = format!("{s:?}");
         assert!(

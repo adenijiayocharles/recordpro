@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DataGrid, type GridEdit } from "./DataGrid";
 import { Icon, PATHS } from "./Icon";
 import { api, errorMessage, type Cell, type ColumnInfo, type Page, type Sort, type Change, type RowEdit, type TableDetail, type TableInfo, type Value } from "../lib/api";
@@ -53,6 +53,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   const [dialog, setDialog] = useState<"column" | "index" | "review" | "review-rows" | null>(null);
   // Pending row edits, from the data grid.
   const [rowEdits, setRowEdits] = useState<RowEdit[]>([]);
+  const counted = useRef<{ key: string; total: number } | null>(null);
   const [pickedRow, setPickedRow] = useState<number | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [edit, setEdit] = useState<{ mode: "rename" | "type"; column: string } | null>(null);
@@ -204,15 +205,22 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
     if (view !== "data") return;
     let current = true;
     setLoading(true);
+    // Counting every row is the slow part on a big table. Turning a page or changing the sort
+    // reuses the count; Reload and every write change `reloads`, which counts again.
+    const countKey = `${conn.id}|${schema}|${table.name}|${reloads}`;
+    const known = counted.current?.key === countKey ? counted.current.total : undefined;
     api
-      .tablePage(conn.id, schema, table.name, sort, offset, PAGE_SIZE)
+      .tablePage(conn.id, schema, table.name, sort, offset, PAGE_SIZE, known)
       .then((p) => {
         if (!current) return;
+        counted.current = { key: countKey, total: p.total };
         setPage(p);
         setError(null);
-        // Rows can disappear between visits; land on the last page that exists.
+        // Rows can disappear between visits; land on the last page that exists. If the count was
+        // reused it may be out of date, so count again instead.
         if (p.rows.length === 0 && p.total > 0 && pageIndex > 0) {
-          setPageIndex(Math.max(0, Math.ceil(p.total / PAGE_SIZE) - 1));
+          if (known !== undefined) setReloads((n) => n + 1);
+          else setPageIndex(Math.max(0, Math.ceil(p.total / PAGE_SIZE) - 1));
         }
       })
       .catch((e) => current && setError(errorMessage(e)))

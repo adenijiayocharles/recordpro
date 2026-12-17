@@ -8,6 +8,7 @@ pub mod mongo;
 pub mod mysql;
 pub mod postgres;
 pub mod query_error;
+pub mod quote;
 pub mod redis_console;
 pub mod redisdb;
 pub mod sample;
@@ -308,11 +309,14 @@ impl Db {
         sort: Option<&Sort>,
         offset: i64,
         limit: i64,
+        known_total: Option<i64>,
     ) -> AppResult<Page> {
         match self {
-            Db::Sqlite(p) => sqlite::page(p, schema, table, sort, offset, limit).await,
-            Db::Postgres(p) => postgres::page(p, schema, table, sort, offset, limit).await,
-            Db::MySql(p) => mysql::page(p, schema, table, sort, offset, limit).await,
+            Db::Sqlite(p) => sqlite::page(p, schema, table, sort, offset, limit, known_total).await,
+            Db::Postgres(p) => {
+                postgres::page(p, schema, table, sort, offset, limit, known_total).await
+            }
+            Db::MySql(p) => mysql::page(p, schema, table, sort, offset, limit, known_total).await,
             Db::Mongo(_) | Db::Redis(_) => Err(not_sql()),
         }
     }

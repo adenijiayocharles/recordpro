@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::config::Driver;
-use crate::db::change::{literal, q};
+use crate::db::quote::{literal, q};
 use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]

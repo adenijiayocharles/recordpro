@@ -4,8 +4,17 @@
 use crate::config::{SecretStatus, Secrets};
 use crate::error::{AppError, AppResult};
 
+/// A password or passphrase held in memory. Its text is overwritten with zeros
+/// when it is dropped, so it does not linger in freed memory.
+pub type Secret = zeroize::Zeroizing<String>;
+
+/// The text of a secret, for the driver that needs it.
+pub fn exposed(s: &Option<Secret>) -> Option<&str> {
+    s.as_ref().map(|v| v.as_str())
+}
+
 pub trait SecretStore: Send + Sync {
-    fn get(&self, account: &str) -> AppResult<Option<String>>;
+    fn get(&self, account: &str) -> AppResult<Option<Secret>>;
     fn set(&self, account: &str, value: &str) -> AppResult<()>;
     fn delete(&self, account: &str) -> AppResult<()>;
 }
@@ -29,9 +38,9 @@ impl Keychain {
 }
 
 impl SecretStore for Keychain {
-    fn get(&self, account: &str) -> AppResult<Option<String>> {
+    fn get(&self, account: &str) -> AppResult<Option<Secret>> {
         match Self::entry(account)?.get_password() {
-            Ok(v) => Ok(Some(v)),
+            Ok(v) => Ok(Some(Secret::new(v))),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(AppError::Secret(e.to_string())),
         }
@@ -56,8 +65,14 @@ pub struct MemoryStore(std::sync::Mutex<std::collections::HashMap<String, String
 
 #[cfg(test)]
 impl SecretStore for MemoryStore {
-    fn get(&self, account: &str) -> AppResult<Option<String>> {
-        Ok(self.0.lock().unwrap().get(account).cloned())
+    fn get(&self, account: &str) -> AppResult<Option<Secret>> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .get(account)
+            .cloned()
+            .map(Secret::new))
     }
     fn set(&self, account: &str, value: &str) -> AppResult<()> {
         self.0.lock().unwrap().insert(account.into(), value.into());
@@ -70,7 +85,7 @@ impl SecretStore for MemoryStore {
 }
 
 /// Apply the "None = keep, empty = remove, text = replace" rule for one slot.
-fn apply(store: &dyn SecretStore, account: &str, incoming: &Option<String>) -> AppResult<()> {
+fn apply(store: &dyn SecretStore, account: &str, incoming: &Option<Secret>) -> AppResult<()> {
     match incoming {
         None => Ok(()),
         Some(v) if v.is_empty() => store.delete(account),
@@ -101,8 +116,8 @@ pub fn resolve(
     store: &dyn SecretStore,
     id: &str,
     typed: &Secrets,
-) -> AppResult<(Option<String>, Option<String>)> {
-    let pick = |typed: &Option<String>, account: String| -> AppResult<Option<String>> {
+) -> AppResult<(Option<Secret>, Option<Secret>)> {
+    let pick = |typed: &Option<Secret>, account: String| -> AppResult<Option<Secret>> {
         match typed {
             Some(v) if v.is_empty() => Ok(None),
             Some(v) => Ok(Some(v.clone())),
@@ -121,8 +136,8 @@ mod tests {
 
     fn secrets(p: Option<&str>, s: Option<&str>) -> Secrets {
         Secrets {
-            password: p.map(Into::into),
-            ssh_secret: s.map(Into::into),
+            password: p.map(|v| Secret::new(v.into())),
+            ssh_secret: s.map(|v| Secret::new(v.into())),
         }
     }
 
@@ -130,12 +145,12 @@ mod tests {
     fn save_replaces_keeps_and_removes() {
         let store = MemoryStore::default();
         save(&store, "a", &secrets(Some("pw1"), Some("pp1"))).unwrap();
-        assert_eq!(store.get("a:db").unwrap().as_deref(), Some("pw1"));
+        assert_eq!(exposed(&store.get("a:db").unwrap()), Some("pw1"));
 
         // None leaves a slot alone, even while the other changes.
         save(&store, "a", &secrets(None, Some("pp2"))).unwrap();
-        assert_eq!(store.get("a:db").unwrap().as_deref(), Some("pw1"));
-        assert_eq!(store.get("a:ssh").unwrap().as_deref(), Some("pp2"));
+        assert_eq!(exposed(&store.get("a:db").unwrap()), Some("pw1"));
+        assert_eq!(exposed(&store.get("a:ssh").unwrap()), Some("pp2"));
 
         // Empty removes.
         save(&store, "a", &secrets(Some(""), None)).unwrap();
@@ -171,8 +186,8 @@ mod tests {
         let store = MemoryStore::default();
         save(&store, "a", &secrets(Some("stored"), Some("stored-ssh"))).unwrap();
         let (db, ssh) = resolve(&store, "a", &secrets(Some("typed"), None)).unwrap();
-        assert_eq!(db.as_deref(), Some("typed"));
-        assert_eq!(ssh.as_deref(), Some("stored-ssh"));
+        assert_eq!(exposed(&db), Some("typed"));
+        assert_eq!(exposed(&ssh), Some("stored-ssh"));
         // An empty typed value means "no password", not "use the stored one".
         let (db, _) = resolve(&store, "a", &secrets(Some(""), None)).unwrap();
         assert_eq!(db, None);
@@ -187,5 +202,52 @@ mod tests {
         save(&store, "a", &secrets(Some("x"), Some("y"))).unwrap();
         remove_all(&store, "a").unwrap();
         assert_eq!(status(&store, "a").unwrap(), SecretStatus::default());
+    }
+}
+
+#[cfg(test)]
+mod zeroizing_tests {
+    use super::*;
+
+    #[test]
+    fn secrets_are_wiped_when_dropped_and_never_printed() {
+        let mut s = Secret::new("hunter2".to_string());
+        // `zeroize` overwrites the bytes in place; check that directly on the buffer.
+        let ptr = s.as_ptr();
+        let len = s.len();
+        zeroize::Zeroize::zeroize(&mut *s);
+        assert!(s.is_empty());
+        // The old bytes are zero (the allocation is still ours until drop).
+        let after = unsafe { std::slice::from_raw_parts(ptr, len) };
+        assert!(
+            after.iter().all(|&b| b == 0),
+            "the old bytes were left in memory"
+        );
+        let shown = format!(
+            "{:?}",
+            Secrets {
+                password: Some(Secret::new("hunter2".into())),
+                ssh_secret: None
+            }
+        );
+        assert!(!shown.contains("hunter2"));
+    }
+
+    /// Talks to the real macOS Keychain, which may show a permission prompt, so it only
+    /// runs on request: `cargo test keychain_round_trip -- --ignored`.
+    #[test]
+    #[ignore = "uses the real Keychain and may prompt"]
+    fn keychain_round_trip() {
+        let account = format!("test-{}:db", uuid::Uuid::new_v4());
+        let store = Keychain;
+        assert!(store.get(&account).unwrap().is_none());
+        store.set(&account, "first").unwrap();
+        assert_eq!(exposed(&store.get(&account).unwrap()), Some("first"));
+        store.set(&account, "second").unwrap();
+        assert_eq!(exposed(&store.get(&account).unwrap()), Some("second"));
+        store.delete(&account).unwrap();
+        assert!(store.get(&account).unwrap().is_none());
+        // Removing what is already gone is not an error.
+        store.delete(&account).unwrap();
     }
 }

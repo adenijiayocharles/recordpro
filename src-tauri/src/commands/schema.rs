@@ -1,0 +1,193 @@
+use super::*;
+
+// ---- schema tools (read-only) ----
+
+#[tauri::command]
+pub async fn table_detail(
+    id: String,
+    schema: String,
+    table: String,
+    state: State<'_, AppState>,
+) -> AppResult<TableDetail> {
+    state
+        .conns
+        .get(&id)
+        .await?
+        .db
+        .table_detail(&schema, &table)
+        .await
+}
+
+#[tauri::command]
+pub async fn table_ddl(
+    id: String,
+    schema: String,
+    table: String,
+    options: Option<DdlOptions>,
+    state: State<'_, AppState>,
+) -> AppResult<String> {
+    state
+        .conns
+        .get(&id)
+        .await?
+        .db
+        .table_ddl(&schema, &table, options.unwrap_or_default())
+        .await
+}
+
+#[tauri::command]
+pub async fn schema_relations(
+    id: String,
+    schema: String,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<ForeignKey>> {
+    state.conns.get(&id).await?.db.relations(&schema).await
+}
+
+#[tauri::command]
+pub async fn explain_query(
+    id: String,
+    sql: String,
+    analyze: bool,
+    state: State<'_, AppState>,
+) -> AppResult<Plan> {
+    state.conns.get(&id).await?.db.explain(&sql, analyze).await
+}
+
+/// The SQL for pending structure changes, written and checked by the backend.
+#[tauri::command]
+pub async fn preview_changes(
+    id: String,
+    schema: String,
+    table: String,
+    changes: Vec<Change>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<Planned>> {
+    let conn = state.conns.get(&id).await?;
+    plan_changes(&conn, &schema, &table, &changes).await
+}
+
+/// Look up what the changes depend on (the table, and tables a new foreign key
+/// points at), then plan.
+async fn plan_changes(
+    conn: &crate::state::OpenConn,
+    schema: &str,
+    table: &str,
+    changes: &[Change],
+) -> AppResult<Vec<Planned>> {
+    let existing = conn.db.table_detail(schema, table).await?;
+    let driver = conn.config.driver;
+    let mut refs = change::RefColumns::new();
+    for (s, t) in change::referenced_tables(driver, schema, changes) {
+        if t == table && s == schema {
+            continue;
+        }
+        // A missing table is reported by the planner, so a failed lookup is not fatal here.
+        if let Ok(d) = conn.db.table_detail(&s, &t).await {
+            refs.insert(
+                change::ref_key(driver, Some(&s), schema, &t),
+                d.columns.into_iter().map(|c| c.name).collect(),
+            );
+        }
+    }
+    change::plan(driver, schema, table, &existing, changes, &refs)
+}
+
+/// Runs pending structure changes. The statements are written again here from
+/// the structured changes; no SQL text from the front end is executed.
+#[tauri::command]
+pub async fn apply_changes(
+    id: String,
+    schema: String,
+    table: String,
+    changes: Vec<Change>,
+    one_transaction: bool,
+    confirm_destructive: bool,
+    state: State<'_, AppState>,
+) -> AppResult<ApplyReport> {
+    let conn = state.conns.get(&id).await?;
+    if conn.config.advanced.read_only {
+        return Err(AppError::Invalid("This data source is read-only".into()));
+    }
+    let planned = plan_changes(&conn, &schema, &table, &changes).await?;
+    if planned.is_empty() {
+        return Err(AppError::Invalid("There is nothing to apply".into()));
+    }
+    if planned.iter().any(|p| p.destructive) && !confirm_destructive {
+        return Err(AppError::Invalid(
+            "These changes drop or rename something, or convert data, and need to be confirmed first".into(),
+        ));
+    }
+    conn.db.apply_planned(&planned, one_transaction).await
+}
+
+/// The SQL for pending row edits.
+#[tauri::command]
+pub async fn preview_edits(
+    id: String,
+    schema: String,
+    table: String,
+    edits: Vec<RowEdit>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<Planned>> {
+    let conn = state.conns.get(&id).await?;
+    let existing = conn.db.table_detail(&schema, &table).await?;
+    edit::plan_edits(conn.config.driver, &schema, &table, &existing, &edits)
+}
+
+/// Runs pending row edits, written again here from the structured edits.
+#[tauri::command]
+pub async fn apply_edits(
+    id: String,
+    schema: String,
+    table: String,
+    edits: Vec<RowEdit>,
+    one_transaction: bool,
+    state: State<'_, AppState>,
+) -> AppResult<ApplyReport> {
+    let conn = state.conns.get(&id).await?;
+    if conn.config.advanced.read_only {
+        return Err(AppError::Invalid("This data source is read-only".into()));
+    }
+    let existing = conn.db.table_detail(&schema, &table).await?;
+    let planned = edit::plan_edits(conn.config.driver, &schema, &table, &existing, &edits)?;
+    if planned.is_empty() {
+        return Err(AppError::Invalid("There is nothing to apply".into()));
+    }
+    conn.db.apply_planned(&planned, one_transaction).await
+}
+
+/// The row each update or delete would touch, as it is now ("show affected rows first").
+#[derive(serde::Serialize)]
+pub struct CurrentRow {
+    pub columns: Vec<String>,
+    pub row: Option<Vec<serde_json::Value>>,
+}
+
+#[tauri::command]
+pub async fn edit_current_rows(
+    id: String,
+    schema: String,
+    table: String,
+    edits: Vec<RowEdit>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<Option<CurrentRow>>> {
+    let conn = state.conns.get(&id).await?;
+    let existing = conn.db.table_detail(&schema, &table).await?;
+    let queries =
+        edit::current_row_queries(conn.config.driver, &schema, &table, &existing, &edits)?;
+    let mut out = Vec::new();
+    for q in queries {
+        out.push(match q {
+            None => None,
+            Some(sql) => match conn.db.run(&sql, 2).await {
+                QueryRun::Ok { result } => Some(CurrentRow {
+                    columns: result.columns.into_iter().map(|c| c.name).collect(),
+                    row: result.rows.into_iter().next(),
+                }),
+                QueryRun::Error { error } => return Err(AppError::Invalid(error.message)),
+            },
+        });
+    }
+    Ok(out)
+}

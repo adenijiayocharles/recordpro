@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewline } from "@codemirror/commands";
 import { MySQL, PostgreSQL, SQLite, sql, type SQLDialect } from "@codemirror/lang-sql";
@@ -155,11 +155,14 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
   const runHereRef = useRef<(v: EditorView) => boolean>(() => false);
   const settings = useSettings();
   const settingsRef = useRef(settings);
-  settingsRef.current = settings;
   const runRef = useRef(onRun);
   const changeRef = useRef(onChange);
-  runRef.current = onRun;
-  changeRef.current = onChange;
+  // Kept current after each render, ahead of the effects below that read them.
+  useLayoutEffect(() => {
+    settingsRef.current = settings;
+    runRef.current = onRun;
+    changeRef.current = onChange;
+  });
 
   const languageExt = useMemo(
     () =>

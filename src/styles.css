@@ -575,6 +575,12 @@ p {
   padding-left: 24px;
   color: var(--text-2);
 }
+/* A schema with thousands of tables: the browser skips layout and paint for the
+   ones scrolled out of view, so only what is on screen costs anything. */
+.tree-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 29px;
+}
 .table-row {
   padding: 0 8px 0 36px;
 }
@@ -2718,4 +2724,26 @@ tr.st-row:hover .st-actions { display: inline-flex; }
 }
 .txn-error {
   color: var(--error);
+}
+
+.prod-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--error);
+  background: color-mix(in srgb, var(--error) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--error) 40%, transparent);
+}
+
+.grid:focus {
+  outline: none;
+}
+.grid:focus-visible .cell.active,
+.cell.active {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.grid:not(:focus-within) .cell.active:not(.cell-changed) {
+  box-shadow: inset 0 0 0 1px var(--line-2);
 }
