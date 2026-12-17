@@ -269,24 +269,45 @@ impl Db {
     }
 }
 
-/// `ORDER BY` for a sort the caller asked for, checked against the table's
-/// real columns first. `quote` is the driver's identifier quoting.
+/// `ORDER BY` for a table page: the sort the caller asked for (checked against
+/// the table's real columns first), then `tie_break`, so that two pages never
+/// overlap and none is skipped. `quote` is the driver's identifier quoting;
+/// `tie_break` holds already-quoted expressions (primary key columns, or a
+/// row id when there is no key). With no sort and no tie-break the order is
+/// whatever the database returns, which is the best a keyless view can do.
 pub fn order_clause(
     columns: &[ColumnInfo],
     sort: Option<&Sort>,
     quote: fn(&str) -> String,
+    tie_break: &[String],
 ) -> AppResult<String> {
-    let Some(s) = sort else {
-        return Ok(String::new());
-    };
-    if !columns.iter().any(|c| c.name == s.column) {
-        return Err(AppError::UnknownColumn(s.column.clone()));
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(s) = sort {
+        if !columns.iter().any(|c| c.name == s.column) {
+            return Err(AppError::UnknownColumn(s.column.clone()));
+        }
+        let dir = match s.dir {
+            SortDir::Asc => "ASC",
+            SortDir::Desc => "DESC",
+        };
+        parts.push(format!("{} {}", quote(&s.column), dir));
     }
-    let dir = match s.dir {
-        SortDir::Asc => "ASC",
-        SortDir::Desc => "DESC",
-    };
-    Ok(format!(" ORDER BY {} {}", quote(&s.column), dir))
+    let sorted_on = sort.map(|s| quote(&s.column));
+    for t in tie_break {
+        if sorted_on.as_ref() != Some(t) {
+            parts.push(t.clone());
+        }
+    }
+    if parts.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(format!(" ORDER BY {}", parts.join(", ")))
+    }
+}
+
+/// Every column, quoted: the last-resort tie-break for a table with no key.
+pub fn all_columns_tie_break(columns: &[ColumnInfo], quote: fn(&str) -> String) -> Vec<String> {
+    columns.iter().map(|c| quote(&c.name)).collect()
 }
 
 pub fn clamp_paging(offset: i64, limit: i64) -> (i64, i64) {
@@ -311,15 +332,44 @@ mod tests {
             column: c.into(),
             dir: SortDir::Desc,
         };
-        assert_eq!(order_clause(&cols(&["a"]), None, q).unwrap(), "");
+        assert_eq!(order_clause(&cols(&["a"]), None, q, &[]).unwrap(), "");
         assert_eq!(
-            order_clause(&cols(&["a"]), Some(&sort("a")), q).unwrap(),
+            order_clause(&cols(&["a"]), Some(&sort("a")), q, &[]).unwrap(),
             " ORDER BY \"a\" DESC"
         );
         assert!(matches!(
-            order_clause(&cols(&["a"]), Some(&sort("a\"; DROP TABLE t; --")), q),
+            order_clause(&cols(&["a"]), Some(&sort("a\"; DROP TABLE t; --")), q, &[]),
             Err(AppError::UnknownColumn(_))
         ));
+    }
+
+    #[test]
+    fn every_page_has_a_fixed_order() {
+        let q = |s: &str| format!("\"{s}\"");
+        let key = vec!["\"id\"".to_string()];
+        // No sort: the key alone decides the order.
+        assert_eq!(
+            order_clause(&cols(&["id", "a"]), None, q, &key).unwrap(),
+            " ORDER BY \"id\""
+        );
+        // A sort on another column falls back to the key for ties.
+        let by_a = Sort {
+            column: "a".into(),
+            dir: SortDir::Desc,
+        };
+        assert_eq!(
+            order_clause(&cols(&["id", "a"]), Some(&by_a), q, &key).unwrap(),
+            " ORDER BY \"a\" DESC, \"id\""
+        );
+        // Sorting on the key itself does not repeat it.
+        let by_id = Sort {
+            column: "id".into(),
+            dir: SortDir::Asc,
+        };
+        assert_eq!(
+            order_clause(&cols(&["id", "a"]), Some(&by_id), q, &key).unwrap(),
+            " ORDER BY \"id\" ASC"
+        );
     }
 
     #[test]

@@ -10,7 +10,7 @@ use sqlx::{
 
 use super::{
     ColumnInfo, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
-    clamp_paging, order_clause, query_error,
+    all_columns_tie_break, clamp_paging, order_clause, query_error,
 };
 use crate::error::{AppError, AppResult};
 
@@ -150,6 +150,33 @@ async fn table_columns(pool: &SqlitePool, table: &str) -> AppResult<Vec<ColumnIn
     columns(pool, table).await
 }
 
+/// What fixes the row order of a table: its primary key, else the row id, and
+/// for a view (which has neither) every column.
+async fn tie_break(pool: &SqlitePool, table: &str, cols: &[ColumnInfo]) -> AppResult<Vec<String>> {
+    let key: Vec<String> =
+        sqlx::query("SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk")
+            .bind(table)
+            .fetch_all(pool)
+            .await?
+            .iter()
+            .map(|r| r.try_get::<String, _>(0).map(|n| quote_ident(&n)))
+            .collect::<Result<_, _>>()?;
+    if !key.is_empty() {
+        return Ok(key);
+    }
+    let kind: Option<String> = sqlx::query("SELECT type FROM sqlite_master WHERE name = ?1")
+        .bind(table)
+        .fetch_optional(pool)
+        .await?
+        .map(|r| r.try_get(0))
+        .transpose()?;
+    Ok(if kind.as_deref() == Some("table") {
+        vec!["rowid".into()]
+    } else {
+        all_columns_tie_break(cols, quote_ident)
+    })
+}
+
 /// One page of a table or view. The table is looked up in the database and the
 /// sort column is checked against its real columns before either is quoted into
 /// the statement; that check plus `quote_ident` is what makes `AssertSqlSafe`
@@ -163,7 +190,8 @@ pub async fn page(
     limit: i64,
 ) -> AppResult<Page> {
     let cols = table_columns(pool, table).await?;
-    let order = order_clause(&cols, sort, quote_ident)?;
+    let tie_break = tie_break(pool, table, &cols).await?;
+    let order = order_clause(&cols, sort, quote_ident, &tie_break)?;
     let (offset, limit) = clamp_paging(offset, limit);
 
     let quoted = quote_ident(table);
@@ -423,6 +451,59 @@ mod tests {
         let p = page(&pool, "main", "parent", None, 1, 1).await.unwrap();
         assert_eq!(p.total, 3);
         assert_eq!(p.rows, vec![vec![json!(2), json!("a")]]);
+    }
+
+    #[tokio::test]
+    async fn unsorted_pages_follow_the_primary_key_not_storage_order() {
+        let pool = fixture().await;
+        for sql in [
+            "CREATE TABLE keyed (k TEXT PRIMARY KEY, v INTEGER)",
+            "INSERT INTO keyed VALUES ('c', 1), ('a', 2), ('b', 3)",
+            "CREATE TABLE pair (a INTEGER, b INTEGER, PRIMARY KEY (b, a))",
+            "INSERT INTO pair VALUES (1, 2), (2, 1), (1, 1)",
+            "CREATE TABLE loose (v TEXT)",
+            "INSERT INTO loose VALUES ('x'), ('y'), ('z')",
+            "CREATE VIEW loose_view AS SELECT v FROM loose",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        let keys = |p: &Page| p.rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>();
+        let p = page(&pool, "main", "keyed", None, 0, 10).await.unwrap();
+        assert_eq!(keys(&p), [json!("a"), json!("b"), json!("c")]);
+        // Page by page, every row shows up exactly once.
+        let mut seen = Vec::new();
+        for off in 0..3 {
+            seen.extend(keys(
+                &page(&pool, "main", "keyed", None, off, 1).await.unwrap(),
+            ));
+        }
+        assert_eq!(seen, [json!("a"), json!("b"), json!("c")]);
+        // A composite key orders by its parts in key order (b, then a).
+        let p = page(&pool, "main", "pair", None, 0, 10).await.unwrap();
+        assert_eq!(
+            p.rows,
+            vec![
+                vec![json!(1), json!(1)],
+                vec![json!(2), json!(1)],
+                vec![json!(1), json!(2)]
+            ]
+        );
+        // No key: row id order. A view: every column.
+        let p = page(&pool, "main", "loose", None, 0, 10).await.unwrap();
+        assert_eq!(keys(&p), [json!("x"), json!("y"), json!("z")]);
+        let p = page(&pool, "main", "loose_view", None, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(keys(&p), [json!("x"), json!("y"), json!("z")]);
+        // A sort on another column ties back to the key.
+        let by_v = Sort {
+            column: "v".into(),
+            dir: SortDir::Asc,
+        };
+        let p = page(&pool, "main", "keyed", Some(&by_v), 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(keys(&p), [json!("c"), json!("a"), json!("b")]);
     }
 
     #[tokio::test]

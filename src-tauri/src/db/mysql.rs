@@ -11,7 +11,7 @@ use sqlx::{
 
 use super::{
     ColumnInfo, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
-    clamp_paging, order_clause, query_error,
+    all_columns_tie_break, clamp_paging, order_clause, query_error,
 };
 use crate::config::{ConnectionConfig, SslMode};
 use crate::error::{AppError, AppResult};
@@ -246,6 +246,33 @@ async fn table_columns(pool: &MySqlPool, schema: &str, table: &str) -> AppResult
         .collect()
 }
 
+/// What fixes the row order of a table: its primary key, else every column
+/// (InnoDB's hidden row id cannot be named).
+async fn tie_break(
+    pool: &MySqlPool,
+    schema: &str,
+    table: &str,
+    cols: &[ColumnInfo],
+) -> AppResult<Vec<String>> {
+    let key: Vec<String> = sqlx::query(
+        "SELECT CAST(COLUMN_NAME AS CHAR) FROM information_schema.STATISTICS \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' \
+         ORDER BY SEQ_IN_INDEX",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(|r| r.try_get::<String, _>(0).map(|n| quote_ident(&n)))
+    .collect::<Result<_, _>>()?;
+    Ok(if key.is_empty() {
+        all_columns_tie_break(cols, quote_ident)
+    } else {
+        key
+    })
+}
+
 /// See `sqlite::page` for why `AssertSqlSafe` is sound here.
 pub async fn page(
     pool: &MySqlPool,
@@ -256,7 +283,8 @@ pub async fn page(
     limit: i64,
 ) -> AppResult<Page> {
     let cols = table_columns(pool, schema, table).await?;
-    let order = order_clause(&cols, sort, quote_ident)?;
+    let tie_break = tie_break(pool, schema, table, &cols).await?;
+    let order = order_clause(&cols, sort, quote_ident, &tie_break)?;
     let (offset, limit) = clamp_paging(offset, limit);
     let qualified = format!("{}.{}", quote_ident(schema), quote_ident(table));
 
@@ -534,6 +562,37 @@ mod tests {
             TableKind::View
         );
         assert!(!s.version.is_empty());
+    }
+
+    #[tokio::test]
+    async fn live_unsorted_pages_follow_the_primary_key() {
+        let Some(pool) = live().await else { return };
+        for sql in [
+            "DROP TABLE IF EXISTS keyed",
+            "DROP TABLE IF EXISTS loose",
+            "CREATE TABLE keyed (k VARCHAR(5) PRIMARY KEY, v INT)",
+            "INSERT INTO keyed VALUES ('c', 1), ('a', 2), ('b', 3)",
+            "CREATE TABLE loose (v VARCHAR(5), w INT)",
+            "INSERT INTO loose VALUES ('z', 1), ('x', 2), ('y', 3)",
+        ] {
+            sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let first =
+            |p: &super::super::Page| p.rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>();
+        let p = page(&pool, "rp_test", "keyed", None, 0, 10).await.unwrap();
+        assert_eq!(first(&p), [json!("a"), json!("b"), json!("c")]);
+        let mut seen = Vec::new();
+        for off in 0..3 {
+            let p = page(&pool, "rp_test", "keyed", None, off, 1).await.unwrap();
+            seen.extend(first(&p));
+        }
+        assert_eq!(seen, [json!("a"), json!("b"), json!("c")]);
+        // No key: every column decides, so the order is still fixed.
+        let p = page(&pool, "rp_test", "loose", None, 0, 10).await.unwrap();
+        assert_eq!(first(&p), [json!("x"), json!("y"), json!("z")]);
     }
 
     #[tokio::test]

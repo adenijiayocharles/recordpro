@@ -242,6 +242,46 @@ async fn table_columns(pool: &PgPool, schema: &str, table: &str) -> AppResult<Ve
         .collect()
 }
 
+/// What fixes the row order of a table: its primary key, else the physical
+/// row address. A view or foreign table has neither, so its order is left to
+/// the database (its columns can be types with no ordering, such as json).
+async fn tie_break(pool: &PgPool, schema: &str, table: &str) -> AppResult<Vec<String>> {
+    let key: Vec<String> = sqlx::query(
+        "SELECT a.attname::text FROM pg_index i \
+         JOIN pg_class c ON c.oid = i.indrelid \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) \
+         JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum \
+         WHERE n.nspname = $1 AND c.relname = $2 AND i.indisprimary \
+         ORDER BY k.ord",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(|r| r.try_get::<String, _>(0).map(|n| quote_ident(&n)))
+    .collect::<Result<_, _>>()?;
+    if !key.is_empty() {
+        return Ok(key);
+    }
+    let kind: Option<String> = sqlx::query(
+        "SELECT c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = $1 AND c.relname = $2",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_optional(pool)
+    .await?
+    .map(|r| r.try_get(0))
+    .transpose()?;
+    Ok(match kind.as_deref() {
+        Some("r") => vec!["ctid".into()],
+        Some("p") => vec!["tableoid".into(), "ctid".into()],
+        _ => Vec::new(),
+    })
+}
+
 /// See `sqlite::page` for why `AssertSqlSafe` is sound here: the table is
 /// looked up in the catalog, the sort column checked against its columns, and
 /// both are quoted. Paging numbers are integers.
@@ -254,7 +294,8 @@ pub async fn page(
     limit: i64,
 ) -> AppResult<Page> {
     let cols = table_columns(pool, schema, table).await?;
-    let order = order_clause(&cols, sort, quote_ident)?;
+    let tie_break = tie_break(pool, schema, table).await?;
+    let order = order_clause(&cols, sort, quote_ident, &tie_break)?;
     let (offset, limit) = clamp_paging(offset, limit);
     let qualified = format!("{}.{}", quote_ident(schema), quote_ident(table));
 
@@ -521,6 +562,42 @@ mod tests {
         assert_eq!(find(&s, "rp_test", "labels").kind, TableKind::View);
         assert!(!s.version.is_empty());
         assert_eq!(s.database, live_config().unwrap().database);
+    }
+
+    #[tokio::test]
+    async fn live_unsorted_pages_follow_the_primary_key() {
+        let Some(pool) = live().await else { return };
+        for sql in [
+            "DROP TABLE IF EXISTS rp_test.keyed",
+            "DROP TABLE IF EXISTS rp_test.loose",
+            "CREATE TABLE rp_test.keyed (b int, a text, v int, PRIMARY KEY (a, b))",
+            "INSERT INTO rp_test.keyed VALUES (2, 'x', 1), (1, 'y', 2), (1, 'x', 3)",
+            "CREATE TABLE rp_test.loose (v text)",
+            "INSERT INTO rp_test.loose VALUES ('z'), ('x'), ('y')",
+        ] {
+            sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        // The key is (a, b), whatever order the columns are stored in.
+        let p = page(&pool, "rp_test", "keyed", None, 0, 10).await.unwrap();
+        let pairs: Vec<_> = p
+            .rows
+            .iter()
+            .map(|r| (r[1].clone(), r[0].clone()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                (json!("x"), json!(1)),
+                (json!("x"), json!(2)),
+                (json!("y"), json!(1))
+            ]
+        );
+        // A table with no key still pages by physical position.
+        let p = page(&pool, "rp_test", "loose", None, 0, 2).await.unwrap();
+        assert_eq!(p.rows.len(), 2);
     }
 
     #[tokio::test]
