@@ -199,8 +199,25 @@ impl ConnectionConfig {
             if self.ssh.host.trim().is_empty() {
                 return Err("Enter the SSH bastion host".into());
             }
+            if !valid_ssh_host(&self.ssh.host) {
+                return Err(
+                    "The SSH host can only hold letters, digits, dots, dashes and colons, and cannot start with a dash".into(),
+                );
+            }
             if self.ssh.user.trim().is_empty() {
                 return Err("Enter the SSH user".into());
+            }
+            if !valid_ssh_user(&self.ssh.user) {
+                return Err(
+                    "The SSH user can only hold letters, digits, dots, dashes and underscores, and cannot start with a dash".into(),
+                );
+            }
+            // The database host is written into the `-L` forward, so a space
+            // or a slash in it would change what is forwarded.
+            if self.driver != Driver::Sqlite && !valid_ssh_host(&self.host) {
+                return Err(
+                    "With an SSH tunnel the database host can only hold letters, digits, dots, dashes and colons".into(),
+                );
             }
             if self.ssh.auth == SshAuth::Key
                 && self.ssh.key_file.as_deref().unwrap_or("").trim().is_empty()
@@ -218,6 +235,28 @@ impl ConnectionConfig {
         }
         Ok(())
     }
+}
+
+/// A host name or address that is safe to hand to `ssh`: it cannot start with a
+/// dash (which `ssh` would read as an option) and holds no spaces or control
+/// characters.
+pub fn valid_ssh_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 255
+        && !host.starts_with('-')
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
+}
+
+/// A login name that is safe to hand to `ssh` (same reasons as the host).
+pub fn valid_ssh_user(user: &str) -> bool {
+    !user.is_empty()
+        && user.len() <= 128
+        && !user.starts_with('-')
+        && user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
 /// Time zone names go into `SET` statements, so only plain names are allowed.
@@ -292,6 +331,38 @@ mod tests {
         assert!(c.validate().unwrap_err().contains("name"));
         let c = ConnectionConfig::sqlite("b".into(), "local".into(), "".into());
         assert_eq!(c.validate(), Err("Choose a database file".into()));
+    }
+
+    #[test]
+    fn ssh_values_that_ssh_would_read_as_options_are_refused() {
+        for bad_user in ["-oProxyCommand=touch /tmp/x", "-v", "a b", "a\nb", "a@b"] {
+            let mut c = pg();
+            c.ssh.enabled = true;
+            c.ssh.host = "bastion".into();
+            c.ssh.user = bad_user.into();
+            c.ssh.auth = SshAuth::Agent;
+            assert!(c.validate().is_err(), "user {bad_user:?} was accepted");
+        }
+        for bad_host in ["-oProxyCommand=x", "host name", "h;ls", "-J", "a/b"] {
+            let mut c = pg();
+            c.ssh.enabled = true;
+            c.ssh.host = bad_host.into();
+            c.ssh.user = "deploy".into();
+            c.ssh.auth = SshAuth::Agent;
+            assert!(c.validate().is_err(), "host {bad_host:?} was accepted");
+        }
+        // The database host lands in the -L forward.
+        let mut c = pg();
+        c.ssh.enabled = true;
+        c.ssh.host = "bastion".into();
+        c.ssh.user = "deploy".into();
+        c.ssh.auth = SshAuth::Agent;
+        c.host = "db host".into();
+        assert!(c.validate().is_err());
+        c.host = "db/x".into();
+        assert!(c.validate().is_err());
+        c.host = "db.internal".into();
+        assert_eq!(c.validate(), Ok(()));
     }
 
     #[test]
