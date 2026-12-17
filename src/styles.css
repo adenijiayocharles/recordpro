@@ -2730,3 +2730,14 @@ tr.st-row:hover .st-actions { display: inline-flex; }
   background: color-mix(in srgb, var(--error) 16%, transparent);
   border: 1px solid color-mix(in srgb, var(--error) 40%, transparent);
 }
+
+.grid:focus {
+  outline: none;
+}
+.grid:focus-visible .cell.active,
+.cell.active {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.grid:not(:focus-within) .cell.active:not(.cell-changed) {
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}

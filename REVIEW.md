@@ -281,14 +281,11 @@ Not measured: time to first rows in the app, memory while scrolling and startup 
 | ID | Why |
 |---|---|
 | S-3 full grants | Would remove typed paths from Export/Import (visible change); the extension, hidden-folder and Library rules cover the stated risk |
-| S-5 production tag | Needs a design (a header badge and rules) |
 | S-11 SSH fingerprint prompt | Optional; a UI flow |
 | P-1 cache count/columns | Needs invalidation after every edit; measured cost is 13–20 ms per page on 1M rows |
 | P-5 rest | Lazy column loading and a virtualized explorer change the explorer's behaviour |
 | P-7 grid memoization | Not measured, so not changed |
 | Q-6 rest | `commands.rs` input handling now has tests (delimiter, refused file types, the blocking wrapper). Still none for the real Keychain (needs a prompt) or React components (needs a DOM test library, a new dev dependency) |
-| Q-7 rest | Grid cell keyboard navigation unverified without the running app |
-| PostgreSQL live tests | No server here; new SQL (key lookup, `BEGIN READ ONLY`, `pg_cancel_backend`) is untested against a real PostgreSQL |
 
 ## Follow-up: items closed later
 
@@ -301,3 +298,7 @@ Not measured: time to first rows in the app, memory while scrolling and startup 
 | Q-4 | ESLint added (`pnpm lint`, typescript-eslint + React hooks rules), clean. `set-state-in-effect` and `incompatible-library` are off on purpose: every screen loads data in an effect with a loading flag, and TanStack Table trips the compiler rule. One real fix: `ExportDialog` was missing a dependency; `SqlEditor` wrote refs during render. |
 | C-3, Q-2 | `db/quote.rs` is now the one place for `literal`, `q` and `qualified` (they lived in `change.rs`). Structure changes, row edits, export, compare and the DDL builder all use it; the PostgreSQL DDL `literal` used to ignore backslashes and now uses the same rule as everything else. `compare::quoted_table` was a copy of `qualified` and is gone. |
 | Q-1 | `commands.rs` (1,430 lines) is `commands/` with one file per area (connections, schema, query, data_export, data_import, data_compare, redis, mongo). `db/change.rs` (2,500 lines) is `db/change/` with `mod.rs` (types, checks), `plan.rs`, `run.rs` and `tests.rs`. No behaviour change; all 243 tests pass unchanged. |
+| S-5 | A data source can be marked **Production** (Advanced tab). The header shows a PRODUCTION badge, SQL statements that are not plain reads (`read_only_violation`) and Redis commands that change keys ask first (the console reuses the existing confirm flow, `needs_confirm`), and the reason says why. MongoDB is not covered yet. |
+| Q-7 | The grid is focusable: arrows, Home/End (with ⌘ for the first or last cell), PageUp/PageDown move between cells, Enter or F2 opens a cell to edit, Escape or Enter returns focus to the grid, and the active cell is announced with `aria-activedescendant`. Checked by type check and lint only; try it by hand. |
+| MongoDB live tests | Ran for the first time against a scratch `mongod` 8.2.7 (`RECORDPRO_TEST_MONGO_HOST`): all 15 pass, including the two live ones. |
+| PostgreSQL live tests | Still no server here (no `postgres`, `initdb` or Docker). New SQL (key lookup, `BEGIN READ ONLY`, `pg_cancel_backend`, `BEGIN ISOLATION LEVEL`) is untested against a real PostgreSQL. |

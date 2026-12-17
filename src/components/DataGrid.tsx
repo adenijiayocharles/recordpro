@@ -77,7 +77,12 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   const numWidth = showNumbers ? NUM_WIDTH : 0;
   const scrollRef = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState<{ row: number; col: string } | null>(null);
-  useEffect(() => setEditing(null), [resetKey, columns]);
+  const [active, setActive] = useState<{ row: number; col: number } | null>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setEditing(null);
+    setActive(null);
+  }, [resetKey, columns]);
 
   const meta = useMemo(() => {
     const byId = new Map<string, Meta>();
@@ -154,11 +159,54 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   const pinStyle = (id: string): React.CSSProperties => (pinned.has(id) ? { position: "sticky", left: pinLeft(id) } : {});
   const totalWidth = numWidth + headers.reduce((sum, h) => sum + widthOf(h.id, h.getSize()), 0);
 
+  const cellId = (row: number, col: number) => `cell-${row}-${col}`;
+
+  /** Arrow keys, Home/End and PageUp/PageDown move between cells; Enter or F2 opens the cell to edit. */
+  const onGridKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    // Keys typed in a cell's editor belong to the editor.
+    if (e.target !== e.currentTarget || tableRows.length === 0 || headers.length === 0) return;
+    const last = { row: tableRows.length - 1, col: headers.length - 1 };
+    const at = active ?? { row: 0, col: 0 };
+    let next: { row: number; col: number };
+    switch (e.key) {
+      case "ArrowDown": next = { ...at, row: Math.min(last.row, at.row + 1) }; break;
+      case "ArrowUp": next = { ...at, row: Math.max(0, at.row - 1) }; break;
+      case "ArrowRight": next = { ...at, col: Math.min(last.col, at.col + 1) }; break;
+      case "ArrowLeft": next = { ...at, col: Math.max(0, at.col - 1) }; break;
+      case "PageDown": next = { ...at, row: Math.min(last.row, at.row + 10) }; break;
+      case "PageUp": next = { ...at, row: Math.max(0, at.row - 10) }; break;
+      case "Home": next = e.metaKey || e.ctrlKey ? { row: 0, col: 0 } : { ...at, col: 0 }; break;
+      case "End": next = e.metaKey || e.ctrlKey ? last : { ...at, col: last.col }; break;
+      case "Enter":
+      case "F2": {
+        const id = headers[at.col]?.id;
+        if (edit && id && active && edit.rowState(at.row) !== "deleted") {
+          e.preventDefault();
+          setEditing({ row: at.row, col: id });
+        }
+        return;
+      }
+      default:
+        return;
+    }
+    e.preventDefault();
+    setActive(next);
+    virtualizer.scrollToIndex(next.row);
+    const id = headers[next.col]?.id;
+    const meta = id ? columns.find((c) => c.name === id) : undefined;
+    if (meta) onSelectColumn(meta);
+  };
+
   return (
     <div className="grid-scroll" ref={scrollRef}>
       <div
         className={"grid" + (st.zebra ? " zebra" : "")}
         role="grid"
+        ref={gridRef}
+        tabIndex={0}
+        aria-label="Table data"
+        aria-activedescendant={active && !editing ? cellId(active.row, active.col) : undefined}
+        onKeyDown={onGridKey}
         aria-rowcount={tableRows.length + 1}
         aria-colcount={headers.length + 1}
         style={{ width: totalWidth, ["--row-h" as string]: `${rowH}px` }}
@@ -241,7 +289,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                   {isNew ? "+" : st.rowNumbers ? offset + v.index + 1 : ""}
                 </div>
                 )}
-                {row.getAllCells().map((cell) => {
+                {row.getAllCells().map((cell, colIndex) => {
                   const m = meta.get(cell.column.id)!;
                   const k = KINDS[m.kind];
                   const raw = cell.getValue() as Cell;
@@ -257,8 +305,12 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                           onCommit={(text) => {
                             edit?.commit(v.index, cell.column.id, text);
                             setEditing(null);
+                            gridRef.current?.focus();
                           }}
-                          onCancel={() => setEditing(null)}
+                          onCancel={() => {
+                            setEditing(null);
+                            gridRef.current?.focus();
+                          }}
                         />
                       </div>
                     );
@@ -266,10 +318,12 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                   return (
                     <div
                       key={cell.id}
+                      id={cellId(v.index, colIndex)}
                       role="gridcell"
-                      className={"cell" + (k.right ? " right" : "") + (changed && st.highlightEdited ? " cell-changed" : "") + (pinned.has(cell.column.id) ? " pinned" : "")}
+                      className={"cell" + (k.right ? " right" : "") + (changed && st.highlightEdited ? " cell-changed" : "") + (pinned.has(cell.column.id) ? " pinned" : "") + (active?.row === v.index && active.col === colIndex ? " active" : "")}
                       style={{ width, ...pinStyle(cell.column.id), color: value === null || value === undefined ? undefined : cellColor(m.kind, m.info) }}
                       onClick={() => {
+                        setActive({ row: v.index, col: colIndex });
                         onSelectColumn(m.info);
                         if (!st.doubleClickEdit && edit && state !== "deleted") setEditing({ row: v.index, col: cell.column.id });
                       }}
