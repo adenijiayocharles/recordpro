@@ -37,6 +37,9 @@ pub fn session_script(cfg: &ConnectionConfig) -> String {
     if let Some(tz) = &cfg.advanced.time_zone {
         script.push_str(&format!("SET time_zone = '{}';\n", tz.replace('\'', "")));
     }
+    // Row edits double backslashes inside string literals, which is only right
+    // while this mode is off.
+    script.push_str("SET SESSION sql_mode = REPLACE(@@sql_mode, 'NO_BACKSLASH_ESCAPES', '');\n");
     if cfg.advanced.read_only {
         script.push_str("SET SESSION TRANSACTION READ ONLY;\n");
     }
@@ -500,13 +503,17 @@ mod tests {
     #[test]
     fn session_script_combines_options_and_the_users_own_sql() {
         let mut c = base();
-        assert_eq!(session_script(&c), "");
+        let no_backslash_mode =
+            "SET SESSION sql_mode = REPLACE(@@sql_mode, 'NO_BACKSLASH_ESCAPES', '');\n";
+        assert_eq!(session_script(&c), no_backslash_mode);
         c.advanced.time_zone = Some("Europe/London".into());
         c.advanced.read_only = true;
         c.advanced.on_connect = "SET sql_mode = '';".into();
         assert_eq!(
             session_script(&c),
-            "SET time_zone = 'Europe/London';\nSET SESSION TRANSACTION READ ONLY;\nSET sql_mode = '';"
+            format!(
+                "SET time_zone = 'Europe/London';\n{no_backslash_mode}SET SESSION TRANSACTION READ ONLY;\nSET sql_mode = '';"
+            )
         );
     }
 
