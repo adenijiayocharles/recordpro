@@ -228,3 +228,70 @@ Your order is critical and high security, then correctness, then performance, th
 **Visible behaviour that these fixes would change** (you asked me to say so): S-3 (file picker flow runs in the backend; same dialogs), S-4 and S-5 (new refusals and confirmations), S-6 (some existing remote PostgreSQL and MongoDB sources will refuse to connect until TLS or the risk tick), S-7 (history shows `[redacted]` for password statements), P-1 (an estimated count shows as "~N"), P-3 (large cells show truncated with a "load full value" action), Q-7 (NULL colour gets lighter).
 
 **New dependencies I would add, with the reason:** `zeroize`/`secrecy` (S-8), ESLint with `typescript-eslint` and `eslint-plugin-react-hooks` (Q-4). Removed: `chrono`, `tauri-plugin-opener`, `@tauri-apps/plugin-opener`.
+
+---
+
+# Stages 2 and 3: what was fixed, measured and left
+
+Branch `chore/full-review`, 23 commits on top of `d410980`. Nothing is pushed.
+
+## Corrections to the review above
+
+- **S-7:** `history_list`'s limit *was* already clamped (1 to 1,000) inside `History::list`. That part of the finding was wrong. Redaction, clipping and the opt-out were real and are fixed.
+- **S-3:** the review proposed Rust-owned file grants. That removes the typed path in the Export and Import dialogs, which the designs show, so I did the narrower fix below and left the grants out.
+
+## Fixed (one commit each, with tests)
+
+| ID | What changed | Test |
+|---|---|---|
+| S-2 | SSH user, host and the forwarded database host are validated; `--` before the destination | config and tunnel tests with `-oProxyCommand=…` |
+| S-1 | Strict CSP and dev CSP | config test fails if it is null, has `unsafe-eval`, remote origins or inline script |
+| C-1 | Pages order by primary key (then row id, or all columns for a keyless MySQL table / SQLite view); a sort ties back to the key | SQLite and MySQL live tests (PostgreSQL test written, not run) |
+| P-2 | Export streams one ordered statement into the file in 1,000-row chunks | stream and `FileSink` tests |
+| S-3 | Writes need a data-file extension; reads need .csv/.tsv/.txt; hidden files and folders, `~/Library` and the app data folder are refused; the real folder is resolved first, symlinks followed | unit tests incl. symlinks |
+| S-4 | Read-only PostgreSQL/MySQL consoles run plain reads only, with no `/* */`, no `INTO`, no server-side function families, inside a `READ ONLY` transaction opened and rolled back by the app; fails closed | guard test with every bypass; live MySQL transaction test |
+| S-6 | Remote PostgreSQL and MongoDB without TLS or a tunnel are refused like MySQL | config test |
+| S-7 | Password/secret statements and their error text are not kept; text clipped; per-source "Keep a history" tick | history tests |
+| S-5 (part) | Confirm before DROP, TRUNCATE, and DELETE/UPDATE with no WHERE | guard test |
+| P-3 | 16 MB result cap; fetch size limited to 10,000 | SQLite and config tests |
+| P-4, C-2 | Timeout and a new Stop button cancel the statement on the server | live MySQL test (0.34 s against a 20 s sleep, session reusable); PostgreSQL test not run |
+| S-9, S-10 | Opener plugin and package removed; dialog permission narrowed to open/save; `chrono` removed; `crypto-bigint` and `der` updated; `deny.toml` records why the one `rsa` advisory does not apply | capability test |
+| P-5 (part) | PostgreSQL key lookup is a set; MongoDB counts run 8 at a time | not live-tested |
+| P-6 | Console, import, compare, collection and diagram screens load on demand | build |
+| S-8 (part) | `Secrets` prints `***` under `{:?}`; poisoned-lock panics removed in the tunnel log | test |
+| S-12 | MySQL `NO_BACKSLASH_ESCAPES` turned off per session | session script test |
+| Q-7 (part) | Tab trapped in the open dialog, focus returned on close; NULL colour 2.9:1 → 4.7:1 | 3 unit tests |
+
+## Measured
+
+| | Before | After |
+|---|---|---|
+| Export 1M rows to CSV (SQLite, debug build, 28 MB file) | 19.0 s, 79 MB peak memory | 4.9 s, 18 MB; output byte-identical |
+| First script the app loads | 878 kB (272 kB gzip) | 413 kB (124 kB gzip); console 420 kB loads on first use |
+| Stopping a 20 s MySQL statement | ran to completion | stopped in 0.3 s, session reusable |
+
+Not measured: time to first rows in the app, memory while scrolling and startup time, because they need the running desktop app (I was asked to stop driving a browser). The database-level baselines from stage 1 are unchanged in kind: unsorted pages now add `ORDER BY <primary key>`, which uses the key's index.
+
+## Final checks
+
+`cargo clippy --all-targets` clean; `cargo fmt --check` clean; `cargo test` 216 passed with live MySQL (MongoDB and PostgreSQL live tests did not run this time); `tsc` clean; `vitest` 60 passed; `pnpm audit` clean; `cargo deny check advisories` ok (one documented ignore).
+
+## Not fixed, and why
+
+| ID | Why |
+|---|---|
+| S-3 full grants | Would remove typed paths from Export/Import (visible change); the extension, hidden-folder and Library rules cover the stated risk |
+| S-5 production tag | Needs a design (a header badge and rules) |
+| S-8 zeroize | Needs a new dependency and touches every secret path; Debug leak is fixed |
+| S-11 SSH fingerprint prompt | Optional; a UI flow |
+| P-1 cache count/columns | Needs invalidation after every edit; measured cost is 13–20 ms per page on 1M rows |
+| P-5 rest | Lazy column loading and a virtualized explorer change the explorer's behaviour |
+| P-7 grid memoization | Not measured, so not changed |
+| P-8 `spawn_blocking` | Keychain and import file reads still run on runtime threads |
+| C-3, Q-2 | One shared `literal`/quoting trait is a refactor across five files |
+| Q-1 | Splitting `commands.rs` and `change.rs` is a large mechanical change |
+| Q-3 | The 20 indexing sites in `compare.rs`, `change.rs`, `mysql.rs` are unproven either way |
+| Q-4 | ESLint needs new dev dependencies (you said to flag that first) |
+| Q-6 | No tests were added for `commands.rs` input handling, the real Keychain or React components beyond the new ones |
+| Q-7 rest | Grid cell keyboard navigation unverified without the running app |
+| PostgreSQL live tests | No server here; new SQL (key lookup, `BEGIN READ ONLY`, `pg_cancel_backend`) is untested against a real PostgreSQL |
