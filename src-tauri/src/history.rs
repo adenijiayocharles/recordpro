@@ -115,7 +115,9 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history (
 )";
 
 fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 impl History {
