@@ -351,25 +351,40 @@ impl Mongo {
         for name in self.database_names().await? {
             let db = self.client.database(&name);
             let mut cursor = db.list_collections().await.map_err(failed)?;
-            let mut tables = Vec::new();
+            let mut specs: Vec<(String, bool)> = Vec::new();
             while cursor.advance().await.map_err(failed)? {
                 let spec = cursor.deserialize_current().map_err(failed)?;
                 if spec.name.starts_with("system.") {
                     continue;
                 }
                 let view = matches!(spec.collection_type, CollectionType::View);
-                // A view has no stored count, and a login may lack the right to
-                // count: the explorer then shows none.
-                let documents = if view {
-                    None
-                } else {
-                    db.collection::<Document>(&spec.name)
-                        .estimated_document_count()
-                        .await
-                        .ok()
-                };
-                tables.push(TableInfo {
-                    name: spec.name,
+                specs.push((spec.name, view));
+            }
+            // Counts are independent round trips, so eight run at a time
+            // (in order) instead of one after another. A view has no stored
+            // count, and a login may lack the right to count: the explorer
+            // then shows none.
+            use futures_util::StreamExt;
+            let handles: Vec<(mongodb::Collection<Document>, bool)> = specs
+                .iter()
+                .map(|(name, view)| (db.collection::<Document>(name), *view))
+                .collect();
+            let counts: Vec<Option<u64>> = futures_util::stream::iter(handles)
+                .map(|(collection, view)| async move {
+                    if view {
+                        None
+                    } else {
+                        collection.estimated_document_count().await.ok()
+                    }
+                })
+                .buffered(8)
+                .collect()
+                .await;
+            let mut tables: Vec<TableInfo> = specs
+                .into_iter()
+                .zip(counts)
+                .map(|((name, view), documents)| TableInfo {
+                    name,
                     kind: if view {
                         TableKind::View
                     } else {
@@ -377,8 +392,8 @@ impl Mongo {
                     },
                     columns: Vec::new(),
                     documents,
-                });
-            }
+                })
+                .collect();
             tables.sort_by(|a, b| a.name.cmp(&b.name));
             schemas.push(SchemaInfo { name, tables });
         }

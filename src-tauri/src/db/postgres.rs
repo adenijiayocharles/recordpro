@@ -169,13 +169,19 @@ pub async fn schema(pool: &PgPool) -> AppResult<Schema> {
     )
     .fetch_all(pool)
     .await?;
-    let mut keys: Vec<(String, String, String, String)> = Vec::new();
+    let mut keys: std::collections::HashSet<(String, String, String, String)> =
+        std::collections::HashSet::new();
     for r in &key_rows {
-        keys.push((r.try_get(0)?, r.try_get(1)?, r.try_get(2)?, r.try_get(3)?));
+        keys.insert((r.try_get(0)?, r.try_get(1)?, r.try_get(2)?, r.try_get(3)?));
     }
+    // A set, not a scan: a big catalog has thousands of keys and columns.
     let has_key = |schema: &str, table: &str, column: &str, kind: &str| {
-        keys.iter()
-            .any(|(s, t, c, k)| s == schema && t == table && c == column && k == kind)
+        keys.contains(&(
+            schema.to_string(),
+            table.to_string(),
+            column.to_string(),
+            kind.to_string(),
+        ))
     };
 
     for r in &column_rows {
