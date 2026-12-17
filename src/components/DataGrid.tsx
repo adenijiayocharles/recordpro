@@ -9,6 +9,8 @@ import type { Cell, ColumnInfo, Sort } from "../lib/api";
 
 const ROW_HEIGHTS = { compact: 24, normal: 29, tall: 36 } as const;
 const NUM_WIDTH = 64;
+/** Height of the sticky header row (34px in styles.css). */
+const HEAD_HEIGHT = 34;
 
 /** The text a cell shows. Only display changes: edits, exports and the tooltip use the real value. */
 function display(value: Cell, kind: Kind, info: ColumnInfo, s: Settings): string {
@@ -159,6 +161,23 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   const pinStyle = (id: string): React.CSSProperties => (pinned.has(id) ? { position: "sticky", left: pinLeft(id) } : {});
   const totalWidth = numWidth + headers.reduce((sum, h) => sum + widthOf(h.id, h.getSize()), 0);
 
+  /**
+   * Scroll just far enough that a cell is fully visible. The header sticks to the
+   * top and the row-number column to the left, so both are kept clear of the cell.
+   */
+  const keepInView = (row: number, col: number) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const top = HEAD_HEIGHT + row * ROW_HEIGHT;
+    if (top - HEAD_HEIGHT < el.scrollTop) el.scrollTop = top - HEAD_HEIGHT;
+    else if (top + ROW_HEIGHT > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW_HEIGHT - el.clientHeight;
+    let left = NUM_WIDTH;
+    for (let i = 0; i < col; i++) left += widthOf(headers[i].id, headers[i].getSize());
+    const width = widthOf(headers[col].id, headers[col].getSize());
+    if (left - NUM_WIDTH < el.scrollLeft) el.scrollLeft = left - NUM_WIDTH;
+    else if (left + width > el.scrollLeft + el.clientWidth) el.scrollLeft = left + width - el.clientWidth;
+  };
+
   const cellId = (row: number, col: number) => `cell-${row}-${col}`;
 
   /** Arrow keys, Home/End and PageUp/PageDown move between cells; Enter or F2 opens the cell to edit. */
@@ -191,7 +210,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
     }
     e.preventDefault();
     setActive(next);
-    virtualizer.scrollToIndex(next.row);
+    keepInView(next.row, next.col);
     const id = headers[next.col]?.id;
     const meta = id ? columns.find((c) => c.name === id) : undefined;
     if (meta) onSelectColumn(meta);
