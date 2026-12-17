@@ -15,7 +15,7 @@ use redis::{
     AsyncConnectionConfig, Client, ConnectionAddr, IntoConnectionInfo, RedisConnectionInfo,
     TlsCertificates,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{ColumnInfo, Schema, SchemaInfo, TableInfo, TableKind};
 use crate::config::{ConnectionConfig, SslMode};
@@ -40,6 +40,8 @@ pub struct Redis {
     certs: Option<TlsCertificates>,
     default_db: i64,
     timeout: Duration,
+    query_timeout: Duration,
+    read_only: bool,
     /// One multiplexed connection per logical database, opened on first use.
     conns: Arc<tokio::sync::Mutex<HashMap<i64, MultiplexedConnection>>>,
 }
@@ -137,6 +139,8 @@ pub async fn connect(
         certs,
         default_db,
         timeout: Duration::from_secs(config.advanced.connect_timeout_secs.max(1)),
+        query_timeout: Duration::from_secs(config.advanced.query_timeout_secs.max(1)),
+        read_only: config.advanced.read_only,
         conns: Arc::default(),
     };
     // The client connects lazily; a PING makes a bad host or login fail now.
@@ -638,6 +642,269 @@ impl Redis {
     }
 }
 
+/// One change to a key's value. The key must already exist and be of the
+/// matching type, so a typo cannot quietly create a new key.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum RedisEdit {
+    SetString { value: String },
+    HashSet { field: String, value: String },
+    HashDelete { field: String },
+    ListSet { index: i64, value: String },
+    ListPush { value: String },
+    SetAdd { member: String },
+    SetRemove { member: String },
+    ZAdd { member: String, score: f64 },
+    ZRemove { member: String },
+}
+
+impl RedisEdit {
+    /// The type of key this change applies to.
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::SetString { .. } => "string",
+            Self::HashSet { .. } | Self::HashDelete { .. } => "hash",
+            Self::ListSet { .. } | Self::ListPush { .. } => "list",
+            Self::SetAdd { .. } | Self::SetRemove { .. } => "set",
+            Self::ZAdd { .. } | Self::ZRemove { .. } => "zset",
+        }
+    }
+
+    /// The text this change writes, for the size limit.
+    fn payload(&self) -> usize {
+        match self {
+            Self::SetString { value } | Self::ListPush { value } | Self::ListSet { value, .. } => {
+                value.len()
+            }
+            Self::HashSet { field, value } => field.len() + value.len(),
+            Self::HashDelete { field } => field.len(),
+            Self::SetAdd { member }
+            | Self::SetRemove { member }
+            | Self::ZAdd { member, .. }
+            | Self::ZRemove { member } => member.len(),
+        }
+    }
+}
+
+/// What the console printed for one line.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConsoleReply {
+    pub text: String,
+    /// The command changes data, so the key list should be read again.
+    pub changed: bool,
+    /// Set instead of running: the command needs a yes first, and this says why.
+    pub confirm: Option<String>,
+}
+
+/// The most reply text sent to the console.
+const MAX_REPLY_BYTES: usize = 1024 * 1024;
+
+impl Redis {
+    fn writable(&self) -> AppResult<()> {
+        if self.read_only {
+            return Err(AppError::Invalid("This data source is read-only".into()));
+        }
+        Ok(())
+    }
+
+    /// Run a bounded command on one logical database.
+    async fn run<T: redis::FromRedisValue>(&self, db: i64, cmd: &redis::Cmd) -> AppResult<T> {
+        let mut c = self.conn(db).await?;
+        match tokio::time::timeout(self.query_timeout, cmd.query_async::<T>(&mut c)).await {
+            Ok(r) => r.map_err(failed),
+            Err(_) => Err(AppError::Invalid(format!(
+                "Redis did not answer within {} seconds",
+                self.query_timeout.as_secs()
+            ))),
+        }
+    }
+
+    /// Change one entry of an existing key.
+    pub async fn edit(&self, db: i64, key: &str, edit: &RedisEdit) -> AppResult<()> {
+        self.writable()?;
+        if edit.payload() > MAX_STRING_BYTES {
+            return Err(AppError::Invalid("That value is larger than 1 MB".into()));
+        }
+        let kind: String = self.run(db, redis::cmd("TYPE").arg(key)).await?;
+        if kind == "none" {
+            return Err(AppError::Invalid(
+                "That key no longer exists; it may have expired".into(),
+            ));
+        }
+        if kind != edit.kind() {
+            return Err(AppError::Invalid(format!(
+                "That key is a {kind}, not a {}",
+                edit.kind()
+            )));
+        }
+        match edit {
+            RedisEdit::SetString { value } => {
+                // A value that is not text would be rewritten as text, changing its bytes.
+                let len: u64 = self.run(db, redis::cmd("STRLEN").arg(key)).await?;
+                if len as usize > MAX_STRING_BYTES {
+                    return Err(AppError::Invalid(
+                        "This value is larger than 1 MB, so it cannot be edited here".into(),
+                    ));
+                }
+                let current: Vec<u8> = self.run(db, redis::cmd("GET").arg(key)).await?;
+                if std::str::from_utf8(&current).is_err() {
+                    return Err(AppError::Invalid(
+                        "This value is not text, so editing it here would change its bytes".into(),
+                    ));
+                }
+                let _: () = self
+                    .run(db, redis::cmd("SET").arg(key).arg(value).arg("KEEPTTL"))
+                    .await?;
+            }
+            RedisEdit::HashSet { field, value } => {
+                let _: i64 = self
+                    .run(db, redis::cmd("HSET").arg(key).arg(field).arg(value))
+                    .await?;
+            }
+            RedisEdit::HashDelete { field } => {
+                let n: i64 = self.run(db, redis::cmd("HDEL").arg(key).arg(field)).await?;
+                if n == 0 {
+                    return Err(AppError::Invalid("That field is already gone".into()));
+                }
+            }
+            RedisEdit::ListSet { index, value } => {
+                let _: () = self
+                    .run(db, redis::cmd("LSET").arg(key).arg(*index).arg(value))
+                    .await?;
+            }
+            RedisEdit::ListPush { value } => {
+                let _: i64 = self
+                    .run(db, redis::cmd("RPUSH").arg(key).arg(value))
+                    .await?;
+            }
+            RedisEdit::SetAdd { member } => {
+                let _: i64 = self
+                    .run(db, redis::cmd("SADD").arg(key).arg(member))
+                    .await?;
+            }
+            RedisEdit::SetRemove { member } => {
+                let n: i64 = self
+                    .run(db, redis::cmd("SREM").arg(key).arg(member))
+                    .await?;
+                if n == 0 {
+                    return Err(AppError::Invalid("That member is already gone".into()));
+                }
+            }
+            RedisEdit::ZAdd { member, score } => {
+                if score.is_nan() {
+                    return Err(AppError::Invalid("A score must be a number".into()));
+                }
+                let _: i64 = self
+                    .run(db, redis::cmd("ZADD").arg(key).arg(*score).arg(member))
+                    .await?;
+            }
+            RedisEdit::ZRemove { member } => {
+                let n: i64 = self
+                    .run(db, redis::cmd("ZREM").arg(key).arg(member))
+                    .await?;
+                if n == 0 {
+                    return Err(AppError::Invalid("That member is already gone".into()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Give a key another name. It never replaces a key that already has that name.
+    pub async fn rename(&self, db: i64, key: &str, new_name: &str) -> AppResult<()> {
+        self.writable()?;
+        if new_name.is_empty() {
+            return Err(AppError::Invalid("Enter a new name".into()));
+        }
+        if new_name == key {
+            return Ok(());
+        }
+        let done: i64 = self
+            .run(db, redis::cmd("RENAMENX").arg(key).arg(new_name))
+            .await?;
+        if done == 0 {
+            return Err(AppError::Invalid(format!(
+                "A key named “{new_name}” already exists"
+            )));
+        }
+        Ok(())
+    }
+
+    pub async fn delete(&self, db: i64, key: &str) -> AppResult<()> {
+        self.writable()?;
+        let n: i64 = self.run(db, redis::cmd("DEL").arg(key)).await?;
+        if n == 0 {
+            return Err(AppError::Invalid("That key is already gone".into()));
+        }
+        Ok(())
+    }
+
+    /// Expire a key in `seconds`, or make it permanent with `None`.
+    pub async fn set_ttl(&self, db: i64, key: &str, seconds: Option<u64>) -> AppResult<()> {
+        self.writable()?;
+        let done: i64 = match seconds {
+            None => self.run(db, redis::cmd("PERSIST").arg(key)).await?,
+            // 0 would delete the key at once; Delete is the way to do that.
+            Some(0) => {
+                return Err(AppError::Invalid(
+                    "Enter a number of seconds above 0, or leave it empty for no expiry".into(),
+                ));
+            }
+            Some(s) if s > 315_360_000 => {
+                return Err(AppError::Invalid("That is more than ten years".into()));
+            }
+            Some(s) => self.run(db, redis::cmd("EXPIRE").arg(key).arg(s)).await?,
+        };
+        if done == 0 && seconds.is_some() {
+            return Err(AppError::Invalid("That key no longer exists".into()));
+        }
+        Ok(())
+    }
+
+    /// Run one typed line like `redis-cli` would, on one logical database.
+    pub async fn command(&self, db: i64, line: &str, confirmed: bool) -> AppResult<ConsoleReply> {
+        use super::redis_console::{Class, classify, format_value, split_args};
+        let args = split_args(line).map_err(AppError::Invalid)?;
+        let class = classify(&args);
+        let ask = |text: String| ConsoleReply {
+            text: String::new(),
+            changed: false,
+            confirm: Some(text),
+        };
+        match &class {
+            Class::Blocked(why) => return Err(AppError::Invalid((*why).to_string())),
+            Class::Read => {}
+            Class::Write | Class::Destructive(_) => {
+                self.writable()?;
+                if let Class::Destructive(why) = class
+                    && !confirmed
+                {
+                    return Ok(ask(why.to_string()));
+                }
+            }
+        }
+        let mut cmd = redis::cmd(&String::from_utf8_lossy(&args[0]));
+        for a in &args[1..] {
+            cmd.arg(a.as_slice());
+        }
+        let value: redis::Value = self.run(db, &cmd).await?;
+        let mut text = format_value(&value);
+        if text.len() > MAX_REPLY_BYTES {
+            let mut cut = MAX_REPLY_BYTES;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.truncate(cut);
+            text.push_str("\n… (the reply was cut at 1 MB)");
+        }
+        Ok(ConsoleReply {
+            text,
+            changed: class != Class::Read,
+            confirm: None,
+        })
+    }
+}
+
 /// `field:value` out of an `INFO` reply.
 fn info_field(info: &str, name: &str) -> Option<String> {
     info.lines()
@@ -850,5 +1117,250 @@ mod tests {
         let odd = r.scan(9, "*\r\nFLUSHALL\r\n", None, "0", 10).await.unwrap();
         assert!(odd.keys.is_empty());
         assert_eq!(r.scan(9, "*", None, "0", 100).await.unwrap().keys.len(), 8);
+    }
+
+    #[tokio::test]
+    async fn live_edits_change_one_entry_and_check_the_type() {
+        let Some(r) = live().await else { return };
+        r.edit(
+            9,
+            "cache:b",
+            &RedisEdit::SetString {
+                value: "three".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let v = r.key(9, "cache:b", 0).await.unwrap();
+        assert!(matches!(&v.value, RedisValue::Text { text, .. } if text == "three"));
+        // Editing a string keeps its expiry.
+        r.edit(9, "rate:1", &RedisEdit::SetString { value: "18".into() })
+            .await
+            .unwrap();
+        assert!(r.key(9, "rate:1", 0).await.unwrap().ttl_ms > 0);
+        r.edit(
+            9,
+            "session:u1",
+            &RedisEdit::HashSet {
+                field: "plan".into(),
+                value: "free".into(),
+            },
+        )
+        .await
+        .unwrap();
+        r.edit(
+            9,
+            "session:u1",
+            &RedisEdit::HashDelete {
+                field: "user_id".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.key(9, "session:u1", 0).await.unwrap().length, 1);
+        r.edit(
+            9,
+            "queue:emails",
+            &RedisEdit::ListSet {
+                index: 0,
+                value: "z".into(),
+            },
+        )
+        .await
+        .unwrap();
+        r.edit(
+            9,
+            "queue:emails",
+            &RedisEdit::ListPush { value: "d".into() },
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.key(9, "queue:emails", 0).await.unwrap().length, 4);
+        r.edit(
+            9,
+            "users:online",
+            &RedisEdit::SetAdd {
+                member: "u3".into(),
+            },
+        )
+        .await
+        .unwrap();
+        r.edit(
+            9,
+            "users:online",
+            &RedisEdit::SetRemove {
+                member: "u1".into(),
+            },
+        )
+        .await
+        .unwrap();
+        r.edit(
+            9,
+            "leaderboard:w",
+            &RedisEdit::ZAdd {
+                member: "u1".into(),
+                score: 99.5,
+            },
+        )
+        .await
+        .unwrap();
+        r.edit(
+            9,
+            "leaderboard:w",
+            &RedisEdit::ZRemove {
+                member: "u2".into(),
+            },
+        )
+        .await
+        .unwrap();
+        // The wrong type, a missing key, a missing entry and a bad score are refused.
+        assert!(
+            r.edit(
+                9,
+                "cache:a",
+                &RedisEdit::HashSet {
+                    field: "a".into(),
+                    value: "b".into()
+                }
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            r.edit(9, "nope", &RedisEdit::SetString { value: "x".into() })
+                .await
+                .is_err()
+        );
+        assert!(
+            r.edit(
+                9,
+                "users:online",
+                &RedisEdit::SetRemove {
+                    member: "ghost".into()
+                }
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            r.edit(
+                9,
+                "leaderboard:w",
+                &RedisEdit::ZAdd {
+                    member: "u".into(),
+                    score: f64::NAN
+                }
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            r.key(9, "nope", 0).await.is_err(),
+            "a refused edit must not create the key"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_binary_strings_are_not_edited() {
+        let Some(r) = live().await else { return };
+        let mut c = r.conn(9).await.unwrap();
+        let _: () = redis::cmd("SET")
+            .arg("bin")
+            .arg(&[0xffu8, 0xfe][..])
+            .query_async(&mut c)
+            .await
+            .unwrap();
+        assert!(
+            r.edit(9, "bin", &RedisEdit::SetString { value: "x".into() })
+                .await
+                .is_err()
+        );
+        let still: Vec<u8> = redis::cmd("GET")
+            .arg("bin")
+            .query_async(&mut c)
+            .await
+            .unwrap();
+        assert_eq!(still, [0xff, 0xfe]);
+    }
+
+    #[tokio::test]
+    async fn live_rename_delete_and_ttl() {
+        let Some(r) = live().await else { return };
+        r.rename(9, "cache:a", "cache:renamed").await.unwrap();
+        assert!(r.key(9, "cache:a", 0).await.is_err());
+        // It never overwrites a key that exists.
+        assert!(r.rename(9, "cache:b", "cache:renamed").await.is_err());
+        assert!(r.key(9, "cache:b", 0).await.is_ok());
+        r.set_ttl(9, "cache:b", Some(60)).await.unwrap();
+        let t = r.key(9, "cache:b", 0).await.unwrap().ttl_ms;
+        assert!(t > 0 && t <= 60_000);
+        r.set_ttl(9, "cache:b", None).await.unwrap();
+        assert_eq!(r.key(9, "cache:b", 0).await.unwrap().ttl_ms, -1);
+        assert!(r.set_ttl(9, "cache:b", Some(0)).await.is_err());
+        r.delete(9, "cache:b").await.unwrap();
+        assert!(r.delete(9, "cache:b").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn live_console_runs_reads_and_asks_before_destroying() {
+        let Some(r) = live().await else { return };
+        let get = r.command(9, "GET cache:b", false).await.unwrap();
+        assert_eq!(get.text, "\"two\"");
+        assert!(!get.changed);
+        let hg = r.command(9, "HGETALL session:u1", false).await.unwrap();
+        assert!(hg.text.starts_with("1) \"user_id\""), "{}", hg.text);
+        let set = r.command(9, "SET cache:c \"a b\"", false).await.unwrap();
+        assert_eq!((set.text.as_str(), set.changed), ("OK", true));
+        // DEL asks first and does nothing until confirmed.
+        let ask = r.command(9, "DEL cache:c", false).await.unwrap();
+        assert!(ask.confirm.is_some());
+        assert!(r.key(9, "cache:c", 0).await.is_ok());
+        let done = r.command(9, "DEL cache:c", true).await.unwrap();
+        assert_eq!(done.text, "(integer) 1");
+        assert!(r.key(9, "cache:c", 0).await.is_err());
+        // Commands that would change the connection or hang are refused.
+        for bad in [
+            "SELECT 1",
+            "MULTI",
+            "BLPOP q 1",
+            "SUBSCRIBE c",
+            "EVAL \"return 1\" 0",
+        ] {
+            assert!(r.command(9, bad, true).await.is_err(), "{bad}");
+        }
+        assert!(r.command(9, "GET \"open", false).await.is_err());
+        let err = r
+            .command(9, "HGET cache:b f", false)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("WRONGTYPE"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn live_read_only_refuses_every_change() {
+        let Some(mut cfg) = live_config() else { return };
+        live().await;
+        cfg.advanced.read_only = true;
+        let r = connect(&cfg, password().as_deref(), None).await.unwrap();
+        assert!(r.command(9, "GET cache:b", false).await.is_ok());
+        for w in [
+            "SET cache:b x",
+            "DEL cache:b",
+            "EXPIRE cache:b 5",
+            "FLUSHDB",
+            "SOMENEWCOMMAND",
+        ] {
+            assert!(r.command(9, w, true).await.is_err(), "{w}");
+        }
+        assert!(
+            r.edit(9, "cache:b", &RedisEdit::SetString { value: "x".into() })
+                .await
+                .is_err()
+        );
+        assert!(r.rename(9, "cache:b", "z").await.is_err());
+        assert!(r.delete(9, "cache:b").await.is_err());
+        assert!(r.set_ttl(9, "cache:b", Some(5)).await.is_err());
+        assert!(r.key(9, "cache:b", 0).await.is_ok());
     }
 }
