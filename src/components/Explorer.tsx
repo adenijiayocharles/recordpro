@@ -5,6 +5,7 @@ import { KINDS, kindOf } from "../lib/columnKind";
 import type { ColumnInfo, ConnectionConfig, SchemaInfo, TableInfo } from "../lib/api";
 import { qualifiedName, quoteIdent, selectDistinct, selectTop } from "../lib/sql";
 import { DRIVER_LABEL, connDetail, type Conn, type TableViewMode } from "../lib/types";
+import { TextInput } from "./ui";
 
 export interface ExplorerActions {
   onOpenTable: (conn: Conn, schema: string, table: string, view?: TableViewMode) => void;
@@ -300,7 +301,7 @@ export function Explorer(props: Props) {
           <Icon d={PATHS.plus} size={16} />
         </button>
       </div>
-      <input type="text" className="filter" aria-label="Filter objects" placeholder="Filter" value={filter} onChange={(e) => setFilter(e.target.value)} />
+      <TextInput type="text" className="filter" aria-label="Filter objects" placeholder="Filter" value={filter} onChange={(e) => setFilter(e.target.value)} />
       <div className="tree" role="tree">
         {rows.map(({ config, conn }) => {
           const busy = connecting.has(config.id);

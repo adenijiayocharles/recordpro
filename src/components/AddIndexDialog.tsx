@@ -4,6 +4,7 @@ import { INDEX_METHODS, columnsAfter, defaultIndexName } from "../lib/changes";
 import { Icon, PATHS } from "./Icon";
 import { SqlPreview } from "./SqlPreview";
 import type { Conn } from "../lib/types";
+import { Button, Select, TextInput } from "./ui";
 
 interface Props {
   conn: Conn;
@@ -110,7 +111,7 @@ export function AddIndexDialog({ conn, schema, table, existingColumns, pending, 
           <div className="field-grid two">
             <label className="field">
               Name
-              <input
+              <TextInput
                 type="text"
                 className="mono"
                 value={shownName}
@@ -122,11 +123,11 @@ export function AddIndexDialog({ conn, schema, table, existingColumns, pending, 
             </label>
             <label className="field">
               Method
-              <select value={method} onChange={(e) => setMethod(e.target.value)} disabled={INDEX_METHODS[driver].length < 2}>
+              <Select value={method} onChange={(e) => setMethod(e.target.value)} disabled={INDEX_METHODS[driver].length < 2}>
                 {INDEX_METHODS[driver].map((m) => (
                   <option key={m}>{m}</option>
                 ))}
-              </select>
+              </Select>
             </label>
           </div>
           <fieldset className="cols-pick">
@@ -143,22 +144,22 @@ export function AddIndexDialog({ conn, schema, table, existingColumns, pending, 
           <div className="field-grid two">
             <label className="field">
               Sort order
-              <select value={desc ? "desc" : "asc"} onChange={(e) => setDesc(e.target.value === "desc")}>
+              <Select value={desc ? "desc" : "asc"} onChange={(e) => setDesc(e.target.value === "desc")}>
                 <option value="asc">Ascending</option>
                 <option value="desc">Descending</option>
-              </select>
+              </Select>
             </label>
             <label className="field">
               Nulls
-              <select value={nulls} onChange={(e) => setNulls(e.target.value as "last" | "first")} disabled={!pg} title={pg ? undefined : "Only PostgreSQL orders nulls in an index"}>
+              <Select value={nulls} onChange={(e) => setNulls(e.target.value as "last" | "first")} disabled={!pg} title={pg ? undefined : "Only PostgreSQL orders nulls in an index"}>
                 <option value="last">Last</option>
                 <option value="first">First</option>
-              </select>
+              </Select>
             </label>
           </div>
           <label className="field">
             Partial index condition
-            <input
+            <TextInput
               type="text"
               className="mono"
               value={partial}
@@ -185,12 +186,12 @@ export function AddIndexDialog({ conn, schema, table, existingColumns, pending, 
           <SqlPreview statements={sql} problem={problem} empty="Pick a column to see the SQL." />
         </div>
         <div className="dialog-foot">
-          <button type="button" className="btn" onClick={onCancel}>
+          <Button type="button" onClick={onCancel}>
             Cancel
-          </button>
-          <button type="submit" className="btn primary" disabled={!ready}>
+          </Button>
+          <Button type="submit" variant="primary" disabled={!ready}>
             Add to pending changes
-          </button>
+          </Button>
         </div>
       </form>
     </div>

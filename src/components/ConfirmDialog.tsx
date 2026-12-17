@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef } from "react";
+import { Button } from "./ui";
 
 interface Props {
   title: string;
@@ -26,12 +27,12 @@ export function ConfirmDialog({ title, message, confirmLabel, onConfirm, onCance
         </div>
         <p className="confirm-text">{message}</p>
         <div className="dialog-foot">
-          <button ref={cancelRef} type="button" className="btn" onClick={onCancel}>
+          <Button ref={cancelRef} type="button" onClick={onCancel}>
             Cancel
-          </button>
-          <button type="button" className="btn danger" onClick={onConfirm}>
+          </Button>
+          <Button type="button" variant="danger" onClick={onConfirm}>
             {confirmLabel}
-          </button>
+          </Button>
         </div>
       </div>
     </div>

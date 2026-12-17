@@ -3,6 +3,7 @@ import { api, errorMessage, type ColumnInfo, type CompareResult } from "../lib/a
 import { changeText, defaultKey, sharedColumns } from "../lib/compareView";
 import type { Conn, Status } from "../lib/types";
 import { Icon, PATHS } from "./Icon";
+import { Button, Select } from "./ui";
 
 interface Props {
   conns: Conn[];
@@ -36,7 +37,7 @@ function Side({ title, conns, value, onChange, rows }: { title: string; conns: C
   return (
     <div className="cmp-side">
       <span className="export-label">{title}</span>
-      <select
+      <Select
         aria-label={`${title} data source`}
         value={value.connId}
         onChange={(e) => {
@@ -49,10 +50,10 @@ function Side({ title, conns, value, onChange, rows }: { title: string; conns: C
             {c.config.name}
           </option>
         ))}
-      </select>
+      </Select>
       <div className="cmp-pair">
         {schemas.length > 1 && (
-          <select
+          <Select
             aria-label={`${title} schema`}
             value={value.schema}
             onChange={(e) => onChange({ ...value, schema: e.target.value, table: schemas.find((s) => s.name === e.target.value)?.tables[0]?.name ?? "" })}
@@ -62,15 +63,15 @@ function Side({ title, conns, value, onChange, rows }: { title: string; conns: C
                 {s.name}
               </option>
             ))}
-          </select>
+          </Select>
         )}
-        <select aria-label={`${title} table`} value={value.table} onChange={(e) => onChange({ ...value, table: e.target.value })}>
+        <Select aria-label={`${title} table`} value={value.table} onChange={(e) => onChange({ ...value, table: e.target.value })}>
           {tables.map((t) => (
             <option key={t.name} value={t.name}>
               {t.name}
             </option>
           ))}
-        </select>
+        </Select>
       </div>
       <span className="dim">{rows === null ? " " : `${fmt(rows)} rows`}</span>
     </div>
@@ -166,12 +167,12 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
       <div className="cmp-head">
         <h1>Data compare</h1>
         <div className="grow" />
-        <button type="button" className="btn" onClick={swap} disabled={busy}>
+        <Button type="button" onClick={swap} disabled={busy}>
           Swap sides
-        </button>
-        <button type="button" className="btn primary" onClick={() => void run()} disabled={busy || same || key.length === 0 || !left.table || !right.table}>
+        </Button>
+        <Button type="button" variant="primary" onClick={() => void run()} disabled={busy || same || key.length === 0 || !left.table || !right.table}>
           {busy ? "Comparing…" : result ? "Compare again" : "Compare"}
-        </button>
+        </Button>
       </div>
 
       <div className="cmp-sides">
@@ -267,9 +268,8 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
                   </button>
                 </div>
                 <div className="grow" />
-                <button
+                <Button
                   type="button"
-                  className="btn small"
                   onClick={() => {
                     void navigator.clipboard.writeText(script.text).then(() => {
                       setCopied(true);
@@ -278,10 +278,10 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
                   }}
                 >
                   {copied ? "Copied" : "Copy"}
-                </button>
-                <button type="button" className="btn small" disabled={!scriptConn} onClick={() => scriptConn && onOpenInEditor(scriptConn, script.text)}>
+                </Button>
+                <Button type="button" disabled={!scriptConn} onClick={() => scriptConn && onOpenInEditor(scriptConn, script.text)}>
                   Open in editor
-                </button>
+                </Button>
               </div>
               <pre className="export-preview cmp-sql" aria-label="Sync script">
                 {script.text}

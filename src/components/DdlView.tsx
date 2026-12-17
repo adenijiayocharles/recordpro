@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, errorMessage, type DdlOptions } from "../lib/api";
 import { ddlHeader, tokenize } from "../lib/schemaTools";
 import type { Conn } from "../lib/types";
+import { Select } from "./ui";
 
 interface Props {
   conn: Conn;
@@ -100,15 +101,15 @@ export function DdlView({ conn, schema, table, reloads, onLoaded }: Props) {
         {box("qualify", "Qualify names with schema", sqlite, "SQLite names are not qualified")}
         <label className="ddl-sel">
           Dialect
-          <select disabled title="The DDL is written in the connected database's own dialect">
+          <Select disabled title="The DDL is written in the connected database's own dialect">
             <option>{DIALECT[driver] ?? driver}</option>
-          </select>
+          </Select>
         </label>
         <label className="ddl-sel">
           Statement order
-          <select disabled title="Other orders are not built yet">
+          <Select disabled title="Other orders are not built yet">
             <option>Table, then indexes</option>
-          </select>
+          </Select>
         </label>
       </aside>
     </div>

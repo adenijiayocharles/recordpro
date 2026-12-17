@@ -4,6 +4,7 @@ import { describe } from "../lib/ejson";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Icon, PATHS } from "./Icon";
 import type { Conn } from "../lib/types";
+import { Button, TextInput } from "./ui";
 
 interface Props {
   conn: Conn;
@@ -133,9 +134,9 @@ export function IndexesDialog({ conn, database, collection, readOnly, onClose }:
                     <td className="mono">{keyText(ix.keys)}</td>
                     <td className="dim">{options.join(" · ") || "—"}</td>
                     <td className="index-actions">
-                      <button type="button" className="btn small danger" disabled={busy || readOnly || ix.name === "_id_"} title={ix.name === "_id_" ? "The _id index cannot be dropped" : readOnly ? "This data source is read-only" : undefined} onClick={() => setDropping(ix.name)}>
+                      <Button type="button" variant="danger" disabled={busy || readOnly || ix.name === "_id_"} title={ix.name === "_id_" ? "The _id index cannot be dropped" : readOnly ? "This data source is read-only" : undefined} onClick={() => setDropping(ix.name)}>
                         Drop
-                      </button>
+                      </Button>
                     </td>
                   </tr>
                 );
@@ -153,25 +154,25 @@ export function IndexesDialog({ conn, database, collection, readOnly, onClose }:
             <h2>New index</h2>
             <label className="field">
               Keys
-              <input type="text" className="mono" value={form.keys} placeholder='{ "user_id": 1, "started_at": -1 }' spellCheck={false} disabled={readOnly} onChange={(e) => set("keys", e.target.value)} />
+              <TextInput type="text" className="mono" value={form.keys} placeholder='{ "user_id": 1, "started_at": -1 }' spellCheck={false} disabled={readOnly} onChange={(e) => set("keys", e.target.value)} />
             </label>
             <div className="field-grid">
               <label className="field grow">
                 <span>
                   Name <span className="dim">(optional)</span>
                 </span>
-                <input type="text" className="mono" value={form.name} placeholder="Chosen by the server" spellCheck={false} disabled={readOnly} onChange={(e) => set("name", e.target.value)} />
+                <TextInput type="text" className="mono" value={form.name} placeholder="Chosen by the server" spellCheck={false} disabled={readOnly} onChange={(e) => set("name", e.target.value)} />
               </label>
               <label className="field narrow">
                 Expire after (s)
-                <input type="text" inputMode="numeric" className="mono" value={form.ttl} placeholder="Never" disabled={readOnly} aria-invalid={ttlBad} onChange={(e) => set("ttl", e.target.value)} />
+                <TextInput type="text" inputMode="numeric" className="mono" value={form.ttl} placeholder="Never" disabled={readOnly} aria-invalid={ttlBad} onChange={(e) => set("ttl", e.target.value)} />
               </label>
             </div>
             <label className="field">
               <span>
                 Partial filter <span className="dim">(optional)</span>
               </span>
-              <input type="text" className="mono" value={form.partial} placeholder='{ "status": "active" }' spellCheck={false} disabled={readOnly} onChange={(e) => set("partial", e.target.value)} />
+              <TextInput type="text" className="mono" value={form.partial} placeholder='{ "status": "active" }' spellCheck={false} disabled={readOnly} onChange={(e) => set("partial", e.target.value)} />
             </label>
             <div className="index-checks">
               <label className="check">
@@ -196,16 +197,16 @@ export function IndexesDialog({ conn, database, collection, readOnly, onClose }:
               </div>
             )}
             <div className="index-submit">
-              <button type="submit" className="btn primary" disabled={busy || readOnly || ttlBad || form.keys.trim() === ""}>
+              <Button type="submit" variant="primary" disabled={busy || readOnly || ttlBad || form.keys.trim() === ""}>
                 {busy ? "Working…" : "Create index"}
-              </button>
+              </Button>
             </div>
           </form>
         </div>
         <div className="dialog-foot">
-          <button type="button" className="btn" disabled={busy} onClick={onClose}>
+          <Button type="button" disabled={busy} onClick={onClose}>
             Close
-          </button>
+          </Button>
         </div>
       </div>
       {dropping && <ConfirmDialog title="Drop this index?" message={`Queries that rely on ${dropping} will get slower, and a unique index stops enforcing its rule. You can build it again, which takes time on a large collection.`} confirmLabel="Drop index" onCancel={() => setDropping(null)} onConfirm={() => void drop(dropping)} />}

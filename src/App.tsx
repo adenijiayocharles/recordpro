@@ -15,6 +15,7 @@ import { defaultSchema } from "./lib/defaultSchema";
 import { Welcome } from "./components/Welcome";
 import { api, blankConfig, errorMessage, type ConnectionConfig, type HistoryEntry, type Opened, type Secrets } from "./lib/api";
 import type { Conn, Status, Tab, TableViewMode } from "./lib/types";
+import { Button } from "./components/ui";
 
 // Screens that are not needed to start working load when they are first opened.
 const ConsoleView = lazy(() => import("./components/ConsoleView").then((m) => ({ default: m.ConsoleView })));
@@ -515,9 +516,9 @@ export default function App() {
               <strong>{sqlConn || !activeConn ? "Open a table or a console" : activeConn.config.driver === "redis" ? "Open a key group" : "Open a collection"}</strong>
               <span>{sqlConn || !activeConn ? "Pick a table in the Database Explorer, or write SQL in a console." : activeConn.config.driver === "redis" ? "Pick a key group in the Database Explorer to browse its keys." : "Pick a collection in the Database Explorer."}</span>
               {sqlConn && (
-                <button type="button" className="btn" onClick={() => openConsole(sqlConn, "", false)}>
+                <Button type="button" onClick={() => openConsole(sqlConn, "", false)}>
                   Open query console
-                </button>
+                </Button>
               )}
             </div>
           )}

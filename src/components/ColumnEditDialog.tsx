@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import type { Change } from "../lib/api";
 import { Icon, PATHS } from "./Icon";
+import { Button, TextInput } from "./ui";
 
 interface Props {
   mode: "rename" | "type";
@@ -44,23 +45,23 @@ export function ColumnEditDialog({ mode, column, currentType, onCancel, onAdd }:
         <div className="sm-body">
           <label className="field">
             {mode === "rename" ? "New name" : "New type"}
-            <input type="text" className="mono" autoFocus value={value} onChange={(e) => setValue(e.target.value)} />
+            <TextInput type="text" className="mono" autoFocus value={value} onChange={(e) => setValue(e.target.value)} />
           </label>
           {mode === "type" && (
             <label className="field">
               USING expression (optional)
-              <input type="text" className="mono" value={using} onChange={(e) => setUsing(e.target.value)} placeholder={`${column}::${v || "type"}`} />
+              <TextInput type="text" className="mono" value={using} onChange={(e) => setUsing(e.target.value)} placeholder={`${column}::${v || "type"}`} />
               <span className="field-note">How to convert the existing values. PostgreSQL needs it when there is no automatic conversion.</span>
             </label>
           )}
         </div>
         <div className="dialog-foot">
-          <button type="button" className="btn" onClick={onCancel}>
+          <Button type="button" onClick={onCancel}>
             Cancel
-          </button>
-          <button type="submit" className="btn primary" disabled={!ready}>
+          </Button>
+          <Button type="submit" variant="primary" disabled={!ready}>
             Add to pending changes
-          </button>
+          </Button>
         </div>
       </form>
     </div>

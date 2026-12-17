@@ -4,6 +4,7 @@ import { REDIS_KINDS, formatLength, formatTtl, kindColor, kindLabel, prettyText 
 import { formatBytes } from "../lib/schemaTools";
 import { Icon, PATHS } from "./Icon";
 import type { Conn, Status } from "../lib/types";
+import { Button, TextInput } from "./ui";
 
 interface Props {
   conn: Conn;
@@ -108,11 +109,11 @@ export function RedisView({ conn, db, pattern: initial, active, onStatus }: Prop
         <form className="redis-search" onSubmit={submit}>
           <label className="redis-pattern">
             <Icon d={PATHS.search} size={14} />
-            <input type="text" aria-label="Key pattern" value={typed} spellCheck={false} placeholder="*" onChange={(e) => setTyped(e.target.value)} />
+            <TextInput type="text" aria-label="Key pattern" value={typed} spellCheck={false} placeholder="*" onChange={(e) => setTyped(e.target.value)} />
           </label>
-          <button type="submit" className="btn primary" disabled={loading}>
+          <Button type="submit" variant="primary" disabled={loading}>
             Scan
-          </button>
+          </Button>
         </form>
         <div className="redis-chips" role="group" aria-label="Key type">
           {[null, ...REDIS_KINDS].map((k) => (
@@ -171,15 +172,15 @@ export function RedisView({ conn, db, pattern: initial, active, onStatus }: Prop
               </span>
               <h1>{detail.name}</h1>
               <div className="grow" />
-              <button type="button" className="btn primary small" disabled title={NEXT_STEP}>
+              <Button type="button" variant="primary" disabled title={NEXT_STEP}>
                 Edit value
-              </button>
-              <button type="button" className="btn small" disabled title={NEXT_STEP}>
+              </Button>
+              <Button type="button" disabled title={NEXT_STEP}>
                 Rename
-              </button>
-              <button type="button" className="btn small danger" disabled title={NEXT_STEP}>
+              </Button>
+              <Button type="button" variant="danger" disabled title={NEXT_STEP}>
                 Delete
-              </button>
+              </Button>
             </div>
             <dl className="redis-meta">
               <div>
@@ -237,12 +238,12 @@ export function RedisView({ conn, db, pattern: initial, active, onStatus }: Prop
                     </span>
                     {pageable && (
                       <>
-                        <button type="button" className="btn small" disabled={offset === 0} onClick={() => void open(detail.name, Math.max(0, offset - PAGE))}>
+                        <Button type="button" disabled={offset === 0} onClick={() => void open(detail.name, Math.max(0, offset - PAGE))}>
                           Previous
-                        </button>
-                        <button type="button" className="btn small" disabled={!detail.value.truncated} onClick={() => void open(detail.name, offset + PAGE)}>
+                        </Button>
+                        <Button type="button" disabled={!detail.value.truncated} onClick={() => void open(detail.name, offset + PAGE)}>
                           Next
-                        </button>
+                        </Button>
                       </>
                     )}
                   </div>

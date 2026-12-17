@@ -5,6 +5,7 @@ import { autoMatch, statusOf, type Row } from "../lib/importMatch";
 import { Icon, PATHS } from "./Icon";
 import { SqlPreview } from "./SqlPreview";
 import type { Conn } from "../lib/types";
+import { Button, Select, TextInput } from "./ui";
 
 interface Props {
   conn: Conn;
@@ -175,21 +176,21 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
               <label className="field">
                 CSV file
                 <span className="export-path">
-                  <input type="text" className="mono" autoFocus value={path} placeholder="~/Downloads/new_customers.csv" onChange={(e) => setPath(e.target.value)} onKeyDown={(e) => e.key === "Enter" && path.trim() && void toStep2()} />
-                  <button type="button" className="btn" onClick={() => void browse()}>
+                  <TextInput type="text" className="mono" autoFocus value={path} placeholder="~/Downloads/new_customers.csv" onChange={(e) => setPath(e.target.value)} onKeyDown={(e) => e.key === "Enter" && path.trim() && void toStep2()} />
+                  <Button type="button" onClick={() => void browse()}>
                     Browse…
-                  </button>
+                  </Button>
                 </span>
               </label>
               <label className="field narrow-field">
                 Import into
-                <select value={target} onChange={(e) => setTarget(e.target.value)}>
+                <Select value={target} onChange={(e) => setTarget(e.target.value)}>
                   {tables.map((t) => (
                     <option key={t.name} value={t.name}>
                       {driver === "sqlite" ? t.name : `${schema}.${t.name}`}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
               <p className="dim">The first row of the file is read as column names. Files up to 64 MB and 50,000 rows.</p>
             </>
@@ -203,7 +204,7 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
                 <div className="grow" />
                 <label className="inline-field">
                   Delimiter
-                  <select
+                  <Select
                     value={delimiter}
                     onChange={(e) => {
                       setDelimiter(e.target.value);
@@ -215,17 +216,17 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
                         {d.label}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </label>
                 <label className="inline-field">
                   Import into
-                  <select value={target} onChange={(e) => changeTarget(e.target.value)}>
+                  <Select value={target} onChange={(e) => changeTarget(e.target.value)}>
                     {tables.map((t) => (
                       <option key={t.name} value={t.name}>
                         {driver === "sqlite" ? t.name : `${schema}.${t.name}`}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </label>
               </div>
               <table className="t import-map">
@@ -250,23 +251,23 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
                         <td className="mono dim">{info.sample[0]?.[r.index] ?? ""}</td>
                         <td aria-hidden="true">→</td>
                         <td>
-                          <select aria-label={`Table column for ${r.header}`} value={r.column ?? ""} onChange={(e) => setRow(i, { column: e.target.value || null, cleanNumber: false, dateFormat: null })}>
+                          <Select aria-label={`Table column for ${r.header}`} value={r.column ?? ""} onChange={(e) => setRow(i, { column: e.target.value || null, cleanNumber: false, dateFormat: null })}>
                             <option value="">Skip this column</option>
                             {columns.map((c) => (
                               <option key={c.name} value={c.name}>
                                 {c.name}
                               </option>
                             ))}
-                          </select>
+                          </Select>
                         </td>
                         <td className="mono dim">{type ?? ""}</td>
                         <td>
-                          <select aria-label={`Clean-up for ${r.header}`} value={clean(r)} disabled={r.column === null} onChange={(e) => setClean(i, e.target.value)}>
+                          <Select aria-label={`Clean-up for ${r.header}`} value={clean(r)} disabled={r.column === null} onChange={(e) => setClean(i, e.target.value)}>
                             <option value="none">None</option>
                             <option value="number">Strip £ $ € and separators</option>
                             <option value="dmy">Date DD/MM/YYYY</option>
                             <option value="mdy">Date MM/DD/YYYY</option>
-                          </select>
+                          </Select>
                         </td>
                         <td>
                           <span className={"import-status " + st.tone}>{st.text}</span>
@@ -322,30 +323,30 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
           <span className="dim">{step === 2 ? `${matched} of ${rows.length} columns matched` : ""}</span>
           <div className="grow" />
           {imported !== null ? (
-            <button type="button" className="btn primary" onClick={onClose}>
+            <Button type="button" variant="primary" onClick={onClose}>
               Close
-            </button>
+            </Button>
           ) : (
             <>
               {step > 1 && (
-                <button type="button" className="btn" disabled={busy} onClick={() => setStep((s) => (s - 1) as 1 | 2)}>
+                <Button type="button" disabled={busy} onClick={() => setStep((s) => (s - 1) as 1 | 2)}>
                   Back
-                </button>
+                </Button>
               )}
               {step === 1 && (
-                <button type="button" className="btn primary" disabled={busy || !path.trim()} onClick={() => void toStep2()}>
+                <Button type="button" variant="primary" disabled={busy || !path.trim()} onClick={() => void toStep2()}>
                   {busy ? "Reading…" : "Next: match columns"}
-                </button>
+                </Button>
               )}
               {step === 2 && (
-                <button type="button" className="btn primary" disabled={busy || matched === 0 || !!duplicate} onClick={() => void toStep3()}>
+                <Button type="button" variant="primary" disabled={busy || matched === 0 || !!duplicate} onClick={() => void toStep3()}>
                   Next: review
-                </button>
+                </Button>
               )}
               {step === 3 && (
-                <button type="button" className="btn primary" disabled={busy || !sample || sample.problems.length > 0 || sample.rows === 0} onClick={() => void run()}>
+                <Button type="button" variant="primary" disabled={busy || !sample || sample.problems.length > 0 || sample.rows === 0} onClick={() => void run()}>
                   {busy ? "Importing…" : `Import ${fmt(sample?.rows ?? 0)} ${sample?.rows === 1 ? "row" : "rows"}`}
-                </button>
+                </Button>
               )}
             </>
           )}

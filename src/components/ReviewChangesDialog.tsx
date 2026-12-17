@@ -3,6 +3,7 @@ import { errorMessage, type ApplyReport, type CurrentRow, type Planned } from ".
 import { Icon, PATHS } from "./Icon";
 import { SqlPreview } from "./SqlPreview";
 import type { Conn } from "../lib/types";
+import { Button } from "./ui";
 
 export interface Badge {
   text: string;
@@ -248,12 +249,12 @@ export function ReviewChangesDialog<T extends object>({ conn, subject, changes, 
             {count} of {changes.length} {changes.length === 1 ? noun : `${noun}s`} selected
           </span>
           <div className="grow" />
-          <button type="button" className="btn" disabled={applying} onClick={onBack}>
+          <Button type="button" disabled={applying} onClick={onBack}>
             Back to editing
-          </button>
-          <button ref={applyRef} type="button" className="btn primary" disabled={!canApply} onClick={() => void apply()}>
+          </Button>
+          <Button ref={applyRef} type="button" variant="primary" disabled={!canApply} onClick={() => void apply()}>
             {applying ? "Applying…" : `Apply ${count} ${count === 1 ? noun : `${noun}s`}`}
-          </button>
+          </Button>
         </div>
       </div>
     </div>

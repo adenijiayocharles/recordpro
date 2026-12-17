@@ -3,6 +3,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, type Cell, type Destination, type ExportFormat, type ExportOptions, type ExportOutcome } from "../lib/api";
 import { Icon, PATHS } from "./Icon";
 import type { Conn } from "../lib/types";
+import { Button, Select, TextInput } from "./ui";
 
 export type ExportSource =
   | { kind: "table"; schema: string; table: string; columns: string[] }
@@ -166,38 +167,38 @@ export function ExportDialog({ conn, source, onClose }: Props) {
               {format === "csv" && (
                 <label className="field">
                   Delimiter
-                  <select value={delimiter} onChange={(e) => setDelimiter(e.target.value)}>
+                  <Select value={delimiter} onChange={(e) => setDelimiter(e.target.value)}>
                     <option value=",">Comma ,</option>
                     <option value=";">Semicolon ;</option>
                     <option value="|">Pipe |</option>
-                  </select>
+                  </Select>
                 </label>
               )}
               {delimited && (
                 <label className="field">
                   Quote values
-                  <select value={quoting} onChange={(e) => setQuoting(e.target.value as ExportOptions["quoting"])}>
+                  <Select value={quoting} onChange={(e) => setQuoting(e.target.value as ExportOptions["quoting"])}>
                     <option value="when_needed">When needed</option>
                     <option value="always">Always</option>
                     <option value="never">Never</option>
-                  </select>
+                  </Select>
                 </label>
               )}
               {(delimited || format === "markdown") && (
                 <label className="field">
                   Write NULL as
-                  <input type="text" value={nullText} placeholder="(empty)" onChange={(e) => setNullText(e.target.value)} />
+                  <TextInput type="text" value={nullText} placeholder="(empty)" onChange={(e) => setNullText(e.target.value)} />
                 </label>
               )}
             </div>
             <div className="field-grid three">
               <label className="field">
                 Encoding
-                <select value={encoding} onChange={(e) => setEncoding(e.target.value as ExportOptions["encoding"])} disabled={dest === "clipboard"}>
+                <Select value={encoding} onChange={(e) => setEncoding(e.target.value as ExportOptions["encoding"])} disabled={dest === "clipboard"}>
                   <option value="utf8">UTF-8</option>
                   <option value="utf8_bom">UTF-8 with BOM</option>
                   <option value="latin1">Latin-1</option>
-                </select>
+                </Select>
               </label>
             </div>
             {(delimited || format === "markdown") && (
@@ -218,7 +219,7 @@ export function ExportDialog({ conn, source, onClose }: Props) {
               </div>
               {dest === "file" && (
                 <div className="export-path">
-                  <input
+                  <TextInput
                     type="text"
                     className="mono"
                     aria-label="File path"
@@ -230,9 +231,9 @@ export function ExportDialog({ conn, source, onClose }: Props) {
                       setExisting(false);
                     }}
                   />
-                  <button type="button" className="btn" onClick={() => void browse()}>
+                  <Button type="button" onClick={() => void browse()}>
                     Browse…
-                  </button>
+                  </Button>
                 </div>
               )}
               {existing && (
@@ -267,12 +268,12 @@ export function ExportDialog({ conn, source, onClose }: Props) {
           </div>
         </div>
         <div className="dialog-foot">
-          <button type="button" className="btn" disabled={busy} onClick={onClose}>
+          <Button type="button" disabled={busy} onClick={onClose}>
             {done ? "Close" : "Cancel"}
-          </button>
-          <button type="button" className="btn primary" disabled={busy || total === undefined || (dest === "file" && existing && !overwrite)} onClick={() => void run()}>
+          </Button>
+          <Button type="button" variant="primary" disabled={busy || total === undefined || (dest === "file" && existing && !overwrite)} onClick={() => void run()}>
             {busy ? "Exporting…" : `Export ${rowsLabel}`}
-          </button>
+          </Button>
         </div>
       </div>
     </div>

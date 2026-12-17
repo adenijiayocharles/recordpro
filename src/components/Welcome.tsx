@@ -2,6 +2,7 @@ import { Icon, PATHS } from "./Icon";
 import { Logo } from "./Header";
 import type { ConnectionConfig } from "../lib/api";
 import { DRIVER_LABEL, connDetail } from "../lib/types";
+import { Button } from "./ui";
 
 interface Props {
   saved: ConnectionConfig[];
@@ -79,9 +80,9 @@ export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSam
                   <span className="recent-path" title={connDetail(c)}>
                     {DRIVER_LABEL[c.driver]} · {c.driver === "sqlite" ? (c.file ?? "") : connDetail(c)}
                   </span>
-                  <button type="button" className="btn small" disabled={busy} onClick={() => onOpenSaved(c)}>
+                  <Button type="button" disabled={busy} onClick={() => onOpenSaved(c)}>
                     Open
-                  </button>
+                  </Button>
                   <button type="button" className="icon-btn small" aria-label={`Remove ${c.name}`} onClick={() => onRemove(c)}>
                     <Icon d={PATHS.close} size={14} />
                   </button>

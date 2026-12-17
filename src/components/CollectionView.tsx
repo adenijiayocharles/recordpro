@@ -8,6 +8,7 @@ import { DocumentDialog } from "./DocumentDialog";
 import { Icon, PATHS } from "./Icon";
 import { IndexesDialog } from "./IndexesDialog";
 import type { Conn, Status } from "../lib/types";
+import { Button, TextInput } from "./ui";
 
 type View = "tree" | "table" | "json";
 
@@ -176,7 +177,7 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
   const box = (key: keyof typeof DEFAULTS, label: string, placeholder: string) => (
     <label className={"find-box find-" + key}>
       <span className="section-label">{label}</span>
-      <input type="text" className="mono" value={form[key]} placeholder={placeholder} spellCheck={false} autoComplete="off" onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))} />
+      <TextInput type="text" className="mono" value={form[key]} placeholder={placeholder} spellCheck={false} autoComplete="off" onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))} />
     </label>
   );
 
@@ -192,18 +193,18 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
         </h1>
         {mode === "find" && result && result.matched !== null && <span className="pill grey">{result.matched.toLocaleString()} match</span>}
         <span className="spacer" />
-        <button type="button" className="btn primary" disabled={readOnly} title={readOnly ? READ_ONLY : undefined} onClick={() => setInserting(true)}>
+        <Button type="button" variant="primary" disabled={readOnly} title={readOnly ? READ_ONLY : undefined} onClick={() => setInserting(true)}>
           Insert document
-        </button>
+        </Button>
         <button type="button" className={"btn" + (mode === "aggregate" ? " active" : "")} aria-pressed={mode === "aggregate"} onClick={() => switchMode(mode === "aggregate" ? "find" : "aggregate")}>
           Aggregate
         </button>
-        <button type="button" className="btn" onClick={() => setShowIndexes(true)}>
+        <Button type="button" onClick={() => setShowIndexes(true)}>
           Indexes
-        </button>
-        <button type="button" className="btn" onClick={() => setExporting(true)}>
+        </Button>
+        <Button type="button" onClick={() => setExporting(true)}>
           Export
-        </button>
+        </Button>
       </div>
 
       {mode === "aggregate" && (
@@ -231,12 +232,12 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
             />
           </label>
           <div className="agg-actions">
-            <button type="submit" className="btn primary" disabled={running}>
+            <Button type="submit" variant="primary" disabled={running}>
               {running ? "Running…" : "Run"}
-            </button>
-            <button type="button" className="btn" onClick={() => setPipeline(NEW_PIPELINE)}>
+            </Button>
+            <Button type="button" onClick={() => setPipeline(NEW_PIPELINE)}>
               Reset
-            </button>
+            </Button>
             <span className="dim">Reads only: $out and $merge are not run. ⌘↵ runs it.</span>
           </div>
         </form>
@@ -254,19 +255,18 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
         {box("sort", "Sort", '{ "created_at": -1 }')}
         {box("project", "Project", "{ }")}
         {box("limit", "Limit", "25")}
-        <button type="submit" className="btn primary">
+        <Button type="submit" variant="primary">
           {running ? "Finding…" : "Find"}
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
-          className="btn"
           onClick={() => {
             setForm(DEFAULTS);
             void find(DEFAULTS);
           }}
         >
           Reset
-        </button>
+        </Button>
       </form>
 
       <div className="doc-toolbar">
@@ -322,17 +322,17 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
                     {count} field{count === 1 ? "" : "s"}
                   </span>
                   {mode === "find" && (
-                    <button type="button" className="btn small" disabled={editBlock !== null || idText(doc) === null} title={editBlock ?? (idText(doc) === null ? "This document has no _id to find it by" : undefined)} onClick={() => setEditing(doc)}>
+                    <Button type="button" disabled={editBlock !== null || idText(doc) === null} title={editBlock ?? (idText(doc) === null ? "This document has no _id to find it by" : undefined)} onClick={() => setEditing(doc)}>
                       Edit
-                    </button>
+                    </Button>
                   )}
-                  <button type="button" className="btn small" onClick={() => copy(doc)}>
+                  <Button type="button" onClick={() => copy(doc)}>
                     Copy
-                  </button>
+                  </Button>
                   {mode === "find" && (
-                    <button type="button" className="btn small danger" disabled={editBlock !== null || idText(doc) === null} title={editBlock ?? (idText(doc) === null ? "This document has no _id to find it by" : undefined)} onClick={() => setDeleting(doc)}>
+                    <Button type="button" variant="danger" disabled={editBlock !== null || idText(doc) === null} title={editBlock ?? (idText(doc) === null ? "This document has no _id to find it by" : undefined)} onClick={() => setDeleting(doc)}>
                       Delete
-                    </button>
+                    </Button>
                   )}
                 </div>
                 {expanded && (

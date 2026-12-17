@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage, type HistoryEntry } from "../lib/api";
 import type { Conn } from "../lib/types";
+import { Button, TextInput } from "./ui";
 
 interface Props {
   conns: Conn[];
@@ -59,7 +60,7 @@ export function HistoryView({ conns, active, onOpen }: Props) {
   return (
     <div className="history">
       <div className="history-list">
-        <input
+        <TextInput
           type="search"
           className="filter"
           aria-label="Search history"
@@ -118,12 +119,12 @@ export function HistoryView({ conns, active, onOpen }: Props) {
               </>
             )}
             <div className="history-actions">
-              <button type="button" className="btn" disabled={!target} title={target ? undefined : `Connect to ${selected.connection} first`} onClick={() => onOpen(selected, false)}>
+              <Button type="button" disabled={!target} title={target ? undefined : `Connect to ${selected.connection} first`} onClick={() => onOpen(selected, false)}>
                 Open in editor
-              </button>
-              <button type="button" className="btn primary" disabled={!target} title={target ? undefined : `Connect to ${selected.connection} first`} onClick={() => onOpen(selected, true)}>
+              </Button>
+              <Button type="button" variant="primary" disabled={!target} title={target ? undefined : `Connect to ${selected.connection} first`} onClick={() => onOpen(selected, true)}>
                 Run
-              </button>
+              </Button>
             </div>
           </>
         ) : (
@@ -137,17 +138,17 @@ export function HistoryView({ conns, active, onOpen }: Props) {
           {confirmClear ? (
             <span className="confirm">
               Delete all history?
-              <button type="button" className="btn small danger" onClick={clear}>
+              <Button type="button" variant="danger" onClick={clear}>
                 Delete
-              </button>
-              <button type="button" className="btn small" onClick={() => setConfirmClear(false)}>
+              </Button>
+              <Button type="button" onClick={() => setConfirmClear(false)}>
                 Keep
-              </button>
+              </Button>
             </span>
           ) : (
-            <button type="button" className="btn small" disabled={entries.length === 0 && !search} onClick={() => setConfirmClear(true)}>
+            <Button type="button" disabled={entries.length === 0 && !search} onClick={() => setConfirmClear(true)}>
               Clear history
-            </button>
+            </Button>
           )}
         </div>
       </div>
