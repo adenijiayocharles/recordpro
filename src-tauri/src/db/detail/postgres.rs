@@ -461,7 +461,7 @@ fn serial_form(data_type: &str, default: &Option<String>) -> (String, Option<Str
 }
 
 fn literal(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+    crate::db::quote::literal(crate::config::Driver::Postgres, s)
 }
 
 async fn comments(pool: &PgPool, rel: &Rel, name: &str, out: &mut String) -> AppResult<()> {

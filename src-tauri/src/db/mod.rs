@@ -8,6 +8,7 @@ pub mod mongo;
 pub mod mysql;
 pub mod postgres;
 pub mod query_error;
+pub mod quote;
 pub mod redis_console;
 pub mod redisdb;
 pub mod sample;

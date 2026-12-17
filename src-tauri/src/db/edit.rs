@@ -5,8 +5,9 @@
 
 use serde::Deserialize;
 
-use super::change::{Planned, check_name, invalid, literal, q, qualified};
+use super::change::{Planned, check_name, invalid};
 use super::detail::{ColumnDetail, TableDetail};
+use super::quote::{literal, q, qualified};
 use crate::config::Driver;
 use crate::error::AppResult;
 

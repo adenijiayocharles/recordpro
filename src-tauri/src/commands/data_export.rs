@@ -73,7 +73,7 @@ pub async fn export_table(
         options.clone(),
         columns,
         driver,
-        crate::db::change::qualified(driver, &schema, &table),
+        crate::db::quote::qualified(driver, &schema, &table),
     )?;
     const CHUNK: usize = 1000;
     match &to {
@@ -142,7 +142,7 @@ pub async fn export_rows(
         options.clone(),
         columns,
         driver,
-        crate::db::change::q(driver, &name),
+        crate::db::quote::q(driver, &name),
     )?;
     let mut text = exporter.begin();
     text.push_str(&exporter.rows(&rows));

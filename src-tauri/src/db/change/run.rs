@@ -1,0 +1,121 @@
+use super::*;
+
+// ---- running them ----
+
+fn outcomes(planned: &[Planned]) -> Vec<StatementOutcome> {
+    planned
+        .iter()
+        .map(|p| StatementOutcome {
+            sql: p.sql.clone(),
+            ran: false,
+            error: None,
+        })
+        .collect()
+}
+
+macro_rules! run_on {
+    ($pool:expr, $planned:expr, $one_tx:expr, $begin:expr, $mysql:expr) => {{
+        let planned: &[Planned] = $planned;
+        let mut report = ApplyReport {
+            statements: outcomes(planned),
+            committed: false,
+            rolled_back: false,
+            note: None,
+        };
+        let mut conn = $pool.acquire().await?;
+        if $one_tx {
+            sqlx::raw_sql($begin).execute(&mut *conn).await?;
+        }
+        let mut failed = false;
+        for (i, p) in planned.iter().enumerate() {
+            match sqlx::raw_sql(AssertSqlSafe(p.sql.clone()))
+                .execute(&mut *conn)
+                .await
+            {
+                Ok(done) => {
+                    match crate::db::edit::row_count_problem(&p.label, done.rows_affected(), $mysql)
+                    {
+                        None => report.statements[i].ran = true,
+                        Some(problem) => {
+                            report.statements[i].error = Some(problem);
+                            failed = true;
+                            break;
+                        }
+                    }
+                }
+                Err(e) => {
+                    report.statements[i].error = Some(e.to_string());
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if $one_tx {
+            if failed {
+                let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
+                report.rolled_back = true;
+                for s in &mut report.statements {
+                    s.ran = false;
+                }
+            } else {
+                sqlx::raw_sql("COMMIT").execute(&mut *conn).await?;
+                report.committed = true;
+            }
+        } else {
+            report.committed = !failed;
+        }
+        report
+    }};
+}
+
+pub async fn apply_pg(pool: &PgPool, planned: &[Planned], one_tx: bool) -> AppResult<ApplyReport> {
+    if one_tx && planned.iter().any(|p| p.no_transaction) {
+        return invalid(
+            "CREATE INDEX CONCURRENTLY cannot run inside a transaction. Turn off \"Run as one transaction\" or drop CONCURRENTLY.",
+        );
+    }
+    Ok(run_on!(pool, planned, one_tx, "BEGIN", false))
+}
+
+pub async fn apply_sqlite(
+    pool: &SqlitePool,
+    planned: &[Planned],
+    one_tx: bool,
+) -> AppResult<ApplyReport> {
+    Ok(run_on!(pool, planned, one_tx, "BEGIN", false))
+}
+
+/// MySQL commits every ALTER and CREATE INDEX as it runs, so a transaction
+/// would not undo those: they run one by one and the report says so. Row edits
+/// (InnoDB) do run in a transaction when asked.
+pub async fn apply_mysql(
+    pool: &MySqlPool,
+    planned: &[Planned],
+    one_tx: bool,
+) -> AppResult<ApplyReport> {
+    let only_rows = planned
+        .iter()
+        .all(|p| matches!(p.label.as_str(), "UPDATE" | "INSERT" | "DELETE"));
+    let mut report = run_on!(
+        pool,
+        planned,
+        one_tx && only_rows,
+        "START TRANSACTION",
+        true
+    );
+    if one_tx && !only_rows && planned.len() > 1 {
+        report.note = Some("MySQL commits each statement on its own, so statements that ran before a failure stay applied.".into());
+    }
+    Ok(report)
+}
+
+impl crate::db::Db {
+    pub async fn apply_planned(&self, planned: &[Planned], one_tx: bool) -> AppResult<ApplyReport> {
+        match self {
+            crate::db::Db::Sqlite(p) => apply_sqlite(p, planned, one_tx).await,
+            crate::db::Db::Postgres(p) => apply_pg(p, planned, one_tx).await,
+            crate::db::Db::MySql(p) => apply_mysql(p, planned, one_tx).await,
+            crate::db::Db::Mongo(_) | crate::db::Db::Redis(_) => Err(crate::db::not_sql()),
+        }
+    }
+}

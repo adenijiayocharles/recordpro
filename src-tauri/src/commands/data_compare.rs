@@ -115,7 +115,7 @@ pub async fn compare_tables(
             &diff,
             &key,
             driver,
-            &compare::quoted_table(driver, &side.schema, &side.table),
+            &crate::db::quote::qualified(driver, &side.schema, &side.table),
             target,
             &label,
         )
