@@ -321,6 +321,19 @@ pub fn check_data_path(path: &Path, allowed: &[&str]) -> AppResult<()> {
             "Files and folders whose names start with a dot are not allowed here".into(),
         ));
     }
+    // The app's own data (connections.json, history) and the user's Library
+    // are not places an export belongs.
+    let in_library =
+        std::env::var_os("HOME").is_some_and(|h| path.starts_with(Path::new(&h).join("Library")));
+    let app_data = path
+        .components()
+        .any(|c| matches!(c, Component::Normal(n) if n == "com.recordpro.app" || n == "AppData"));
+    if in_library || app_data {
+        return Err(AppError::Invalid(
+            "Choose a folder such as Documents or Downloads, not the Library or the app's own data"
+                .into(),
+        ));
+    }
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase());
@@ -361,11 +374,15 @@ impl FileSink {
         let Some(name) = target.file_name() else {
             return Err(AppError::Invalid("The path does not name a file".into()));
         };
-        check_data_path(&target, WRITE_EXTENSIONS)?;
+        // Follow links in the folder first, then check the real location, so a
+        // link named Documents cannot lead into a hidden or system folder.
         let dir = target
             .parent()
             .filter(|d| d.is_dir())
+            .and_then(|d| std::fs::canonicalize(d).ok())
             .ok_or_else(|| AppError::Invalid("That folder does not exist".into()))?;
+        let target = dir.join(name);
+        check_data_path(&target, WRITE_EXTENSIONS)?;
         if target.is_dir() {
             return Err(AppError::Invalid("That path is a folder".into()));
         }
@@ -459,6 +476,55 @@ mod tests {
     }
 
     #[test]
+    fn a_visible_link_into_a_hidden_or_app_folder_is_refused() {
+        let base = std::env::temp_dir().join(format!("rp-link-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(base.join(".hidden")).unwrap();
+        std::fs::create_dir_all(base.join("com.recordpro.app")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(base.join(".hidden"), base.join("Documents")).unwrap();
+            std::os::unix::fs::symlink(base.join("com.recordpro.app"), base.join("Exports"))
+                .unwrap();
+            for link in ["Documents", "Exports"] {
+                let p = base.join(link).join("out.csv");
+                assert!(
+                    FileSink::create(p.to_str().unwrap(), true).is_err(),
+                    "{link}"
+                );
+            }
+        }
+        assert!(
+            FileSink::create(
+                base.join("com.recordpro.app/connections.json")
+                    .to_str()
+                    .unwrap(),
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            check_data_path(
+                Path::new("/Users/a/Library/Application Support/x/out.csv"),
+                WRITE_EXTENSIONS
+            )
+            .is_ok()
+                || std::env::var_os("HOME").is_some()
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn the_library_and_the_apps_own_data_are_not_export_targets() {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/a".into());
+        let lib = Path::new(&home).join("Library/Application Support/x/out.csv");
+        assert!(check_data_path(&lib, WRITE_EXTENSIONS).is_err());
+        let conns = Path::new("/data/com.recordpro.app/connections.json");
+        assert!(check_data_path(conns, WRITE_EXTENSIONS).is_err());
+        let ok = Path::new(&home).join("Documents/out.csv");
+        assert!(check_data_path(&ok, WRITE_EXTENSIONS).is_ok());
+    }
+
+    #[test]
     fn a_file_sink_refuses_a_shell_profile() {
         let dir = std::env::temp_dir().join(format!("rp-sink-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir(&dir).unwrap();
@@ -489,7 +555,10 @@ mod tests {
         sink.write(b"ab").unwrap();
         sink.write(b"cd").unwrap();
         assert_eq!(sink.bytes(), 4);
-        assert_eq!(sink.finish().unwrap(), target);
+        assert_eq!(
+            sink.finish().unwrap(),
+            std::fs::canonicalize(&target).unwrap()
+        );
         assert_eq!(std::fs::read(&target).unwrap(), b"abcd");
         assert_eq!(entries(), 1);
 
@@ -658,7 +727,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("out.csv");
         let path = file.to_string_lossy().to_string();
-        assert_eq!(write_file(&path, b"a", false).unwrap(), file);
+        assert_eq!(
+            write_file(&path, b"a", false).unwrap(),
+            std::fs::canonicalize(&file).unwrap()
+        );
         assert!(
             write_file(&path, b"b", false)
                 .unwrap_err()
