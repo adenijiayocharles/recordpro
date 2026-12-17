@@ -33,6 +33,8 @@ pub struct Mongo {
     /// The one database to show; empty shows every database the login can list.
     database: String,
     query_timeout: Duration,
+    /// Refuses every write: documents and indexes.
+    read_only: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -61,6 +63,66 @@ pub struct FindResult {
     pub truncated: bool,
     pub elapsed_ms: u64,
 }
+
+/// What an aggregation returned.
+#[derive(Debug, Clone, Serialize)]
+pub struct AggregateResult {
+    pub documents: Vec<Value>,
+    /// More documents were available than the limit allows.
+    pub capped: bool,
+    /// The result was cut off because the documents are large.
+    pub truncated: bool,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct IndexInfo {
+    pub name: String,
+    /// Field and direction (`1`, `-1`) or kind (`text`, `2dsphere`, `hashed`).
+    pub keys: Vec<(String, String)>,
+    pub unique: bool,
+    pub sparse: bool,
+    pub ttl_seconds: Option<u64>,
+    /// Canonical Extended JSON.
+    pub partial_filter: Option<Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct IndexRequest {
+    pub database: String,
+    pub collection: String,
+    /// Extended JSON, such as `{ "user_id": 1, "started_at": -1 }`.
+    pub keys: String,
+    /// Blank lets the server name it.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub unique: bool,
+    #[serde(default)]
+    pub sparse: bool,
+    pub ttl_seconds: Option<u64>,
+    #[serde(default)]
+    pub partial_filter: String,
+}
+
+/// Which documents an export covers.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExportRequest {
+    pub database: String,
+    pub collection: String,
+    #[serde(default)]
+    pub filter: String,
+    #[serde(default)]
+    pub sort: String,
+    #[serde(default)]
+    pub project: String,
+}
+
+/// Most documents one export holds in memory.
+pub const MAX_EXPORT_DOCUMENTS: usize = 100_000;
+const MAX_EXPORT_BYTES: usize = 128 * 1024 * 1024;
+/// Index kinds that are written as text in a key pattern.
+const INDEX_KINDS: [&str; 5] = ["text", "2dsphere", "2d", "hashed", "geoHaystack"];
 
 fn failed(e: mongodb::error::Error) -> AppError {
     // The error's own Display adds labels and internal detail.
@@ -145,7 +207,91 @@ pub async fn connect(
         client,
         database,
         query_timeout: Duration::from_secs(config.advanced.query_timeout_secs.max(1)),
+        read_only: config.advanced.read_only,
     })
+}
+
+/// Parse a document that must be written out, not left blank.
+pub fn parse_required(what: &str, text: &str) -> AppResult<Document> {
+    if text.trim().is_empty() {
+        return Err(AppError::Invalid(format!("{what}: write a document")));
+    }
+    parse_document(what, text)
+}
+
+/// Parse any one value, such as an `_id`.
+fn parse_value(what: &str, text: &str) -> AppResult<Bson> {
+    let invalid = |why: String| AppError::Invalid(format!("{what}: {why}"));
+    let json: Value = serde_json::from_str(text).map_err(|e| invalid(e.to_string()))?;
+    Bson::try_from(json).map_err(|e| invalid(e.to_string()))
+}
+
+/// A stage that writes to a collection. Reading tools do not run these.
+const WRITING_STAGES: [&str; 2] = ["$out", "$merge"];
+
+/// Parse a pipeline: an array of stage documents.
+pub fn parse_pipeline(text: &str) -> AppResult<Vec<Document>> {
+    let invalid = |why: String| AppError::Invalid(format!("Pipeline: {why}"));
+    if text.trim().is_empty() {
+        return Err(invalid("write an array of stages".into()));
+    }
+    let json: Value = serde_json::from_str(text).map_err(|e| invalid(e.to_string()))?;
+    let Value::Array(stages) = json else {
+        return Err(invalid(
+            "write an array, such as [ { \"$match\": { } } ]".into(),
+        ));
+    };
+    let mut pipeline = Vec::with_capacity(stages.len());
+    for (i, stage) in stages.into_iter().enumerate() {
+        if !stage.is_object() {
+            return Err(invalid(format!("stage {} is not a document", i + 1)));
+        }
+        let Bson::Document(d) = Bson::try_from(stage).map_err(|e| invalid(e.to_string()))? else {
+            return Err(invalid(format!("stage {} is not a document", i + 1)));
+        };
+        if let Some(name) = d.keys().find(|k| WRITING_STAGES.contains(&k.as_str())) {
+            return Err(invalid(format!(
+                "{name} writes to a collection, so it is not run here"
+            )));
+        }
+        pipeline.push(d);
+    }
+    Ok(pipeline)
+}
+
+fn index_key_text(v: &Bson) -> String {
+    match v {
+        Bson::Int32(n) => n.to_string(),
+        Bson::Int64(n) => n.to_string(),
+        Bson::Double(n) => n.to_string(),
+        Bson::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// A key pattern must name fields, each with a direction or an index kind.
+fn check_index_keys(keys: &Document) -> AppResult<()> {
+    if keys.is_empty() {
+        return Err(AppError::Invalid(
+            "Keys: name at least one field, such as { \"user_id\": 1 }".into(),
+        ));
+    }
+    for (field, kind) in keys {
+        let ok = match kind {
+            Bson::Int32(n) => *n == 1 || *n == -1,
+            Bson::Int64(n) => *n == 1 || *n == -1,
+            Bson::Double(n) => *n == 1.0 || *n == -1.0,
+            Bson::String(s) => INDEX_KINDS.contains(&s.as_str()),
+            _ => false,
+        };
+        if !ok {
+            return Err(AppError::Invalid(format!(
+                "Keys: {field} must be 1, -1, or one of {}",
+                INDEX_KINDS.join(", ")
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Parse one of the query boxes. Blank is an empty document.
@@ -246,6 +392,249 @@ impl Mongo {
             database,
             schemas,
         })
+    }
+
+    fn writable(&self) -> AppResult<()> {
+        if self.read_only {
+            return Err(AppError::Invalid(
+                "This data source is read-only. Untick Read-only in its settings to change documents or indexes.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The collection to act on. Names go to the driver as values, never into
+    /// text, but a blank or system name is still refused for writes.
+    fn target(&self, database: &str, collection: &str) -> AppResult<mongodb::Collection<Document>> {
+        let bad = database.trim().is_empty()
+            || collection.trim().is_empty()
+            || collection.starts_with("system.")
+            || database.contains('\0')
+            || collection.contains('\0');
+        if bad {
+            return Err(AppError::Invalid("Choose a collection to work on".into()));
+        }
+        Ok(self
+            .client
+            .database(database)
+            .collection::<Document>(collection))
+    }
+
+    /// Add a document. Returns its `_id` as canonical Extended JSON.
+    pub async fn insert(
+        &self,
+        database: &str,
+        collection: &str,
+        document: &str,
+    ) -> AppResult<Value> {
+        self.writable()?;
+        let document = parse_required("Document", document)?;
+        let result = self
+            .target(database, collection)?
+            .insert_one(document)
+            .await
+            .map_err(failed)?;
+        Ok(result.inserted_id.into_canonical_extjson())
+    }
+
+    /// Replace the document whose `_id` is `id` with `document`. The id is
+    /// matched with `$eq`, so a value such as `{ "$ne": null }` is compared as
+    /// it is written and never read as an operator. The `_id`
+    /// cannot change, and the document must still exist.
+    pub async fn replace(
+        &self,
+        database: &str,
+        collection: &str,
+        id: &str,
+        document: &str,
+    ) -> AppResult<()> {
+        self.writable()?;
+        let id = parse_value("_id", id)?;
+        let document = parse_required("Document", document)?;
+        if let Some(new) = document.get("_id")
+            && *new != id
+        {
+            return Err(AppError::Invalid(
+                "The _id of a document cannot be changed. Insert a new document instead.".into(),
+            ));
+        }
+        let result = self
+            .target(database, collection)?
+            .replace_one(doc! { "_id": { "$eq": id } }, document)
+            .await
+            .map_err(failed)?;
+        if result.matched_count != 1 {
+            return Err(AppError::Invalid(
+                "That document no longer exists, so nothing was saved.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Delete the document whose `_id` is `id`.
+    pub async fn delete(&self, database: &str, collection: &str, id: &str) -> AppResult<()> {
+        self.writable()?;
+        let id = parse_value("_id", id)?;
+        let result = self
+            .target(database, collection)?
+            .delete_one(doc! { "_id": { "$eq": id } })
+            .await
+            .map_err(failed)?;
+        if result.deleted_count != 1 {
+            return Err(AppError::Invalid(
+                "That document no longer exists, so nothing was deleted.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn indexes(&self, database: &str, collection: &str) -> AppResult<Vec<IndexInfo>> {
+        let mut cursor = self
+            .client
+            .database(database)
+            .collection::<Document>(collection)
+            .list_indexes()
+            .await
+            .map_err(failed)?;
+        let mut found = Vec::new();
+        while cursor.advance().await.map_err(failed)? {
+            let model = cursor.deserialize_current().map_err(failed)?;
+            let options = model.options.unwrap_or_default();
+            found.push(IndexInfo {
+                name: options.name.unwrap_or_default(),
+                keys: model
+                    .keys
+                    .iter()
+                    .map(|(k, v)| (k.clone(), index_key_text(v)))
+                    .collect(),
+                unique: options.unique.unwrap_or(false),
+                sparse: options.sparse.unwrap_or(false),
+                ttl_seconds: options.expire_after.map(|d| d.as_secs()),
+                partial_filter: options
+                    .partial_filter_expression
+                    .map(|d| Bson::Document(d).into_canonical_extjson()),
+            });
+        }
+        Ok(found)
+    }
+
+    /// Build an index. Returns the name the server gave it.
+    pub async fn create_index(&self, request: &IndexRequest) -> AppResult<String> {
+        self.writable()?;
+        let keys = parse_document("Keys", &request.keys)?;
+        check_index_keys(&keys)?;
+        let partial = parse_document("Partial filter", &request.partial_filter)?;
+        let mut options = mongodb::options::IndexOptions::default();
+        let name = request.name.trim();
+        if !name.is_empty() {
+            options.name = Some(name.to_string());
+        }
+        options.unique = request.unique.then_some(true);
+        options.sparse = request.sparse.then_some(true);
+        options.expire_after = request.ttl_seconds.map(Duration::from_secs);
+        if !partial.is_empty() {
+            options.partial_filter_expression = Some(partial);
+        }
+        let mut model = mongodb::IndexModel::default();
+        model.keys = keys;
+        model.options = Some(options);
+        let created = self
+            .target(&request.database, &request.collection)?
+            .create_index(model)
+            .await
+            .map_err(failed)?;
+        Ok(created.index_name)
+    }
+
+    pub async fn drop_index(&self, database: &str, collection: &str, name: &str) -> AppResult<()> {
+        self.writable()?;
+        if name == "_id_" {
+            return Err(AppError::Invalid("The _id index cannot be dropped".into()));
+        }
+        if name.trim().is_empty() {
+            return Err(AppError::Invalid("Choose an index to drop".into()));
+        }
+        self.target(database, collection)?
+            .drop_index(name)
+            .await
+            .map_err(failed)
+    }
+
+    /// Run a read-only pipeline. `$out` and `$merge` are refused.
+    pub async fn aggregate(
+        &self,
+        database: &str,
+        collection: &str,
+        pipeline: &str,
+    ) -> AppResult<AggregateResult> {
+        let pipeline = parse_pipeline(pipeline)?;
+        let started = std::time::Instant::now();
+        let mut cursor = self
+            .client
+            .database(database)
+            .collection::<Document>(collection)
+            .aggregate(pipeline)
+            .max_time(self.query_timeout)
+            .await
+            .map_err(failed)?;
+        let (mut documents, mut bytes) = (Vec::new(), 0);
+        let (mut capped, mut truncated) = (false, false);
+        while cursor.advance().await.map_err(failed)? {
+            if documents.len() as i64 >= MAX_LIMIT {
+                capped = true;
+                break;
+            }
+            bytes += cursor.current().as_bytes().len();
+            if bytes > MAX_RESULT_BYTES && !documents.is_empty() {
+                truncated = true;
+                break;
+            }
+            let document = cursor.deserialize_current().map_err(failed)?;
+            documents.push(Bson::Document(document).into_canonical_extjson());
+        }
+        Ok(AggregateResult {
+            documents,
+            capped,
+            truncated,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        })
+    }
+
+    /// Every document a query matches, for export. Refuses more than
+    /// `MAX_EXPORT_DOCUMENTS` instead of quietly leaving some out.
+    pub async fn export_documents(&self, request: &ExportRequest) -> AppResult<Vec<Value>> {
+        let filter = parse_document("Filter", &request.filter)?;
+        let mut sort = parse_document("Sort", &request.sort)?;
+        if sort.is_empty() {
+            sort.insert("_id", 1_i32);
+        }
+        let project = parse_document("Project", &request.project)?;
+        let collection = self
+            .client
+            .database(&request.database)
+            .collection::<Document>(&request.collection);
+        let mut find = collection.find(filter).sort(sort);
+        if !project.is_empty() {
+            find = find.projection(project);
+        }
+        let mut cursor = find.await.map_err(failed)?;
+        let (mut documents, mut bytes) = (Vec::new(), 0);
+        while cursor.advance().await.map_err(failed)? {
+            if documents.len() >= MAX_EXPORT_DOCUMENTS {
+                return Err(AppError::Invalid(format!(
+                    "More than {MAX_EXPORT_DOCUMENTS} documents match. Narrow the filter and export again."
+                )));
+            }
+            bytes += cursor.current().as_bytes().len();
+            if bytes > MAX_EXPORT_BYTES {
+                return Err(AppError::Invalid(
+                    "The documents are larger than 128 MB. Narrow the filter or project fewer fields.".into(),
+                ));
+            }
+            let document = cursor.deserialize_current().map_err(failed)?;
+            documents.push(Bson::Document(document).into_canonical_extjson());
+        }
+        Ok(documents)
     }
 
     pub async fn find(&self, request: &FindRequest) -> AppResult<FindResult> {
@@ -405,5 +794,236 @@ mod tests {
         }
         assert_eq!(seen, ["1", "2", "3"]);
         db.drop().await.unwrap();
+    }
+
+    #[test]
+    fn pipelines_are_arrays_of_stage_documents() {
+        let stages = parse_pipeline(r#"[ { "$match": { "n": 1 } }, { "$limit": 5 } ]"#).unwrap();
+        assert_eq!(stages.len(), 2);
+        for bad in ["", "{}", "[1]", r#"[ { "$match": } ]"#, "[[]]"] {
+            let e = parse_pipeline(bad).unwrap_err().to_string();
+            assert!(e.starts_with("Pipeline: "), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn pipelines_that_write_are_refused() {
+        for stage in ["$out", "$merge"] {
+            let text = format!(r#"[ {{ "$match": {{}} }}, {{ "{stage}": "other" }} ]"#);
+            let e = parse_pipeline(&text).unwrap_err().to_string();
+            assert!(e.contains(stage) && e.contains("writes"), "{e}");
+        }
+    }
+
+    #[test]
+    fn index_keys_need_a_direction_or_a_known_kind() {
+        let ok = |t: &str| check_index_keys(&parse_document("Keys", t).unwrap());
+        assert!(ok(r#"{ "a": 1, "b": -1 }"#).is_ok());
+        assert!(ok(r#"{ "body": "text" }"#).is_ok());
+        assert!(ok(r#"{ "loc": "2dsphere" }"#).is_ok());
+        for bad in [
+            "{}",
+            r#"{ "a": 2 }"#,
+            r#"{ "a": 0 }"#,
+            r#"{ "a": "up" }"#,
+            r#"{ "a": true }"#,
+        ] {
+            assert!(ok(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_only_source_refuses_every_write() {
+        // The driver connects lazily, so nothing here needs a server.
+        let mut options = ClientOptions::default();
+        options.hosts = vec![ServerAddress::Tcp {
+            host: "127.0.0.1".into(),
+            port: Some(1),
+        }];
+        let mongo = Mongo {
+            client: Client::with_options(options).unwrap(),
+            database: String::new(),
+            query_timeout: Duration::from_secs(1),
+            read_only: true,
+        };
+        let refused = |e: AppError| e.to_string().contains("read-only");
+        assert!(refused(mongo.insert("d", "c", "{}").await.unwrap_err()));
+        assert!(refused(
+            mongo.replace("d", "c", "1", "{}").await.unwrap_err()
+        ));
+        assert!(refused(mongo.delete("d", "c", "1").await.unwrap_err()));
+        assert!(refused(
+            mongo.drop_index("d", "c", "x_1").await.unwrap_err()
+        ));
+        let request = IndexRequest {
+            database: "d".into(),
+            collection: "c".into(),
+            keys: r#"{ "a": 1 }"#.into(),
+            name: String::new(),
+            unique: false,
+            sparse: false,
+            ttl_seconds: None,
+            partial_filter: String::new(),
+        };
+        assert!(refused(mongo.create_index(&request).await.unwrap_err()));
+    }
+
+    #[tokio::test]
+    async fn writes_to_a_blank_or_system_collection_are_refused() {
+        let mut options = ClientOptions::default();
+        options.hosts = vec![ServerAddress::Tcp {
+            host: "127.0.0.1".into(),
+            port: Some(1),
+        }];
+        let mongo = Mongo {
+            client: Client::with_options(options).unwrap(),
+            database: String::new(),
+            query_timeout: Duration::from_secs(1),
+            read_only: false,
+        };
+        for (d, c) in [("", "c"), ("d", ""), ("d", "system.users")] {
+            let e = mongo.insert(d, c, "{}").await.unwrap_err().to_string();
+            assert!(e.contains("Choose a collection"), "{d}.{c}: {e}");
+        }
+        // The _id index is never dropped, even before any network call.
+        let e = mongo
+            .drop_index("d", "c", "_id_")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("_id index"), "{e}");
+    }
+
+    /// Runs only when a server is named; creates and drops `rp_edit`.
+    #[tokio::test]
+    async fn live_edits_documents_and_indexes_and_aggregates() {
+        let Some(mut config) = live_config() else {
+            return;
+        };
+        config.database = "rp_edit".into();
+        let password = std::env::var("RECORDPRO_TEST_MONGO_PASSWORD").ok();
+        let mongo = connect(&config, password.as_deref(), None).await.unwrap();
+        mongo.client.database("rp_edit").drop().await.unwrap();
+
+        // Insert: the server's own _id comes back as Extended JSON.
+        let id = mongo
+            .insert(
+                "rp_edit",
+                "things",
+                r#"{ "name": "a", "n": { "$numberLong": "5" } }"#,
+            )
+            .await
+            .unwrap();
+        assert!(id["$oid"].is_string(), "{id}");
+        let id_text = id.to_string();
+        mongo
+            .insert("rp_edit", "things", r#"{ "name": "b", "n": 2 }"#)
+            .await
+            .unwrap();
+
+        // Replace keeps the type of a field the editor left alone.
+        let edited =
+            format!(r#"{{ "_id": {id_text}, "name": "a2", "n": {{ "$numberLong": "5" }} }}"#);
+        mongo
+            .replace("rp_edit", "things", &id_text, &edited)
+            .await
+            .unwrap();
+        let found = |filter: &str| FindRequest {
+            database: "rp_edit".into(),
+            collection: "things".into(),
+            filter: filter.into(),
+            sort: String::new(),
+            project: String::new(),
+            limit: 10,
+            skip: 0,
+        };
+        let one = mongo.find(&found(r#"{ "name": "a2" }"#)).await.unwrap();
+        assert_eq!(one.documents.len(), 1);
+        assert_eq!(one.documents[0]["n"]["$numberLong"], "5");
+
+        // The _id cannot change, and a missing document is reported.
+        let other = r#"{ "_id": { "$oid": "6571a3c9e1b2f4a8d9c01a21" }, "name": "x" }"#;
+        let e = mongo
+            .replace("rp_edit", "things", &id_text, other)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("cannot be changed"), "{e}");
+        let gone = r#"{ "$oid": "6571a3c9e1b2f4a8d9c01a21" }"#;
+        let e = mongo
+            .replace("rp_edit", "things", gone, r#"{ "name": "x" }"#)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("no longer exists"), "{e}");
+        let e = mongo.delete("rp_edit", "things", gone).await.unwrap_err();
+        assert!(e.to_string().contains("no longer exists"), "{e}");
+
+        // Indexes: create, list, refuse a duplicate name's drop of _id, drop.
+        let request = IndexRequest {
+            database: "rp_edit".into(),
+            collection: "things".into(),
+            keys: r#"{ "name": 1 }"#.into(),
+            name: "by_name".into(),
+            unique: true,
+            sparse: false,
+            ttl_seconds: None,
+            partial_filter: r#"{ "n": { "$gt": 0 } }"#.into(),
+        };
+        assert_eq!(mongo.create_index(&request).await.unwrap(), "by_name");
+        let listed = mongo.indexes("rp_edit", "things").await.unwrap();
+        let names: Vec<&str> = listed.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["_id_", "by_name"]);
+        let by_name = &listed[1];
+        assert_eq!(by_name.keys, [("name".to_string(), "1".to_string())]);
+        assert!(by_name.unique && by_name.partial_filter.is_some());
+        mongo
+            .drop_index("rp_edit", "things", "by_name")
+            .await
+            .unwrap();
+        assert_eq!(mongo.indexes("rp_edit", "things").await.unwrap().len(), 1);
+
+        // Aggregate reads; a writing stage never reaches the server.
+        let result = mongo
+            .aggregate(
+                "rp_edit",
+                "things",
+                r#"[ { "$group": { "_id": null, "total": { "$sum": "$n" } } } ]"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.documents.len(), 1);
+        assert!(!result.capped && !result.truncated);
+        assert!(
+            mongo
+                .aggregate("rp_edit", "things", r#"[ { "$out": "x" } ]"#)
+                .await
+                .is_err()
+        );
+
+        // Export reads every match, in _id order.
+        let request = ExportRequest {
+            database: "rp_edit".into(),
+            collection: "things".into(),
+            filter: String::new(),
+            sort: String::new(),
+            project: r#"{ "_id": 0, "name": 1 }"#.into(),
+        };
+        let docs = mongo.export_documents(&request).await.unwrap();
+        assert_eq!(docs.len(), 2);
+
+        // An _id written like an operator is refused and removes nothing.
+        let operator = r#"{ "$ne": null }"#;
+        assert!(mongo.delete("rp_edit", "things", operator).await.is_err());
+        assert!(
+            mongo
+                .replace("rp_edit", "things", operator, r#"{ "name": "x" }"#)
+                .await
+                .is_err()
+        );
+        assert_eq!(mongo.find(&found("")).await.unwrap().documents.len(), 2);
+
+        // Delete removes exactly one.
+        mongo.delete("rp_edit", "things", &id_text).await.unwrap();
+        assert_eq!(mongo.find(&found("")).await.unwrap().documents.len(), 1);
+        mongo.client.database("rp_edit").drop().await.unwrap();
     }
 }

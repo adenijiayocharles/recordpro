@@ -125,3 +125,22 @@ export function shellTokens(value: unknown, indent = 0, out: Token[] = []): Toke
   out.push({ text: `\n${"  ".repeat(indent)}${array ? "]" : "}"}`, kind: "punct" });
   return out;
 }
+
+/** A document as editable Extended JSON text. */
+export const pretty = (doc: unknown): string => JSON.stringify(doc, null, 2);
+
+/** The `_id` of a document as Extended JSON text, or null if it has none. */
+export function idText(doc: unknown): string | null {
+  return isRecord(doc) && "_id" in doc ? JSON.stringify(doc._id) : null;
+}
+
+/** Why `text` cannot be sent as a document, or null if it can. */
+export function documentProblem(text: string): string | null {
+  if (!text.trim()) return "Write a document";
+  try {
+    const value: unknown = JSON.parse(text);
+    return isRecord(value) ? null : "Write a document, such as { \"name\": \"Ada\" }";
+  } catch (e) {
+    return e instanceof Error ? e.message : "Not valid JSON";
+  }
+}

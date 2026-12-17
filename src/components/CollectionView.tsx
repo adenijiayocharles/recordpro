@@ -1,14 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, errorMessage, type FindResult } from "../lib/api";
-import { describe, documentKey, fieldNames, shellTokens, summary } from "../lib/ejson";
+import { api, errorMessage, type AggregateResult, type FindResult } from "../lib/api";
+import { describe, documentKey, fieldNames, idText, pretty, shellTokens, summary } from "../lib/ejson";
 import { hasNext, rangeText, type PageInfo } from "../lib/paging";
+import { CollectionExportDialog } from "./CollectionExportDialog";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { DocumentDialog } from "./DocumentDialog";
 import { Icon, PATHS } from "./Icon";
+import { IndexesDialog } from "./IndexesDialog";
 import type { Conn, Status } from "../lib/types";
 
 type View = "tree" | "table" | "json";
 
-const LATER = "Not built yet";
 const DEFAULTS = { filter: "", sort: "", project: "", limit: "25" };
+const NEW_DOCUMENT = "{\n  \n}";
+const NEW_PIPELINE = '[\n  { "$match": { } },\n  { "$limit": 10 }\n]';
+const READ_ONLY = "This data source is read-only";
 
 const copy = (doc: unknown) => void navigator.clipboard?.writeText(JSON.stringify(doc, null, 2)).catch(() => undefined);
 
@@ -63,13 +69,22 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
   const [applied, setApplied] = useState(DEFAULTS);
   /** `skip` of every page up to the one shown, for going back. */
   const [starts, setStarts] = useState([0]);
+  const [mode, setMode] = useState<"find" | "aggregate">("find");
+  const [pipeline, setPipeline] = useState(NEW_PIPELINE);
+  const [agg, setAgg] = useState<AggregateResult | null>(null);
+  const [inserting, setInserting] = useState(false);
+  const [editing, setEditing] = useState<unknown>(null);
+  const [deleting, setDeleting] = useState<unknown>(null);
+  const [showIndexes, setShowIndexes] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const readOnly = conn.config.advanced.read_only;
 
   const find = useCallback(
-    async (query: typeof DEFAULTS, pages: number[] = [0]) => {
+    async (query: typeof DEFAULTS, pages: number[] = [0]): Promise<FindResult | null> => {
       const limit = Number(query.limit);
       if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
         setError("Limit: enter a whole number from 1 to 1000");
-        return;
+        return null;
       }
       const ticket = ++latest.current;
       setRunning(true);
@@ -77,18 +92,21 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
       try {
         const found = await api.mongoFind(conn.id, { database, collection, ...query, limit, skip: pages[pages.length - 1] });
         // A slower, older find must not replace a newer one.
-        if (ticket !== latest.current) return;
+        if (ticket !== latest.current) return null;
         setResult(found);
         setApplied(query);
         setStarts(pages);
         // The first document starts expanded.
         setOpen(new Set(found.documents.length ? [documentKey(found.documents[0], 0)] : []));
+        setRunning(false);
+        return found;
       } catch (e) {
-        if (ticket !== latest.current) return;
+        if (ticket !== latest.current) return null;
         setResult(null);
         setError(errorMessage(e));
+        setRunning(false);
+        return null;
       }
-      setRunning(false);
     },
     [conn.id, database, collection],
   );
@@ -105,9 +123,48 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
     truncated: result.truncated,
   };
 
+  const shown = mode === "aggregate" ? agg : result;
   useEffect(() => {
-    if (active) onStatus(result ? { rows: `${result.documents.length} document${result.documents.length === 1 ? "" : "s"} · ${result.elapsed_ms} ms` } : {});
-  }, [active, result, onStatus]);
+    if (active) onStatus(shown ? { rows: `${shown.documents.length} document${shown.documents.length === 1 ? "" : "s"} · ${shown.elapsed_ms} ms` } : {});
+  }, [active, shown, onStatus]);
+
+  /** Runs the pipeline. Shares the ticket with find, so an older answer never lands late. */
+  const runPipeline = async () => {
+    const ticket = ++latest.current;
+    setRunning(true);
+    setError(null);
+    try {
+      const out = await api.mongoAggregate(conn.id, database, collection, pipeline);
+      if (ticket !== latest.current) return;
+      setAgg(out);
+      setOpen(new Set(out.documents.length ? [documentKey(out.documents[0], 0)] : []));
+    } catch (e) {
+      if (ticket !== latest.current) return;
+      setAgg(null);
+      setError(errorMessage(e));
+    }
+    setRunning(false);
+  };
+
+  /** Shows the page again after a change, stepping back if the change emptied it. */
+  const refresh = async () => {
+    const found = await find(applied, starts);
+    if (found && found.documents.length === 0 && starts.length > 1) await find(applied, starts.slice(0, -1));
+  };
+
+  const switchMode = (next: "find" | "aggregate") => {
+    latest.current++; // an answer still on its way belongs to the other mode
+    setRunning(false);
+    setError(null);
+    setMode(next);
+    const docs = (next === "aggregate" ? agg : result)?.documents ?? [];
+    setOpen(new Set(docs.length ? [documentKey(docs[0], 0)] : []));
+  };
+
+  // A projection can show only some fields, or a computed _id, so a document read through one is
+  // not safe to save over or to find again by the _id on screen.
+  const projecting = applied.project.trim() !== "";
+  const editBlock = readOnly ? READ_ONLY : projecting ? "Clear Project to change documents: a projection can show only some fields or a different _id" : null;
 
   const toggle = (path: string) =>
     setOpen((s) => {
@@ -123,7 +180,7 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
     </label>
   );
 
-  const docs = result?.documents ?? [];
+  const docs = shown?.documents ?? [];
   const columns = view === "table" ? fieldNames(docs) : [];
 
   return (
@@ -133,17 +190,61 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
           <span>{database}.</span>
           {collection}
         </h1>
-        {result && result.matched !== null && <span className="pill grey">{result.matched.toLocaleString()} match</span>}
+        {mode === "find" && result && result.matched !== null && <span className="pill grey">{result.matched.toLocaleString()} match</span>}
         <span className="spacer" />
-        {["Insert document", "Aggregate", "Indexes", "Export"].map((label) => (
-          <button key={label} type="button" className="btn" disabled title={LATER}>
-            {label}
-          </button>
-        ))}
+        <button type="button" className="btn primary" disabled={readOnly} title={readOnly ? READ_ONLY : undefined} onClick={() => setInserting(true)}>
+          Insert document
+        </button>
+        <button type="button" className={"btn" + (mode === "aggregate" ? " active" : "")} aria-pressed={mode === "aggregate"} onClick={() => switchMode(mode === "aggregate" ? "find" : "aggregate")}>
+          Aggregate
+        </button>
+        <button type="button" className="btn" onClick={() => setShowIndexes(true)}>
+          Indexes
+        </button>
+        <button type="button" className="btn" onClick={() => setExporting(true)}>
+          Export
+        </button>
       </div>
+
+      {mode === "aggregate" && (
+        <form
+          className="agg-bar"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void runPipeline();
+          }}
+        >
+          <label className="find-box">
+            <span className="section-label">Pipeline</span>
+            <textarea
+              className="mono agg-editor"
+              value={pipeline}
+              spellCheck={false}
+              autoComplete="off"
+              onChange={(e) => setPipeline(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  void runPipeline();
+                }
+              }}
+            />
+          </label>
+          <div className="agg-actions">
+            <button type="submit" className="btn primary" disabled={running}>
+              {running ? "Running…" : "Run"}
+            </button>
+            <button type="button" className="btn" onClick={() => setPipeline(NEW_PIPELINE)}>
+              Reset
+            </button>
+            <span className="dim">Reads only: $out and $merge are not run. ⌘↵ runs it.</span>
+          </div>
+        </form>
+      )}
 
       <form
         className="find-bar"
+        hidden={mode === "aggregate"}
         onSubmit={(e) => {
           e.preventDefault();
           void find(form);
@@ -176,7 +277,7 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
           </button>
         ))}
       </div>
-      {page && (
+      {mode === "find" && page && (
         <div className="pager">
           <button type="button" aria-label="Previous page" disabled={running || starts.length === 1} onClick={() => void find(applied, starts.slice(0, -1))}>
             <Icon d={PATHS.prev} size={14} />
@@ -196,10 +297,12 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
           {error}
         </div>
       )}
-      {result?.truncated && <div className="banner warn">These documents are large, so this page holds only {docs.length}. Project fewer fields or lower the limit.</div>}
+      {shown?.truncated && <div className="banner warn">These documents are large, so this page holds only {docs.length}. Project fewer fields or lower the limit.</div>}
+      {mode === "aggregate" && agg?.capped && <div className="banner warn">The pipeline returned more than 1,000 documents. Showing the first 1,000; add a $limit stage to see a chosen set.</div>}
 
       <div className="doc-scroll">
-        {result && docs.length === 0 && <p className="tree-empty">No documents match.</p>}
+        {mode === "aggregate" && !agg && !running && !error && <p className="tree-empty">Write a pipeline and press Run.</p>}
+        {shown && docs.length === 0 && <p className="tree-empty">{mode === "aggregate" ? "The pipeline returned no documents." : "No documents match."}</p>}
 
         {view === "tree" &&
           docs.map((doc, i) => {
@@ -218,15 +321,19 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
                   <span className="dim">
                     {count} field{count === 1 ? "" : "s"}
                   </span>
-                  <button type="button" className="btn small" disabled title={LATER}>
-                    Edit
-                  </button>
+                  {mode === "find" && (
+                    <button type="button" className="btn small" disabled={editBlock !== null || idText(doc) === null} title={editBlock ?? (idText(doc) === null ? "This document has no _id to find it by" : undefined)} onClick={() => setEditing(doc)}>
+                      Edit
+                    </button>
+                  )}
                   <button type="button" className="btn small" onClick={() => copy(doc)}>
                     Copy
                   </button>
-                  <button type="button" className="btn small" disabled title={LATER}>
-                    Delete
-                  </button>
+                  {mode === "find" && (
+                    <button type="button" className="btn small danger" disabled={editBlock !== null || idText(doc) === null} title={editBlock ?? (idText(doc) === null ? "This document has no _id to find it by" : undefined)} onClick={() => setDeleting(doc)}>
+                      Delete
+                    </button>
+                  )}
                 </div>
                 {expanded && (
                   <div className="doc-body">
@@ -286,6 +393,54 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
           </pre>
         )}
       </div>
+
+      {inserting && (
+        <DocumentDialog
+          title="Insert document"
+          initial={NEW_DOCUMENT}
+          caret={4}
+          submitLabel="Insert"
+          note='Write Extended JSON. Plain numbers become Int32, Int64 or Double by size; to set a type, write { "$numberLong": "5" }, { "$oid": "…" } or { "$date": "2026-12-14T09:12:44Z" }. Leave out _id and the server adds one.'
+          onClose={() => setInserting(false)}
+          onSubmit={async (text) => {
+            await api.mongoInsert(conn.id, database, collection, text);
+            setInserting(false);
+            await refresh();
+          }}
+        />
+      )}
+      {editing !== null && (
+        <DocumentDialog
+          title="Edit document"
+          initial={pretty(editing)}
+          submitLabel="Save"
+          note="Shown as canonical Extended JSON so every field keeps its type. Saving replaces the whole document, and the _id cannot change."
+          onClose={() => setEditing(null)}
+          onSubmit={async (text) => {
+            await api.mongoReplace(conn.id, database, collection, idText(editing)!, text);
+            setEditing(null);
+            await refresh();
+          }}
+        />
+      )}
+      {deleting !== null && (
+        <ConfirmDialog
+          title="Delete this document?"
+          message={`${summary(deleting)}. It is removed from ${database}.${collection} and cannot be brought back.`}
+          confirmLabel="Delete document"
+          onCancel={() => setDeleting(null)}
+          onConfirm={() => {
+            const doc = deleting;
+            setDeleting(null);
+            api
+              .mongoDelete(conn.id, database, collection, idText(doc)!)
+              .then(refresh)
+              .catch((e) => setError(errorMessage(e)));
+          }}
+        />
+      )}
+      {showIndexes && <IndexesDialog conn={conn} database={database} collection={collection} readOnly={readOnly} onClose={() => setShowIndexes(false)} />}
+      {exporting && <CollectionExportDialog conn={conn} query={{ database, collection, filter: applied.filter, sort: applied.sort, project: applied.project }} onClose={() => setExporting(false)} />}
     </div>
   );
 }

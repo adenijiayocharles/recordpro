@@ -450,6 +450,18 @@ export const api = {
   compareTables: (left: CompareSide, right: CompareSide, key: string[], leftName: string, rightName: string) =>
     invoke<CompareResult>("compare_tables", { left, right, key, leftName, rightName }),
   mongoFind: (id: string, request: FindRequest) => invoke<FindResult>("mongo_find", { id, request }),
+  /** Returns the new `_id` as Extended JSON. */
+  mongoInsert: (id: string, database: string, collection: string, document: string) => invoke<unknown>("mongo_insert", { id, database, collection, document }),
+  /** `documentId` is the `_id` as Extended JSON text. */
+  mongoReplace: (id: string, database: string, collection: string, documentId: string, document: string) =>
+    invoke<void>("mongo_replace", { id, database, collection, documentId, document }),
+  mongoDelete: (id: string, database: string, collection: string, documentId: string) => invoke<void>("mongo_delete", { id, database, collection, documentId }),
+  mongoIndexes: (id: string, database: string, collection: string) => invoke<IndexInfo[]>("mongo_indexes", { id, database, collection }),
+  mongoCreateIndex: (id: string, request: IndexRequest) => invoke<string>("mongo_create_index", { id, request }),
+  mongoDropIndex: (id: string, database: string, collection: string, name: string) => invoke<void>("mongo_drop_index", { id, database, collection, name }),
+  mongoAggregate: (id: string, database: string, collection: string, pipeline: string) => invoke<AggregateResult>("mongo_aggregate", { id, database, collection, pipeline }),
+  mongoExport: (id: string, request: DocumentQuery, format: DocumentFormat, encoding: ExportOptions["encoding"], to: Destination) =>
+    invoke<ExportOutcome>("mongo_export", { id, request, format, encoding, to }),
   /** `console` pins one connection to that console, so BEGIN and SET last between runs. */
   runQuery: (id: string, sql: string, console?: string, skip?: number) => invoke<QueryRun>("run_query", { id, sql, console: console ?? null, skip: skip ?? null }),
   endSession: (id: string, console: string) => invoke<void>("end_session", { id, console }),
@@ -477,6 +489,48 @@ export interface FindResult {
   truncated: boolean;
   elapsed_ms: number;
 }
+
+export interface AggregateResult {
+  documents: unknown[];
+  /** More documents came back than the 1,000 shown. */
+  capped: boolean;
+  /** Cut short because the documents are large. */
+  truncated: boolean;
+  elapsed_ms: number;
+}
+
+export interface IndexInfo {
+  name: string;
+  /** Field and direction (`1`, `-1`) or kind (`text`, `2dsphere`). */
+  keys: [string, string][];
+  unique: boolean;
+  sparse: boolean;
+  ttl_seconds: number | null;
+  /** Canonical Extended JSON. */
+  partial_filter: unknown;
+}
+
+export interface IndexRequest {
+  database: string;
+  collection: string;
+  keys: string;
+  name: string;
+  unique: boolean;
+  sparse: boolean;
+  ttl_seconds: number | null;
+  partial_filter: string;
+}
+
+/** The documents a query matches, for export. */
+export interface DocumentQuery {
+  database: string;
+  collection: string;
+  filter: string;
+  sort: string;
+  project: string;
+}
+
+export type DocumentFormat = "json" | "json_lines" | "csv" | "tsv";
 
 /** A blank config for a driver, with that driver's usual port. */
 export function blankConfig(driver: Driver): ConnectionConfig {
