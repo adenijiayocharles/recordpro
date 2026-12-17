@@ -235,12 +235,15 @@ impl ConnectionConfig {
         {
             return Err(format!("“{tz}” is not a valid time zone name"));
         }
-        if self.advanced.fetch_size == 0 {
-            return Err("Fetch size must be at least 1".into());
+        if !(1..=MAX_FETCH_SIZE).contains(&self.advanced.fetch_size) {
+            return Err(format!("Fetch size must be between 1 and {MAX_FETCH_SIZE}"));
         }
         Ok(())
     }
 }
+
+/// The most rows one statement may bring back at a time.
+pub const MAX_FETCH_SIZE: usize = 10_000;
 
 /// A host name or address that is safe to hand to `ssh`: it cannot start with a
 /// dash (which `ssh` would read as an option) and holds no spaces or control
@@ -336,6 +339,15 @@ mod tests {
         assert!(c.validate().unwrap_err().contains("name"));
         let c = ConnectionConfig::sqlite("b".into(), "local".into(), "".into());
         assert_eq!(c.validate(), Err("Choose a database file".into()));
+    }
+
+    #[test]
+    fn fetch_size_is_bounded() {
+        let mut c = pg();
+        for (n, ok) in [(0, false), (1, true), (10_000, true), (10_001, false)] {
+            c.advanced.fetch_size = n;
+            assert_eq!(c.validate().is_ok(), ok, "{n}");
+        }
     }
 
     #[test]

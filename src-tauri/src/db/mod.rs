@@ -287,6 +287,22 @@ impl Db {
     }
 }
 
+/// The most a statement's result may weigh before the rest is left out and
+/// the result is marked truncated, so the data sent to the window stays bounded.
+pub const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
+
+/// About how much a row weighs on its way to the window.
+pub fn row_bytes(row: &[serde_json::Value]) -> usize {
+    use serde_json::Value;
+    row.iter()
+        .map(|v| match v {
+            Value::String(s) => s.len() + 2,
+            Value::Null => 4,
+            other => other.to_string().len(),
+        })
+        .sum()
+}
+
 /// Where `stream_table` puts each chunk of rows. Returning an error stops the read.
 pub type RowSink<'a> = &'a mut (dyn FnMut(&[Vec<serde_json::Value>]) -> AppResult<()> + Send);
 

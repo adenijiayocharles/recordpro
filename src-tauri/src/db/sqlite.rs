@@ -283,6 +283,7 @@ pub async fn run_from(
     let mut rows = Vec::new();
     let mut truncated = false;
     let mut skipped = 0;
+    let mut bytes = 0usize;
     let mut affected: Option<u64> = None;
     let mut saw_result = false;
 
@@ -306,11 +307,15 @@ pub async fn run_from(
                     skipped += 1;
                     continue;
                 }
-                if rows.len() >= fetch_size {
+                let values = row_values(&row);
+                bytes += super::row_bytes(&values);
+                // Stop at the row count, or at the byte cap (always keeping one row).
+                if rows.len() >= fetch_size || (bytes > super::MAX_RESULT_BYTES && !rows.is_empty())
+                {
                     truncated = true;
                     break;
                 }
-                rows.push(row_values(&row));
+                rows.push(values);
             }
         }
     }
@@ -571,6 +576,29 @@ mod tests {
             stream_table(&pool, "main", "nope", 10, &mut |_| Ok(())).await,
             Err(AppError::UnknownTable(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_result_stops_at_the_byte_cap_even_under_the_row_cap() {
+        let pool = fixture().await;
+        sqlx::query("CREATE TABLE fat (s TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // 40 rows of 1 MB: well under 500 rows, well over 16 MB.
+        sqlx::query(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40) \
+             INSERT INTO fat SELECT hex(zeroblob(524288)) FROM n",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let r = run(&pool, "SELECT s FROM fat", 500).await.unwrap();
+        assert!(r.truncated);
+        assert!((15..=17).contains(&r.rows.len()), "{}", r.rows.len());
+        // One row bigger than the cap is still returned, never an empty result.
+        let one = run(&pool, "SELECT s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s FROM fat LIMIT 3", 500).await.unwrap();
+        assert!(!one.rows.is_empty());
     }
 
     #[tokio::test]

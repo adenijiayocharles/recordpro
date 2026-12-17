@@ -378,6 +378,7 @@ pub async fn run_from(
     let mut rows = Vec::new();
     let mut truncated = false;
     let mut skipped = 0;
+    let mut bytes = 0usize;
     let mut affected: Option<u64> = None;
     let mut saw_result = false;
 
@@ -395,11 +396,15 @@ pub async fn run_from(
                     skipped += 1;
                     continue;
                 }
-                if rows.len() >= fetch_size {
+                let values = row_values(&row);
+                bytes += super::row_bytes(&values);
+                // Stop at the row count, or at the byte cap (always keeping one row).
+                if rows.len() >= fetch_size || (bytes > super::MAX_RESULT_BYTES && !rows.is_empty())
+                {
                     truncated = true;
                     break;
                 }
-                rows.push(row_values(&row));
+                rows.push(values);
             }
         }
     }

@@ -536,7 +536,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                   {!mongo && (
                   <label className="field grow">
                     Fetch size (rows)
-                    <input type="number" className="mono" min={1} value={cfg.advanced.fetch_size} onChange={(e) => patchAdv({ fetch_size: Math.max(1, num(e.target.value, 500)) })} />
+                    <input type="number" className="mono" min={1} max={10000} value={cfg.advanced.fetch_size} onChange={(e) => patchAdv({ fetch_size: Math.min(10000, Math.max(1, num(e.target.value, 500))) })} />
                   </label>
                   )}
                 </div>
