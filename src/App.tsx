@@ -320,7 +320,7 @@ export default function App() {
     );
   }
 
-  const icon = (t: Tab) => (t.kind === "table" ? PATHS.table : t.kind === "console" ? PATHS.console : t.kind === "diagram" ? PATHS.diagram : t.kind === "compare" ? PATHS.compare : t.kind === "collection" ? PATHS.document : PATHS.history);
+  const icon = (t: Tab) => (t.kind === "table" ? PATHS.table : t.kind === "console" ? PATHS.console : t.kind === "diagram" ? PATHS.diagram : t.kind === "compare" ? PATHS.compare : t.kind === "collection" ? PATHS.document : t.kind === "redis" ? PATHS.key : PATHS.history);
 
   return (
     <div className="app">

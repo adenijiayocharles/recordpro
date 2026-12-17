@@ -483,7 +483,9 @@ p {
 .tabstrip {
   display: flex;
   align-items: stretch;
-  height: 38px;
+  /* A scrollbar sits below the tabs instead of squeezing them. */
+  min-height: 38px;
+  scrollbar-width: thin;
   flex: none;
   background: var(--panel-2);
   border-bottom: 1px solid var(--line);
@@ -492,6 +494,8 @@ p {
 .doc-tab {
   display: flex;
   align-items: center;
+  flex: none;
+  height: 38px;
   border-right: 1px solid var(--line);
   color: var(--text-3);
   white-space: nowrap;
