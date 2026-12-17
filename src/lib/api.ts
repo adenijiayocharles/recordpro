@@ -48,7 +48,7 @@ export interface Sort {
 
 // ---- saved data sources (mirrors src-tauri/src/config.rs) ----
 
-export type Driver = "sqlite" | "postgres" | "mysql" | "mongodb";
+export type Driver = "sqlite" | "postgres" | "mysql" | "mongodb" | "redis";
 export type SslMode = "disable" | "prefer" | "require" | "verify-ca" | "verify-full";
 export type SshAuth = "key" | "password" | "agent";
 
@@ -451,6 +451,9 @@ export const api = {
     invoke<ApplyReport>("import_apply", { id, schema, table, path, delimiter, mappings, options, oneTransaction }),
   compareTables: (left: CompareSide, right: CompareSide, key: string[], leftName: string, rightName: string) =>
     invoke<CompareResult>("compare_tables", { left, right, key, leftName, rightName }),
+  redisScan: (id: string, db: number, pattern: string, kind: RedisKind | null, cursor: string) => invoke<RedisScan>("redis_scan", { id, db, pattern, kind, cursor }),
+  redisKey: (id: string, db: number, key: string, offset: number) => invoke<RedisKeyDetail>("redis_key", { id, db, key, offset }),
+  redisMemory: (id: string) => invoke<string | null>("redis_memory", { id }),
   mongoFind: (id: string, request: FindRequest) => invoke<FindResult>("mongo_find", { id, request }),
   /** Returns the new `_id` as Extended JSON. */
   mongoInsert: (id: string, database: string, collection: string, document: string) => invoke<unknown>("mongo_insert", { id, database, collection, document }),
@@ -472,6 +475,41 @@ export const api = {
   historyList: (search: string | null, limit: number) => invoke<HistoryEntry[]>("history_list", { search, limit }),
   historyClear: () => invoke<void>("history_clear"),
 };
+
+// ---- Redis ----
+
+export type RedisKind = "string" | "hash" | "list" | "set" | "zset";
+
+export interface RedisKey {
+  name: string;
+  /** `string`, `hash`, `list`, `set`, `zset`, or another type the server has. */
+  kind: string;
+  /** Milliseconds left, -1 for no expiry. */
+  ttl_ms: number;
+}
+
+export interface RedisScan {
+  keys: RedisKey[];
+  /** "0" once the whole keyspace has been visited. */
+  cursor: string;
+  db_size: number;
+  skipped: number;
+}
+
+export type RedisValue =
+  | { shape: "text"; text: string; binary: boolean; truncated: boolean }
+  | { shape: "table"; columns: [string, string]; rows: [string, string][]; truncated: boolean }
+  | { shape: "note"; note: string };
+
+export interface RedisKeyDetail {
+  name: string;
+  kind: string;
+  ttl_ms: number;
+  size: number | null;
+  encoding: string | null;
+  length: number;
+  value: RedisValue;
+}
 
 // ---- MongoDB ----
 
@@ -544,7 +582,7 @@ export function blankConfig(driver: Driver): ConnectionConfig {
     driver,
     file: null,
     host: driver === "sqlite" ? "" : "localhost",
-    port: driver === "postgres" ? 5432 : driver === "mysql" ? 3306 : driver === "mongodb" ? 27017 : 0,
+    port: driver === "postgres" ? 5432 : driver === "mysql" ? 3306 : driver === "mongodb" ? 27017 : driver === "redis" ? 6379 : 0,
     database: "",
     user: driver === "postgres" ? "postgres" : driver === "mysql" ? "root" : "",
     ssl: { enabled: false, mode: "verify-full", ca_cert: null, client_cert: null, client_key: null },

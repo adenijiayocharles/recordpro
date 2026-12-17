@@ -8,6 +8,7 @@ pub mod mongo;
 pub mod mysql;
 pub mod postgres;
 pub mod query_error;
+pub mod redisdb;
 pub mod sample;
 pub mod sqlite;
 
@@ -202,11 +203,13 @@ pub enum Db {
     Postgres(PgPool),
     MySql(MySqlPool),
     Mongo(mongo::Mongo),
+    /// Behind an `Arc` because it holds the login and certificates, which would make every variant large.
+    Redis(std::sync::Arc<redisdb::Redis>),
 }
 
-/// What SQL-only operations say about a MongoDB data source.
+/// What SQL-only operations say about a MongoDB or Redis data source.
 pub fn not_sql() -> AppError {
-    AppError::Invalid("This is not available for MongoDB".into())
+    AppError::Invalid("This is not available for this kind of data source".into())
 }
 
 impl Db {
@@ -216,6 +219,7 @@ impl Db {
             Db::Postgres(p) => postgres::version(p).await,
             Db::MySql(p) => mysql::version(p).await,
             Db::Mongo(m) => m.version().await,
+            Db::Redis(r) => r.version().await,
         }
     }
 
@@ -225,6 +229,7 @@ impl Db {
             Db::Postgres(p) => postgres::schema(p).await,
             Db::MySql(p) => mysql::schema(p).await,
             Db::Mongo(m) => m.schema().await,
+            Db::Redis(r) => r.schema().await,
         }
     }
 
@@ -240,7 +245,7 @@ impl Db {
             Db::Sqlite(p) => sqlite::page(p, schema, table, sort, offset, limit).await,
             Db::Postgres(p) => postgres::page(p, schema, table, sort, offset, limit).await,
             Db::MySql(p) => mysql::page(p, schema, table, sort, offset, limit).await,
-            Db::Mongo(_) => Err(not_sql()),
+            Db::Mongo(_) | Db::Redis(_) => Err(not_sql()),
         }
     }
 
@@ -258,7 +263,7 @@ impl Db {
             Db::Sqlite(p) => sqlite::stream_table(p, schema, table, chunk, sink).await,
             Db::Postgres(p) => postgres::stream_table(p, schema, table, chunk, sink).await,
             Db::MySql(p) => mysql::stream_table(p, schema, table, chunk, sink).await,
-            Db::Mongo(_) => Err(not_sql()),
+            Db::Mongo(_) | Db::Redis(_) => Err(not_sql()),
         }
     }
 
@@ -269,7 +274,7 @@ impl Db {
             Db::Sqlite(p) => sqlite::run(p, sql, fetch_size).await,
             Db::Postgres(p) => postgres::run(p, sql, fetch_size).await,
             Db::MySql(p) => mysql::run(p, sql, fetch_size).await,
-            Db::Mongo(_) => Err(QueryError::plain(not_sql().to_string())),
+            Db::Mongo(_) | Db::Redis(_) => Err(QueryError::plain(not_sql().to_string())),
         };
         match outcome {
             Ok(result) => QueryRun::Ok { result },
@@ -284,7 +289,7 @@ impl Db {
             Db::Sqlite(p) => Session::Sqlite(p.acquire().await?),
             Db::Postgres(p) => Session::Postgres(p.acquire().await?),
             Db::MySql(p) => Session::MySql(p.acquire().await?),
-            Db::Mongo(_) => return Err(not_sql()),
+            Db::Mongo(_) | Db::Redis(_) => return Err(not_sql()),
         })
     }
 
@@ -309,7 +314,7 @@ impl Db {
                 .execute(p)
                 .await?;
             }
-            Db::Sqlite(_) | Db::Mongo(_) => {}
+            Db::Sqlite(_) | Db::Mongo(_) | Db::Redis(_) => {}
         }
         Ok(())
     }
@@ -320,6 +325,7 @@ impl Db {
             Db::Postgres(p) => sqlx::query("SELECT 1").execute(p).await.map(|_| ()),
             Db::MySql(p) => sqlx::query("SELECT 1").execute(p).await.map(|_| ()),
             Db::Mongo(m) => return m.ping().await,
+            Db::Redis(r) => return r.ping().await,
         }
         .map_err(AppError::from)
     }
@@ -330,6 +336,7 @@ impl Db {
             Db::Postgres(p) => p.close().await,
             Db::MySql(p) => p.close().await,
             Db::Mongo(m) => m.close().await,
+            Db::Redis(r) => r.close().await,
         }
     }
 }

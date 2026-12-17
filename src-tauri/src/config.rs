@@ -11,6 +11,7 @@ pub enum Driver {
     Postgres,
     Mysql,
     Mongodb,
+    Redis,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -192,8 +193,8 @@ impl ConnectionConfig {
                     return Err("Enter a user".into());
                 }
             }
-            // A MongoDB server without access control takes no user.
-            Driver::Mongodb => {
+            // A MongoDB or Redis server without access control takes no user.
+            Driver::Mongodb | Driver::Redis => {
                 if self.host.trim().is_empty() {
                     return Err("Enter a host".into());
                 }

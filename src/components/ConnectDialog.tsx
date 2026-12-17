@@ -83,6 +83,9 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
 
   const server = cfg.driver !== "sqlite";
   const mongo = cfg.driver === "mongodb";
+  const redis = cfg.driver === "redis";
+  /** SQL-only settings: fetch size, time zone and session SQL. */
+  const sql = server && !mongo && !redis;
 
   useEffect(() => {
     nameRef.current?.focus();
@@ -298,7 +301,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
           <div className="drivers">
             <span className="section-label">Driver</span>
             {DRIVERS.map((d) => {
-              const supported = d.id === "sqlite" || d.id === "postgres" || d.id === "mysql" || d.id === "mongodb";
+              const supported = d.id === "sqlite" || d.id === "postgres" || d.id === "mysql" || d.id === "mongodb" || d.id === "redis";
               const current = d.id === cfg.driver;
               const locked = !!editing && !current;
               return (
@@ -411,13 +414,13 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                       </div>
                     </div>
                     <label className="field">
-                      Database
+                      {redis ? "Database number" : "Database"}
                       <input
                         type="text"
                         className="mono"
                         value={cfg.database}
                         spellCheck={false}
-                        placeholder={cfg.driver === "postgres" ? "defaults to the user name" : mongo ? "blank shows every database" : "optional"}
+                        placeholder={cfg.driver === "postgres" ? "defaults to the user name" : mongo ? "blank shows every database" : redis ? "a number, 0 if blank" : "optional"}
                         onChange={(e) => patch({ database: e.target.value })}
                       />
                     </label>
@@ -552,14 +555,14 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                     Query timeout (seconds)
                     <input type="number" className="mono" min={1} value={cfg.advanced.query_timeout_secs} onChange={(e) => patchAdv({ query_timeout_secs: Math.max(1, num(e.target.value, 300)) })} />
                   </label>
-                  {!mongo && (
+                  {sql && (
                   <label className="field grow">
                     Fetch size (rows)
                     <input type="number" className="mono" min={1} max={10000} value={cfg.advanced.fetch_size} onChange={(e) => patchAdv({ fetch_size: Math.min(10000, Math.max(1, num(e.target.value, 500))) })} />
                   </label>
                   )}
                 </div>
-                {server && !mongo && (
+                {sql && (
                   <label className="field">
                     Session time zone
                     <input
@@ -574,7 +577,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                 )}
                 <label className="check">
                   <input type="checkbox" checked={cfg.advanced.read_only} onChange={(e) => patchAdv({ read_only: e.target.checked })} />
-                  {mongo ? "Read-only: refuse changes to documents and indexes" : "Read-only: refuse statements that change data"}
+                  {mongo ? "Read-only: refuse changes to documents and indexes" : redis ? "Read-only: refuse commands that change keys" : "Read-only: refuse statements that change data"}
                 </label>
                 <label className="check">
                   <input type="checkbox" checked={cfg.advanced.record_history} onChange={(e) => patchAdv({ record_history: e.target.checked })} />
@@ -590,7 +593,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                       <input type="checkbox" checked={cfg.advanced.keep_alive} onChange={(e) => patchAdv({ keep_alive: e.target.checked })} />
                       Keep alive: ping the server every 30 seconds
                     </label>
-                    {!mongo && (
+                    {sql && (
                     <label className="field">
                       Session setup SQL (runs on every connection, results are not shown)
                       <textarea

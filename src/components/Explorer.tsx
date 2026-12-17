@@ -9,6 +9,7 @@ import { DRIVER_LABEL, connDetail, type Conn, type TableViewMode } from "../lib/
 export interface ExplorerActions {
   onOpenTable: (conn: Conn, schema: string, table: string, view?: TableViewMode) => void;
   onOpenCollection: (conn: Conn, database: string, collection: string) => void;
+  onOpenRedis: (conn: Conn, database: string, group: string) => void;
   onOpenDiagram: (conn: Conn, schema: string, focus?: string) => void;
   onExport: (conn: Conn, schema: string, table: string) => void;
   onImport: (conn: Conn, schema: string, table: string) => void;
@@ -95,7 +96,9 @@ export function Explorer(props: Props) {
     const refresh = (conn: Conn): MenuItem => ({ label: "Refresh", onSelect: () => props.onRefresh(conn) });
     if (t.kind === "table")
       return [
-        { label: "Open documents", onSelect: () => props.onOpenCollection(t.conn, t.schema.name, t.table.name) },
+        t.conn.config.driver === "redis"
+          ? { label: "Browse keys", onSelect: () => props.onOpenRedis(t.conn, t.schema.name, t.table.name) }
+          : { label: "Open documents", onSelect: () => props.onOpenCollection(t.conn, t.schema.name, t.table.name) },
         { label: "Copy name", onSelect: () => copy(t.table.name) },
       ];
     if (t.kind === "schema") return [refresh(t.conn), { label: "Copy name", onSelect: () => copy(t.schema.name) }, { label: "Collapse all", onSelect: () => collapse(t.conn, t.schema.name) }];
@@ -114,7 +117,7 @@ export function Explorer(props: Props) {
 
   const menuItems = (t: Target): MenuItem[] => {
     const driver = t.kind === "source" ? t.config.driver : t.conn.config.driver;
-    if (driver === "mongodb") return mongoMenu(t);
+    if (driver === "mongodb" || driver === "redis") return mongoMenu(t);
     switch (t.kind) {
       case "source": {
         const { config, conn } = t;
@@ -200,9 +203,11 @@ export function Explorer(props: Props) {
   };
 
   const renderTables = (conn: Conn, schema: SchemaInfo) => {
-    const mongo = conn.config.driver === "mongodb";
+    const redis = conn.config.driver === "redis";
+    // Collections and key groups have no fixed columns to open out.
+    const mongo = conn.config.driver === "mongodb" || redis;
     const groups = [
-      { key: "tables" as const, label: mongo ? "collections" : "tables", items: schema.tables.filter((t) => t.kind === "table") },
+      { key: "tables" as const, label: redis ? "key groups" : mongo ? "collections" : "tables", items: schema.tables.filter((t) => t.kind === "table") },
       { key: "views" as const, label: "views", items: schema.tables.filter((t) => t.kind === "view") },
     ];
     return groups.map((g) => {
@@ -246,8 +251,8 @@ export function Explorer(props: Props) {
                       <Chevron open={tOpen} />
                     </button>
                     )}
-                    <button type="button" className="row-main" onClick={() => (mongo ? props.onOpenCollection : props.onOpenTable)(conn, schema.name, t.name)}>
-                      <Icon d={t.kind === "view" ? PATHS.view : PATHS.table} size={14} color="var(--text-3)" />
+                    <button type="button" className="row-main" onClick={() => (redis ? props.onOpenRedis : mongo ? props.onOpenCollection : props.onOpenTable)(conn, schema.name, t.name)}>
+                      <Icon d={t.kind === "view" ? PATHS.view : redis ? PATHS.folder : PATHS.table} size={14} color={redis ? "#E0AF68" : "var(--text-3)"} />
                       <span className="ellipsis">{t.name}</span>
                       {t.documents !== undefined && <span className="count">{t.documents.toLocaleString()}</span>}
                     </button>

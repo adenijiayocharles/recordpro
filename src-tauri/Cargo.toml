@@ -30,6 +30,7 @@ futures-util = "0.3.34"
 keyring = "4.2.0"
 csv = "1.4.0"
 mongodb = { version = "3.11.0", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver"] }
+redis = { version = "1.8.5", default-features = false, features = ["tokio-comp", "tls-rustls", "tls-rustls-webpki-roots"] }
 
 # Keep target/ small: line tables only for our code, no debug info for dependencies.
 [profile.dev]

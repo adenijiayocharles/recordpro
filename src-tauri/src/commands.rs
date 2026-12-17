@@ -8,6 +8,7 @@ use crate::db::edit::{self, RowEdit};
 use crate::db::mongo::{
     AggregateResult, ExportRequest, FindRequest, FindResult, IndexInfo, IndexRequest, Mongo,
 };
+use crate::db::redisdb::{KeyDetail, Redis, ScanResult};
 use crate::export::{self, ExportOptions, Exporter};
 use crate::import::{self, ColumnMapping, Guess, ImportOptions};
 use crate::mongo_export::{self, DocFormat};
@@ -1082,6 +1083,48 @@ pub async fn compare_tables(
         right_to_left,
         elapsed_ms: started.elapsed().as_millis() as u64,
     })
+}
+
+/// The Redis client behind a data source.
+async fn redis(state: &State<'_, AppState>, id: &str) -> AppResult<std::sync::Arc<Redis>> {
+    match &state.conns.get(id).await?.db {
+        Db::Redis(r) => Ok(r.clone()),
+        _ => Err(AppError::Invalid("This data source is not Redis".into())),
+    }
+}
+
+/// One batch of keys from a Redis database (`db` is its number), found with `SCAN`.
+#[tauri::command]
+pub async fn redis_scan(
+    id: String,
+    db: i64,
+    pattern: String,
+    kind: Option<String>,
+    cursor: String,
+    state: State<'_, AppState>,
+) -> AppResult<ScanResult> {
+    redis(&state, &id)
+        .await?
+        .scan(db, &pattern, kind.as_deref(), &cursor, 200)
+        .await
+}
+
+/// A key's type, expiry, size and a bounded part of its value.
+#[tauri::command]
+pub async fn redis_key(
+    id: String,
+    db: i64,
+    key: String,
+    offset: usize,
+    state: State<'_, AppState>,
+) -> AppResult<KeyDetail> {
+    redis(&state, &id).await?.key(db, &key, offset).await
+}
+
+/// Memory the server reports using, for the status bar; `None` when it will not say.
+#[tauri::command]
+pub async fn redis_memory(id: String, state: State<'_, AppState>) -> AppResult<Option<String>> {
+    Ok(redis(&state, &id).await?.used_memory().await)
 }
 
 /// The MongoDB client behind a data source.

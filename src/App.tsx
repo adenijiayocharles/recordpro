@@ -19,6 +19,7 @@ import type { Conn, Status, Tab, TableViewMode } from "./lib/types";
 const ConsoleView = lazy(() => import("./components/ConsoleView").then((m) => ({ default: m.ConsoleView })));
 const ImportDialog = lazy(() => import("./components/ImportDialog").then((m) => ({ default: m.ImportDialog })));
 const CompareView = lazy(() => import("./components/CompareView").then((m) => ({ default: m.CompareView })));
+const RedisView = lazy(() => import("./components/RedisView").then((m) => ({ default: m.RedisView })));
 const CollectionView = lazy(() => import("./components/CollectionView").then((m) => ({ default: m.CollectionView })));
 const DiagramView = lazy(() => import("./components/DiagramView").then((m) => ({ default: m.DiagramView })));
 
@@ -55,8 +56,9 @@ export default function App() {
   const tabConnId = activeTab && activeTab.kind !== "history" && activeTab.kind !== "compare" ? activeTab.connId : null;
   const activeConn = conns.find((c) => c.id === tabConnId) ?? conns[conns.length - 1] ?? null;
   // Consoles, diagrams and compare are SQL tools.
-  const sqlConns = conns.filter((c) => c.config.driver !== "mongodb");
-  const sqlConn = activeConn && activeConn.config.driver !== "mongodb" ? activeConn : null;
+  const isSql = (c: Conn) => c.config.driver !== "mongodb" && c.config.driver !== "redis";
+  const sqlConns = conns.filter(isSql);
+  const sqlConn = activeConn && isSql(activeConn) ? activeConn : null;
 
   const toConn = (opened: Opened, config: ConnectionConfig, sample = false): Conn => ({
     id: opened.id,
@@ -159,6 +161,13 @@ export default function App() {
   const openCollection = (conn: Conn, database: string, collection: string) =>
     openTab({ key: `${conn.id}/${database}/${collection}`, kind: "collection", connId: conn.id, database, collection, title: collection });
 
+  /** `group` is a key group from the explorer (`session:*`), or `(no prefix)`. */
+  const openRedis = (conn: Conn, database: string, group: string) => {
+    const db = Number(database.replace(/^db/, "")) || 0;
+    const pattern = group.endsWith(":*") ? group : "*";
+    openTab({ key: `redis:${conn.id}/${db}/${pattern}`, kind: "redis", connId: conn.id, db, pattern, title: `db${db} ${pattern}` });
+  };
+
   const compares = useRef(0);
   const openCompare = (conn: Conn, schema?: string, table?: string) => {
     compares.current += 1;
@@ -233,7 +242,7 @@ export default function App() {
       const conn = toConn(await api.connect(stored.id), stored);
       setConns((cs) => [...cs.filter((c) => c.id !== conn.id), conn]);
       setDialog(null);
-      if (!was && stored.driver !== "mongodb") openConsole(conn, "", false);
+      if (!was && stored.driver !== "mongodb" && stored.driver !== "redis") openConsole(conn, "", false);
       return { id: stored.id, error: null };
     } catch (e) {
       return { id: stored.id, error: errorMessage(e) };
@@ -344,6 +353,7 @@ export default function App() {
                 : null
           }
           onOpenCollection={openCollection}
+          onOpenRedis={openRedis}
           onOpenTable={openTable}
           onOpenDiagram={openDiagram}
           onCompare={openCompare}
@@ -402,6 +412,13 @@ export default function App() {
             }
             const conn = conns.find((c) => c.id === t.connId);
             if (!conn) return null;
+            if (t.kind === "redis") {
+              return (
+                <div key={t.key} className="tab-pane" hidden={!active}>
+                  <Suspense fallback={null}><RedisView conn={conn} db={t.db} pattern={t.pattern} active={active} onStatus={setStatus} /></Suspense>
+                </div>
+              );
+            }
             if (t.kind === "collection") {
               return (
                 <div key={t.key} className="tab-pane" hidden={!active}>
@@ -464,8 +481,8 @@ export default function App() {
           {!activeTab && (
             <div className="main-empty">
               <Icon d={PATHS.table} size={32} width={1.5} />
-              <strong>{sqlConn || !activeConn ? "Open a table or a console" : "Open a collection"}</strong>
-              <span>{sqlConn || !activeConn ? "Pick a table in the Database Explorer, or write SQL in a console." : "Pick a collection in the Database Explorer."}</span>
+              <strong>{sqlConn || !activeConn ? "Open a table or a console" : activeConn.config.driver === "redis" ? "Open a key group" : "Open a collection"}</strong>
+              <span>{sqlConn || !activeConn ? "Pick a table in the Database Explorer, or write SQL in a console." : activeConn.config.driver === "redis" ? "Pick a key group in the Database Explorer to browse its keys." : "Pick a collection in the Database Explorer."}</span>
               {sqlConn && (
                 <button type="button" className="btn" onClick={() => openConsole(sqlConn, "", false)}>
                   Open query console
