@@ -104,7 +104,7 @@ export function selectDistinct(driver: Driver, schema: string, table: string, co
   return `SELECT DISTINCT ${col}\nFROM ${qualifiedName(driver, schema, table)}\nORDER BY ${col}\nLIMIT ${rows};`;
 }
 
-/** Words that Rust (`destructive_startup_word`) refuses in "Run on connect"; this mirror only lets the dialog say so before it asks anything else. */
+/** Words that Rust (`destructive_startup_word`) refuses in "Session setup SQL"; this mirror only lets the dialog say so before it asks anything else. */
 const STARTUP_REFUSED = /\b(delete|drop|truncate|update|alter|rename|grant|revoke)\b/i;
 
 function withoutQuotedText(sql: string): string {

@@ -184,7 +184,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
     if (!ready || saving) return;
     if (startupRefused) {
       setTab("advanced");
-      setError("“Run on connect” cannot hold DELETE, UPDATE, DROP, TRUNCATE, ALTER, RENAME, GRANT or REVOKE.");
+      setError("“Session setup SQL” cannot hold DELETE, UPDATE, DROP, TRUNCATE, ALTER, RENAME, GRANT or REVOKE.");
       return;
     }
     // A query that names no database runs against whatever the connection starts in.
@@ -592,15 +592,18 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                     </label>
                     {!mongo && (
                     <label className="field">
-                      Run on connect
+                      Session setup SQL (runs on every connection, results are not shown)
                       <textarea
                         className="mono"
                         rows={3}
                         spellCheck={false}
                         value={cfg.advanced.on_connect}
-                        placeholder="SQL to run each time a connection opens, for example SET search_path TO app;"
+                        placeholder="Settings only, for example SET search_path TO app;"
                         onChange={(e) => patchAdv({ on_connect: e.target.value })}
                       />
+                      <span className="field-note">
+                        Runs silently each time a connection opens, for settings such as SET search_path. Rows it returns are discarded, and it is skipped by Test connection. To see a query's results, run it in a console.
+                      </span>
                       {startupRefused && (
                         <span className="field-note field-error" role="alert">
                           DELETE, UPDATE, DROP, TRUNCATE, ALTER, RENAME, GRANT and REVOKE are not allowed here, because this runs every time a connection opens.
@@ -639,7 +642,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
       </form>
       {askStartup && (
         <ConfirmDialog
-          title="No database named in “Run on connect”"
+          title="No database named in the session setup SQL"
           message={`${startupTables.map((t) => `“${t}”`).join(", ")} ${startupTables.length === 1 ? "has" : "have"} no database or schema in front, so ${startupTables.length === 1 ? "it" : "they"} will be looked up in whatever the connection starts in${cfg.database.trim() ? ` (${cfg.database.trim()})` : " (the server's default)"}, every time it opens. Save anyway?`}
           confirmLabel="Save anyway"
           onCancel={() => {

@@ -144,7 +144,7 @@ pub async fn test(
 ) -> AppResult<TestOutcome> {
     let started = Instant::now();
     // A test only checks that the server can be reached and logged in to, so
-    // the user's "Run on connect" script is left out: it may be slow, or fail
+    // the user's "Session setup SQL" is left out: it may be slow, or fail
     // for reasons that have nothing to do with the connection.
     let mut config = config.clone();
     config.advanced.on_connect.clear();

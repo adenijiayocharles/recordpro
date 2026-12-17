@@ -123,9 +123,7 @@ pub async fn connect(
         .map_err(|e| {
             let seen = setup_error.lock().unwrap_or_else(|p| p.into_inner()).take();
             match seen {
-                Some(msg) => {
-                    AppError::Invalid(format!("The \"Run on connect\" script failed: {msg}"))
-                }
+                Some(msg) => AppError::Invalid(format!("The \"Session setup SQL\" failed: {msg}")),
                 None => e.into(),
             }
         })?;
@@ -841,7 +839,7 @@ mod tests {
             .await
             .unwrap_err();
         let msg = e.to_string();
-        assert!(msg.contains("Run on connect"), "{msg}");
+        assert!(msg.contains("Session setup SQL"), "{msg}");
         assert!(!msg.contains("pool timed out"), "{msg}");
     }
 

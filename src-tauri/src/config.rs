@@ -172,7 +172,7 @@ impl ConnectionConfig {
         }
         if let Some(word) = destructive_startup_word(&self.advanced.on_connect) {
             return Err(format!(
-                "\"Run on connect\" runs every time a connection opens, so it cannot hold {word}. Use it for settings such as SET search_path."
+                "\"Session setup SQL\" runs every time a connection opens, so it cannot hold {word}. Use it for settings such as SET search_path."
             ));
         }
         match self.driver {
@@ -250,7 +250,7 @@ impl ConnectionConfig {
 /// The most rows one statement may bring back at a time.
 pub const MAX_FETCH_SIZE: usize = 10_000;
 
-/// Words that change or remove data or access. "Run on connect" runs on every
+/// Words that change or remove data or access. "Session setup SQL" runs on every
 /// connection, so a statement with one of them would run again and again.
 const DESTRUCTIVE_WORDS: &[&str] = &[
     "DELETE", "DROP", "TRUNCATE", "UPDATE", "ALTER", "RENAME", "GRANT", "REVOKE",
