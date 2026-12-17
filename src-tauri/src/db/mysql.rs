@@ -837,10 +837,22 @@ mod tests {
         live().await;
         cfg.advanced.connect_timeout_secs = 3;
         cfg.advanced.on_connect = "SELECT * FROM table_that_is_not_there".into();
-        let e = connect(&cfg, password().as_deref(), None).await.unwrap_err();
+        let e = connect(&cfg, password().as_deref(), None)
+            .await
+            .unwrap_err();
         let msg = e.to_string();
         assert!(msg.contains("Run on connect"), "{msg}");
         assert!(!msg.contains("pool timed out"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn live_test_connection_skips_the_startup_script() {
+        let Some(mut cfg) = live_config() else { return };
+        live().await;
+        cfg.advanced.on_connect = "SELECT * FROM table_that_is_not_there".into();
+        let dir = std::env::temp_dir();
+        let out = crate::state::test(&cfg, password().as_deref(), None, &dir).await;
+        assert!(out.is_ok(), "{:?}", out.err());
     }
 
     #[tokio::test]

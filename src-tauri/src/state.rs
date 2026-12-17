@@ -143,7 +143,12 @@ pub async fn test(
     askpass_dir: &Path,
 ) -> AppResult<TestOutcome> {
     let started = Instant::now();
-    let conn = open(config, password, ssh_secret, askpass_dir).await?;
+    // A test only checks that the server can be reached and logged in to, so
+    // the user's "Run on connect" script is left out: it may be slow, or fail
+    // for reasons that have nothing to do with the connection.
+    let mut config = config.clone();
+    config.advanced.on_connect.clear();
+    let conn = open(&config, password, ssh_secret, askpass_dir).await?;
     let version = conn.db.version().await?;
     let millis = started.elapsed().as_millis();
     conn.db.close().await;
