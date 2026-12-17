@@ -20,8 +20,10 @@ pub async fn run_query(
 
     // DROP, TRUNCATE and a DELETE or UPDATE with no WHERE wait for a yes. The
     // front end asks and sends the statement again with `confirmed`.
+    // A production source asks before anything that is not a plain read.
+    let production_ask = production_reason(&conn.config, &sql);
     if !confirmed.unwrap_or(false)
-        && let Some(why) = crate::db::detail::destructive_reason(&sql)
+        && let Some(why) = crate::db::detail::destructive_reason(&sql).or(production_ask)
     {
         return Ok(QueryRun::Error {
             error: QueryError {
@@ -220,4 +222,41 @@ pub async fn history_keep(days: i64, state: State<'_, AppState>) -> AppResult<()
         .purge_days(crate::history::now_ms(), days)
         .await?;
     Ok(())
+}
+
+/// Why a statement must be confirmed on a production source: it is not a plain read.
+fn production_reason(config: &ConnectionConfig, sql: &str) -> Option<&'static str> {
+    if !config.advanced.production
+        || !matches!(
+            config.driver,
+            Driver::Postgres | Driver::Mysql | Driver::Sqlite
+        )
+    {
+        return None;
+    }
+    crate::db::detail::read_only_violation(sql)
+        .map(|_| "This data source is marked as production, and this statement changes data or structure.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(production: bool) -> ConnectionConfig {
+        let mut c = ConnectionConfig::sqlite("i".into(), "n".into(), "f".into());
+        c.advanced.production = production;
+        c
+    }
+
+    #[test]
+    fn production_asks_for_changes_and_not_for_reads() {
+        let prod = config(true);
+        assert!(production_reason(&prod, "INSERT INTO t VALUES (1)").is_some());
+        assert!(production_reason(&prod, "CREATE TABLE t (x int)").is_some());
+        assert!(production_reason(&prod, "UPDATE t SET x = 1 WHERE id = 2").is_some());
+        assert!(production_reason(&prod, "SELECT * FROM t").is_none());
+        assert!(production_reason(&prod, "EXPLAIN SELECT 1").is_none());
+        // Off, nothing extra is asked.
+        assert!(production_reason(&config(false), "INSERT INTO t VALUES (1)").is_none());
+    }
 }

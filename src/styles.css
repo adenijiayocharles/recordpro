@@ -2719,3 +2719,14 @@ tr.st-row:hover .st-actions { display: inline-flex; }
 .txn-error {
   color: var(--error);
 }
+
+.prod-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--error);
+  background: color-mix(in srgb, var(--error) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--error) 40%, transparent);
+}

@@ -42,6 +42,7 @@ pub struct Redis {
     timeout: Duration,
     query_timeout: Duration,
     read_only: bool,
+    production: bool,
     /// One multiplexed connection per logical database, opened on first use.
     conns: Arc<tokio::sync::Mutex<HashMap<i64, MultiplexedConnection>>>,
 }
@@ -141,6 +142,7 @@ pub async fn connect(
         timeout: Duration::from_secs(config.advanced.connect_timeout_secs.max(1)),
         query_timeout: Duration::from_secs(config.advanced.query_timeout_secs.max(1)),
         read_only: config.advanced.read_only,
+        production: config.advanced.production,
         conns: Arc::default(),
     };
     // The client connects lazily; a PING makes a bad host or login fail now.
@@ -881,6 +883,12 @@ impl Redis {
                 {
                     return Ok(ask(why.to_string()));
                 }
+                if self.production && !confirmed {
+                    return Ok(ask(
+                        "This data source is marked as production, and this command changes data"
+                            .to_string(),
+                    ));
+                }
             }
         }
         let mut cmd = redis::cmd(&String::from_utf8_lossy(&args[0]));
@@ -1335,6 +1343,27 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("WRONGTYPE"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn live_production_asks_before_any_change_but_not_before_reads() {
+        let Some(mut cfg) = live_config() else {
+            return;
+        };
+        live().await;
+        cfg.advanced.production = true;
+        let r = connect(&cfg, password().as_deref(), None).await.unwrap();
+        let ask = r.command(9, "SET prod:k v", false).await.unwrap();
+        assert!(ask.confirm.is_some() && !ask.changed);
+        assert_eq!(
+            r.command(9, "GET prod:k", false).await.unwrap().text,
+            "(nil)"
+        );
+        let done = r.command(9, "SET prod:k v", true).await.unwrap();
+        assert!(done.confirm.is_none() && done.changed);
+        let read = r.command(9, "GET prod:k", false).await.unwrap();
+        assert!(read.confirm.is_none());
+        r.command(9, "DEL prod:k", true).await.unwrap();
     }
 
     #[tokio::test]

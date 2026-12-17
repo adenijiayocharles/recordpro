@@ -84,6 +84,8 @@ export interface ConnectionConfig {
     fetch_size: number;
     time_zone: string | null;
     read_only: boolean;
+    /** Ask before any statement or command that changes data or structure. */
+    production: boolean;
     reconnect: boolean;
     keep_alive: boolean;
     on_connect: string;
@@ -620,6 +622,7 @@ export function blankConfig(driver: Driver): ConnectionConfig {
       fetch_size: getSettings().newFetch,
       time_zone: null,
       read_only: getSettings().newReadOnly,
+      production: false,
       reconnect: true,
       keep_alive: false,
       on_connect: "",

@@ -80,6 +80,8 @@ pub struct AdvancedConfig {
     /// IANA name such as `Europe/London`; `None` keeps the server default.
     pub time_zone: Option<String>,
     pub read_only: bool,
+    /// A production data source: any statement that changes data or structure asks first.
+    pub production: bool,
     /// Test a pooled connection before using it, so a dropped one is replaced.
     pub reconnect: bool,
     /// Ping the server every 30 seconds so idle connections are not closed.
@@ -103,6 +105,7 @@ impl Default for AdvancedConfig {
             fetch_size: 500,
             time_zone: None,
             read_only: false,
+            production: false,
             reconnect: true,
             keep_alive: false,
             on_connect: String::new(),
