@@ -1,74 +1,188 @@
 import { useSyncExternalStore } from "react";
+import { ACTIONS, normalize, validBinding, type ActionId } from "./keymap";
 
 /** Preferences that change how the app looks and behaves. Nothing secret lives here. */
 export interface Settings {
   theme: "dark" | "light" | "system";
-  /** New data sources start with Read-only ticked. */
-  newReadOnly: boolean;
-  /** Days of query history to keep. */
-  historyDays: 7 | 30 | 90 | 365;
+  density: "compact" | "comfortable" | "roomy";
   accent: string;
   editorFont: "JetBrains Mono" | "SF Mono" | "Menlo";
   editorSize: number;
   editorLine: number;
-  nullText: "<null>" | "NULL" | "";
+  // Editor
   indentWith: "spaces" | "tabs";
   indentSize: number;
+  keywordCase: "upper" | "lower";
+  autoIndent: boolean;
   lineNumbers: boolean;
   highlightLine: boolean;
   wrapLines: boolean;
+  showWhitespace: boolean;
+  /** Column of the vertical guide line; 0 hides it. */
+  ruler: number;
+  cursor: "line" | "block" | "underline";
   closeBrackets: boolean;
   suggest: boolean;
+  /** Milliseconds to wait before suggestions appear. */
+  completionDelay: number;
+  acceptWith: "tab" | "enter" | "both";
+  // Results and data views
+  nullText: "<null>" | "NULL" | "";
+  numberFormat: "en" | "de" | "fr" | "raw";
+  /** Digits after the point for decimal columns; -1 keeps what the database sent. */
+  decimals: number;
+  rowNumbers: boolean;
+  dateFormat: "iso" | "dmy" | "mdy";
+  timeFormat: "24" | "12";
+  boolAs: "text" | "mark" | "bit";
+  maxColumnWidth: number;
+  /** Characters of a long value shown in a cell; the full value is in the tooltip. */
+  cutoff: number;
+  rowHeight: "compact" | "normal" | "tall";
+  zebra: boolean;
+  highlightEdited: boolean;
+  typeIcons: boolean;
+  pinKeys: boolean;
+  doubleClickEdit: boolean;
+  confirmDelete: boolean;
+  // Queries and history
+  runSelection: boolean;
+  newReadOnly: boolean;
+  newTimeout: number;
+  newFetch: number;
+  /** Days of query history to keep. */
+  historyDays: 7 | 30 | 90 | 365;
+  /** Shortcuts changed from their defaults. */
+  keys: Partial<Record<ActionId, string>>;
 }
 
 export const ACCENTS = ["#4c9aff", "#7dcfff", "#9ece6a", "#e0af68", "#ff9e64", "#bb9af7", "#f7768e"];
 
 export const DEFAULTS: Settings = {
   theme: "dark",
-  newReadOnly: false,
-  historyDays: 90,
+  density: "comfortable",
   accent: "#4c9aff",
   editorFont: "JetBrains Mono",
   editorSize: 13,
   editorLine: 22,
-  nullText: "NULL",
   indentWith: "spaces",
   indentSize: 2,
+  keywordCase: "upper",
+  autoIndent: true,
   lineNumbers: true,
   highlightLine: true,
   wrapLines: false,
+  showWhitespace: false,
+  ruler: 0,
+  cursor: "line",
   closeBrackets: true,
   suggest: true,
+  completionDelay: 100,
+  acceptWith: "both",
+  nullText: "NULL",
+  numberFormat: "en",
+  decimals: -1,
+  rowNumbers: true,
+  dateFormat: "iso",
+  timeFormat: "24",
+  boolAs: "text",
+  maxColumnWidth: 600,
+  cutoff: 300,
+  rowHeight: "normal",
+  zebra: false,
+  highlightEdited: true,
+  typeIcons: true,
+  pinKeys: false,
+  doubleClickEdit: true,
+  confirmDelete: true,
+  runSelection: true,
+  newReadOnly: false,
+  newTimeout: 300,
+  newFetch: 500,
+  historyDays: 90,
+  keys: {},
 };
 
 const KEY = "recordpro.settings";
-const FONTS = ["JetBrains Mono", "SF Mono", "Menlo"];
-const HISTORY_DAYS = [7, 30, 90, 365];
-const NULLS = ["<null>", "NULL", ""];
 
-const num = (v: unknown, lo: number, hi: number, d: number) => (typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : d);
-const bool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
+/** What is allowed for each value: a list of choices, a number range, or true/false. */
+interface Range {
+  lo: number;
+  hi: number;
+}
+const range = (lo: number, hi: number): Range => ({ lo, hi });
+
+const RULES: { [K in Exclude<keyof Settings, "keys">]: readonly Settings[K][] | Range | "bool" } = {
+  theme: ["dark", "light", "system"],
+  density: ["compact", "comfortable", "roomy"],
+  accent: ACCENTS,
+  editorFont: ["JetBrains Mono", "SF Mono", "Menlo"],
+  editorSize: range(10, 24),
+  editorLine: range(14, 40),
+  indentWith: ["spaces", "tabs"],
+  indentSize: range(1, 8),
+  keywordCase: ["upper", "lower"],
+  autoIndent: "bool",
+  lineNumbers: "bool",
+  highlightLine: "bool",
+  wrapLines: "bool",
+  showWhitespace: "bool",
+  ruler: range(0, 200),
+  cursor: ["line", "block", "underline"],
+  closeBrackets: "bool",
+  suggest: "bool",
+  completionDelay: range(0, 2000),
+  acceptWith: ["tab", "enter", "both"],
+  nullText: ["<null>", "NULL", ""],
+  numberFormat: ["en", "de", "fr", "raw"],
+  decimals: range(-1, 8),
+  rowNumbers: "bool",
+  dateFormat: ["iso", "dmy", "mdy"],
+  timeFormat: ["24", "12"],
+  boolAs: ["text", "mark", "bit"],
+  maxColumnWidth: range(120, 1200),
+  cutoff: range(20, 5000),
+  rowHeight: ["compact", "normal", "tall"],
+  zebra: "bool",
+  highlightEdited: "bool",
+  typeIcons: "bool",
+  pinKeys: "bool",
+  doubleClickEdit: "bool",
+  confirmDelete: "bool",
+  runSelection: "bool",
+  newReadOnly: "bool",
+  newTimeout: range(5, 3600),
+  newFetch: range(100, 10000),
+  historyDays: [7, 30, 90, 365],
+};
 
 /** Take whatever was stored and keep only values that make sense, so a hand-edited or old file cannot break the app. */
 export function sanitize(raw: unknown): Settings {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  return {
-    theme: r.theme === "light" || r.theme === "system" ? r.theme : "dark",
-    newReadOnly: bool(r.newReadOnly, DEFAULTS.newReadOnly),
-    historyDays: HISTORY_DAYS.includes(r.historyDays as number) ? (r.historyDays as Settings["historyDays"]) : DEFAULTS.historyDays,
-    accent: typeof r.accent === "string" && ACCENTS.includes(r.accent) ? r.accent : DEFAULTS.accent,
-    editorFont: FONTS.includes(r.editorFont as string) ? (r.editorFont as Settings["editorFont"]) : DEFAULTS.editorFont,
-    editorSize: num(r.editorSize, 10, 24, DEFAULTS.editorSize),
-    editorLine: num(r.editorLine, 14, 40, DEFAULTS.editorLine),
-    nullText: NULLS.includes(r.nullText as string) ? (r.nullText as Settings["nullText"]) : DEFAULTS.nullText,
-    indentWith: r.indentWith === "tabs" ? "tabs" : "spaces",
-    indentSize: num(r.indentSize, 1, 8, DEFAULTS.indentSize),
-    lineNumbers: bool(r.lineNumbers, DEFAULTS.lineNumbers),
-    highlightLine: bool(r.highlightLine, DEFAULTS.highlightLine),
-    wrapLines: bool(r.wrapLines, DEFAULTS.wrapLines),
-    closeBrackets: bool(r.closeBrackets, DEFAULTS.closeBrackets),
-    suggest: bool(r.suggest, DEFAULTS.suggest),
-  };
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(RULES) as (keyof typeof RULES)[]) {
+    const rule = RULES[key];
+    const v = r[key];
+    const d = DEFAULTS[key];
+    if (rule === "bool") out[key] = typeof v === "boolean" ? v : d;
+    else if (Array.isArray(rule)) out[key] = (rule as readonly unknown[]).includes(v) ? v : d;
+    else {
+      const { lo, hi } = rule as Range;
+      out[key] = typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : d;
+    }
+  }
+  // Shortcuts: keep a valid one for a known action, and drop any two that clash so one key never does two things.
+  const keys: Settings["keys"] = {};
+  const given = (r.keys && typeof r.keys === "object" ? r.keys : {}) as Record<string, unknown>;
+  const used = new Set<string>();
+  for (const a of ACTIONS) {
+    const v = given[a.id];
+    if (validBinding(v) && v !== a.default && !used.has(v)) keys[a.id] = v;
+  }
+  for (const a of ACTIONS) used.add(normalize(keys[a.id] ?? a.default));
+  if (used.size < ACTIONS.length) return sanitize({ ...r, keys: {} });
+  out.keys = keys;
+  return out as unknown as Settings;
 }
 
 function read(): Settings {
@@ -93,6 +207,7 @@ export function applyToPage(s: Settings) {
   root.setProperty("--editor-font", `"${s.editorFont}", ui-monospace, monospace`);
   root.setProperty("--editor-size", `${s.editorSize}px`);
   root.setProperty("--editor-line", `${s.editorLine}px`);
+  root.setProperty("--tree-row", `${{ compact: 24, comfortable: 28, roomy: 34 }[s.density]}px`);
 }
 
 export function getSettings(): Settings {

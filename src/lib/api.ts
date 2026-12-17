@@ -615,8 +615,8 @@ export function blankConfig(driver: Driver): ConnectionConfig {
     ssh: { enabled: false, host: "", port: 22, user: "", auth: "key", key_file: null, keepalive_secs: 30 },
     advanced: {
       connect_timeout_secs: 10,
-      query_timeout_secs: 300,
-      fetch_size: 500,
+      query_timeout_secs: getSettings().newTimeout,
+      fetch_size: getSettings().newFetch,
       time_zone: null,
       read_only: getSettings().newReadOnly,
       reconnect: true,

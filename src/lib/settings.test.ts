@@ -23,4 +23,16 @@ describe("sanitize", () => {
     expect(s.accent).toBe(DEFAULTS.accent);
     expect(s.editorFont).toBe(DEFAULTS.editorFont);
   });
+  it("keeps valid shortcuts and drops bad or clashing ones", () => {
+    expect(sanitize({ keys: { run: "Mod-r" } }).keys).toEqual({ run: "Mod-r" });
+    expect(sanitize({ keys: { run: "r" } }).keys).toEqual({});
+    expect(sanitize({ keys: { nope: "Mod-r" } }).keys).toEqual({});
+    // Two actions on one shortcut, or one on another's default, resets them all.
+    expect(sanitize({ keys: { run: "Mod-x", history: "Mod-x" } }).keys).toEqual({});
+    expect(sanitize({ keys: { run: "Mod-," } }).keys).toEqual({});
+  });
+  it("checks the new choices and ranges", () => {
+    const s = sanitize({ numberFormat: "xx", ruler: 500, decimals: 2, rowHeight: "tall", keywordCase: "asis", newFetch: 1 });
+    expect(s).toMatchObject({ numberFormat: "en", ruler: 200, decimals: 2, rowHeight: "tall", keywordCase: "upper", newFetch: 100 });
+  });
 });

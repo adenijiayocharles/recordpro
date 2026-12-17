@@ -2,12 +2,32 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { columnSizingFeature, createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Icon, PATHS } from "./Icon";
-import { useSettings } from "../lib/settings";
-import { KINDS, MIN_COLUMN_WIDTH, columnWidth, formatCell, kindOf, type Kind } from "../lib/columnKind";
+import { useSettings, type Settings } from "../lib/settings";
+import { cutText, formatBool, formatDateTime, formatNumber } from "../lib/format";
+import { KINDS, MIN_COLUMN_WIDTH, columnWidth, kindOf, type Kind } from "../lib/columnKind";
 import type { Cell, ColumnInfo, Sort } from "../lib/api";
 
-const ROW_HEIGHT = 29;
+const ROW_HEIGHTS = { compact: 24, normal: 29, tall: 36 } as const;
 const NUM_WIDTH = 64;
+
+/** The text a cell shows. Only display changes: edits, exports and the tooltip use the real value. */
+function display(value: Cell, kind: Kind, info: ColumnInfo, s: Settings): string {
+  if (/bool/i.test(info.data_type) || typeof value === "boolean") {
+    const b = formatBool(value, s.boolAs);
+    if (b !== null) return b;
+  }
+  let text = String(value);
+  if (kind === "time" && typeof value === "string") text = formatDateTime(value, s.dateFormat, s.timeFormat);
+  else if ((kind === "int" || kind === "money") && s.numberFormat !== "raw" || s.decimals >= 0 && kind === "money") {
+    if (kind === "int") text = formatNumber(value as string | number, s.numberFormat, -1);
+    else if (kind === "money") {
+      // Money keeps at least two decimals unless a number of places is chosen.
+      const frac = /\.(\d+)$/.exec(String(value))?.[1].length ?? 0;
+      text = formatNumber(value as string | number, s.numberFormat, s.decimals >= 0 ? s.decimals : frac < 2 ? 2 : -1);
+    }
+  }
+  return cutText(text, s.cutoff);
+}
 
 interface Meta {
   kind: Kind;
@@ -49,7 +69,11 @@ interface Props {
 }
 
 export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedColumn, onSelectColumn, resetKey, edit }: Props) {
-  const { nullText } = useSettings();
+  const st = useSettings();
+  const { nullText } = st;
+  const rowH = ROW_HEIGHTS[st.rowHeight];
+  const showNumbers = st.rowNumbers || !!edit;
+  const numWidth = showNumbers ? NUM_WIDTH : 0;
   const scrollRef = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState<{ row: number; col: string } | null>(null);
   useEffect(() => setEditing(null), [resetKey, columns]);
@@ -67,11 +91,11 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
           helper.accessor((row) => row[i], {
             id: info.name,
             header: info.name,
-            size: columnWidth(info.name, meta.get(info.name)!.kind),
+            size: Math.min(st.maxColumnWidth, columnWidth(info.name, meta.get(info.name)!.kind)),
           }),
         ),
       ),
-    [columns, meta],
+    [columns, meta, st.maxColumnWidth],
   );
 
   // Widths the user has dragged. A different table starts from the defaults again.
@@ -102,30 +126,48 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   const virtualizer = useVirtualizer({
     count: tableRows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => rowH,
     overscan: 12,
   });
+
+  useEffect(() => {
+    virtualizer.measure();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rowH]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 });
   }, [resetKey]);
 
   const headers = table.getHeaderGroups()[0]?.headers ?? [];
-  const totalWidth = NUM_WIDTH + headers.reduce((sum, h) => sum + widthOf(h.id, h.getSize()), 0);
+  // Key columns can stay in view while the rest scroll; each sits after the ones pinned before it.
+  const pinned = useMemo(() => new Set(st.pinKeys ? columns.filter((c) => c.primary_key).map((c) => c.name) : []), [st.pinKeys, columns]);
+  const pinLeft = (id: string) => {
+    let left = numWidth;
+    for (const h of headers) {
+      if (h.id === id) return left;
+      if (pinned.has(h.id)) left += widthOf(h.id, h.getSize());
+    }
+    return left;
+  };
+  const pinStyle = (id: string): React.CSSProperties => (pinned.has(id) ? { position: "sticky", left: pinLeft(id) } : {});
+  const totalWidth = numWidth + headers.reduce((sum, h) => sum + widthOf(h.id, h.getSize()), 0);
 
   return (
     <div className="grid-scroll" ref={scrollRef}>
       <div
-        className="grid"
+        className={"grid" + (st.zebra ? " zebra" : "")}
         role="grid"
         aria-rowcount={tableRows.length + 1}
         aria-colcount={headers.length + 1}
-        style={{ width: totalWidth }}
+        style={{ width: totalWidth, ["--row-h" as string]: `${rowH}px` }}
       >
         <div className="grid-head" role="row">
-          <div className="cell rownum head-cell" role="columnheader">
-            #
-          </div>
+          {showNumbers && (
+            <div className="cell rownum head-cell" role="columnheader">
+              #
+            </div>
+          )}
           {headers.map((h) => {
             const m = meta.get(h.id)!;
             const k = KINDS[m.kind];
@@ -135,8 +177,8 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                 key={h.id}
                 role="columnheader"
                 aria-sort={dir === "asc" ? "ascending" : dir === "desc" ? "descending" : "none"}
-                className={"head-cell" + (selectedColumn === h.id ? " selected" : "")}
-                style={{ width: widthOf(h.id, h.getSize()), position: "relative" }}
+                className={"head-cell" + (selectedColumn === h.id ? " selected" : "") + (pinned.has(h.id) ? " pinned" : "")}
+                style={{ width: widthOf(h.id, h.getSize()), position: "relative", ...pinStyle(h.id) }}
               >
                 <button
                   type="button"
@@ -148,7 +190,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                     onSort?.(h.id);
                   }}
                 >
-                  <Icon d={k.path} size={12} color={k.color} width={1.8} />
+                  {st.typeIcons && <Icon d={k.path} size={12} color={k.color} width={1.8} />}
                   <span className="ellipsis">{h.id}</span>
                   {onSort && (
                     <span className={"sort-arrow" + (dir ? " on" : "")}>
@@ -185,17 +227,19 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                 role="row"
                 aria-rowindex={v.index + 2}
                 aria-selected={edit ? edit.selectedRow === v.index : undefined}
-                className={"grid-row" + (state === "deleted" ? " row-deleted" : "") + (isNew ? " row-new" : "") + (edit?.selectedRow === v.index ? " row-selected" : "")}
-                style={{ height: ROW_HEIGHT, transform: `translateY(${v.start}px)` }}
+                className={"grid-row" + (state === "deleted" ? " row-deleted" : "") + (isNew ? " row-new" : "") + (edit?.selectedRow === v.index ? " row-selected" : "") + (v.index % 2 ? " odd" : "")}
+                style={{ height: rowH, transform: `translateY(${v.start}px)` }}
               >
+                {showNumbers && (
                 <div
                   className={"cell rownum" + (edit ? " pickable" : "")}
                   role="rowheader"
                   title={edit ? "Select this row" : undefined}
                   onClick={edit ? () => edit.onSelectRow(edit.selectedRow === v.index ? null : v.index) : undefined}
                 >
-                  {isNew ? "+" : offset + v.index + 1}
+                  {isNew ? "+" : st.rowNumbers ? offset + v.index + 1 : ""}
                 </div>
+                )}
                 {row.getAllCells().map((cell) => {
                   const m = meta.get(cell.column.id)!;
                   const k = KINDS[m.kind];
@@ -222,13 +266,16 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                     <div
                       key={cell.id}
                       role="gridcell"
-                      className={"cell" + (k.right ? " right" : "") + (changed ? " cell-changed" : "")}
-                      style={{ width, color: value === null || value === undefined ? undefined : cellColor(m.kind, m.info) }}
-                      onClick={() => onSelectColumn(m.info)}
-                      onDoubleClick={edit && state !== "deleted" ? () => setEditing({ row: v.index, col: cell.column.id }) : undefined}
+                      className={"cell" + (k.right ? " right" : "") + (changed && st.highlightEdited ? " cell-changed" : "") + (pinned.has(cell.column.id) ? " pinned" : "")}
+                      style={{ width, ...pinStyle(cell.column.id), color: value === null || value === undefined ? undefined : cellColor(m.kind, m.info) }}
+                      onClick={() => {
+                        onSelectColumn(m.info);
+                        if (!st.doubleClickEdit && edit && state !== "deleted") setEditing({ row: v.index, col: cell.column.id });
+                      }}
+                      onDoubleClick={st.doubleClickEdit && edit && state !== "deleted" ? () => setEditing({ row: v.index, col: cell.column.id }) : undefined}
                       title={value === null ? "NULL" : value === undefined ? "Uses the column's default" : String(value)}
                     >
-                      {value === null ? <span className="null">{nullText}</span> : value === undefined ? <span className="null">DEFAULT</span> : formatCell(value, m.kind)}
+                      {value === null ? <span className="null">{nullText}</span> : value === undefined ? <span className="null">DEFAULT</span> : display(value, m.kind, m.info, st)}
                     </div>
                   );
                 })}

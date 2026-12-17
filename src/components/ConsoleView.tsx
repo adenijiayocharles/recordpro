@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ExportDialog } from "./ExportDialog";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { bindingFor, show } from "../lib/keymap";
+import { useSettings } from "../lib/settings";
 import { DataGrid } from "./DataGrid";
 import { Icon, PATHS } from "./Icon";
 import { SqlEditor, type EditorError } from "./SqlEditor";
@@ -55,6 +57,7 @@ function uniqueColumns(columns: ColumnInfo[]): ColumnInfo[] {
 }
 
 export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus, onOpenHistory, session, onOpenInEditor, registerRun }: Props) {
+  const runKey = show(bindingFor("run", useSettings().keys));
   const [outcome, setOutcome] = useState<Outcome>({ kind: "none" });
   const [editorError, setEditorError] = useState<EditorError | null>(null);
   const [log, setLog] = useState<LogLine[]>([]);
@@ -303,7 +306,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
             )}
           </div>
         ) : outcome.kind === "none" ? (
-          <p className="results-empty">Press ⌘↵ to run the statement under the cursor.</p>
+          <p className="results-empty">Press {runKey} to run the statement under the cursor.</p>
         ) : outcome.kind === "running" ? (
           <div className="results-empty">
             <p>Running…</p>

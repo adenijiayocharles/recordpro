@@ -1,6 +1,8 @@
 import { Icon, PATHS } from "./Icon";
 import { connDetail, type Conn } from "../lib/types";
 import { Button } from "./ui";
+import { bindingFor, show } from "../lib/keymap";
+import { useSettings } from "../lib/settings";
 
 export function Logo() {
   return (
@@ -20,6 +22,8 @@ interface Props {
 
 /** Search everywhere arrives in a later step, so that box is inert for now. */
 export function Header({ conn, onRun, onSettings }: Props) {
+  const keys = useSettings().keys;
+  const runKey = show(bindingFor("run", keys));
   const detail = conn ? connDetail(conn.config, conn.sample) : "";
   return (
     <header className="header">
@@ -33,10 +37,10 @@ export function Header({ conn, onRun, onSettings }: Props) {
       )}
       <div className="grow" />
       {onRun && (
-        <Button type="button" className="run-btn" variant="primary" onClick={onRun} title="Run the statement under the cursor (⌘↵)">
+        <Button type="button" className="run-btn" variant="primary" onClick={onRun} title={`Run the statement under the cursor (${runKey})`}>
           <Icon d={PATHS.play} size={12} width={2.5} />
           Run
-          <kbd>⌘↵</kbd>
+          <kbd>{runKey}</kbd>
         </Button>
       )}
       <button type="button" className="search" disabled title="Search everywhere arrives in phase 5">
@@ -44,7 +48,7 @@ export function Header({ conn, onRun, onSettings }: Props) {
         <span className="grow">Search tables, columns, files…</span>
         <kbd>⇧⇧</kbd>
       </button>
-      <button type="button" className="icon-btn" aria-label="Settings" title="Settings (⌘,)" onClick={onSettings}>
+      <button type="button" className="icon-btn" aria-label="Settings" title={`Settings (${show(bindingFor("settings", keys))})`} onClick={onSettings}>
         <Icon d={PATHS.gear} size={18} />
       </button>
     </header>

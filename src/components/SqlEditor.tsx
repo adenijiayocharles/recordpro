@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
-import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
+import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewline } from "@codemirror/commands";
 import { MySQL, PostgreSQL, SQLite, sql, type SQLDialect } from "@codemirror/lang-sql";
 import { HighlightStyle, bracketMatching, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language";
 import { setDiagnostics, type Diagnostic } from "@codemirror/lint";
@@ -10,6 +10,7 @@ import {
   drawSelection,
   highlightActiveLine,
   highlightActiveLineGutter,
+  highlightWhitespace,
   keymap,
   lineNumbers,
   placeholder,
@@ -19,6 +20,7 @@ import type { Driver, Schema } from "../lib/api";
 import { defaultSchema } from "../lib/defaultSchema";
 import { statementAt } from "../lib/sql";
 import { useSettings, type Settings } from "../lib/settings";
+import { bindingFor, show } from "../lib/keymap";
 
 /** An error to underline: where it starts is relative to the statement that ran. */
 export interface EditorError {
@@ -106,6 +108,11 @@ function wordEnd(text: string, pos: number): number {
   return pos + (m ? m[0].length : 1);
 }
 
+/** The Run shortcut, which Settings can change. */
+function runKeymap(keys: Settings["keys"], run: { current: (v: EditorView) => boolean }) {
+  return Prec.highest(keymap.of([{ key: bindingFor("run", keys), run: (v) => run.current(v) }]));
+}
+
 /** The parts of the editor a person can change in Settings. */
 function prefsExtension(p: Settings) {
   return [
@@ -113,8 +120,29 @@ function prefsExtension(p: Settings) {
     p.highlightLine ? highlightActiveLine() : [],
     p.wrapLines ? EditorView.lineWrapping : [],
     p.closeBrackets ? closeBrackets() : [],
+    p.showWhitespace ? highlightWhitespace() : [],
+    p.autoIndent ? indentOnInput() : Prec.high(keymap.of([{ key: "Enter", run: insertNewline }])),
     indentUnit.of(p.indentWith === "tabs" ? "\t" : " ".repeat(p.indentSize)),
     EditorState.tabSize.of(p.indentSize),
+    autocompletion({ icons: false, activateOnTyping: p.suggest, activateOnTypingDelay: p.completionDelay, defaultKeymap: false }),
+    Prec.highest(
+      keymap.of([
+        ...completionKeymap.filter((k) => k.key !== "Enter" || p.acceptWith !== "tab"),
+        ...(p.acceptWith === "enter" ? [] : [{ key: "Tab", run: acceptCompletion }]),
+      ]),
+    ),
+    p.ruler > 0
+      ? EditorView.theme({
+          ".cm-content": {
+            backgroundImage: `linear-gradient(to right, transparent calc(6px + ${p.ruler}ch), var(--line-2) calc(6px + ${p.ruler}ch), var(--line-2) calc(7px + ${p.ruler}ch), transparent calc(7px + ${p.ruler}ch))`,
+          },
+        })
+      : [],
+    p.cursor === "line"
+      ? []
+      : EditorView.theme({
+          ".cm-cursor, .cm-dropCursor": p.cursor === "block" ? { borderLeft: "none", width: "0.6em", backgroundColor: "var(--accent)", opacity: 0.55 } : { borderLeft: "none", width: "0.6em", borderBottom: "2px solid var(--accent)" },
+        }),
   ];
 }
 
@@ -123,6 +151,8 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
   const view = useRef<EditorView | null>(null);
   const language = useRef(new Compartment());
   const prefs = useRef(new Compartment());
+  const runKey = useRef(new Compartment());
+  const runHereRef = useRef<(v: EditorView) => boolean>(() => false);
   const settings = useSettings();
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -137,16 +167,16 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
         dialect: DIALECTS[driver],
         schema: completionSchema(schema),
         defaultSchema: defaultSchema(schema)?.name,
-        upperCaseKeywords: true,
+        upperCaseKeywords: settings.keywordCase === "upper",
       }),
-    [driver, schema],
+    [driver, schema, settings.keywordCase],
   );
 
   useEffect(() => {
     const runHere = (v: EditorView) => {
       const { from, to } = v.state.selection.main;
       const doc = v.state.doc.toString();
-      if (from !== to) {
+      if (from !== to && settingsRef.current.runSelection) {
         runRef.current(doc.slice(from, to), from);
         return true;
       }
@@ -154,21 +184,20 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
       if (span) runRef.current(doc.slice(span.from, span.to), span.from);
       return true;
     };
+    runHereRef.current = runHere;
     const state = EditorState.create({
       doc: initialDoc,
       extensions: [
         prefs.current.of(prefsExtension(settingsRef.current)),
         drawSelection(),
         history(),
-        indentOnInput(),
         bracketMatching(),
-        autocompletion({ icons: false, activateOnTyping: settingsRef.current.suggest }),
         language.current.of(languageExt),
         syntaxHighlighting(highlight),
-        placeholder("Write SQL here. ⌘↵ runs the statement under the cursor."),
+        placeholder(`Write SQL here. ${show(bindingFor("run", settingsRef.current.keys))} runs the statement under the cursor.`),
         theme,
-        Prec.highest(keymap.of([{ key: "Mod-Enter", run: runHere }])),
-        keymap.of([...closeBracketsKeymap, ...completionKeymap, ...historyKeymap, indentWithTab, ...defaultKeymap]),
+        runKey.current.of(Prec.highest(runKeymap(settingsRef.current.keys, runHereRef))),
+        keymap.of([...closeBracketsKeymap, ...historyKeymap, indentWithTab, ...defaultKeymap]),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {
             changeRef.current(u.state.doc.toString());
@@ -189,7 +218,7 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
   }, []);
 
   useEffect(() => {
-    view.current?.dispatch({ effects: prefs.current.reconfigure(prefsExtension(settings)) });
+    view.current?.dispatch({ effects: [prefs.current.reconfigure(prefsExtension(settings)), runKey.current.reconfigure(runKeymap(settings.keys, runHereRef))] });
   }, [settings]);
 
   useEffect(() => {

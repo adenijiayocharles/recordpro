@@ -1,21 +1,26 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { ACTIONS, FIXED, bindingFor, bindingFromEvent, conflict, show, type ActionId } from "../lib/keymap";
 import { ACCENTS, DEFAULTS, getSettings, saveSettings, type Settings } from "../lib/settings";
 import { Button, Select, TextInput } from "./ui";
 
-type Section = "appearance" | "editor" | "results" | "queries";
+type Section = "appearance" | "editor" | "data" | "keymap" | "queries" | "drivers";
 const SECTIONS: { id: Section; label: string }[] = [
   { id: "appearance", label: "Appearance" },
   { id: "editor", label: "Editor" },
-  { id: "results", label: "Results" },
+  { id: "data", label: "Data views" },
+  { id: "keymap", label: "Keymap" },
   { id: "queries", label: "Queries and history" },
+  { id: "drivers", label: "Drivers" },
 ];
 
 function Row({ label, note, children }: { label: string; note?: string; children: ReactNode }) {
   return (
     <div className="set-row">
       <div className="set-label">
-        {label}
-        {note && <span className="set-note">{note}</span>}
+        <span>
+          {label}
+          {note && <span className="set-note">{note}</span>}
+        </span>
       </div>
       <div className="set-control">{children}</div>
     </div>
@@ -31,21 +36,76 @@ function Check({ label, checked, onChange }: { label: string; checked: boolean; 
   );
 }
 
+type Choice = readonly [string, string];
+
 /** Settings are a draft until Apply or OK, so Cancel throws every change away. */
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [draft, setDraft] = useState<Settings>(getSettings);
   const [section, setSection] = useState<Section>("appearance");
+  const [recording, setRecording] = useState<ActionId | null>(null);
+  const [keyError, setKeyError] = useState<string | null>(null);
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setDraft((d) => ({ ...d, [k]: v }));
-  const number = (k: "editorSize" | "editorLine" | "indentSize") => (e: React.ChangeEvent<HTMLInputElement>) => {
+
+  const number = (k: { [K in keyof Settings]: Settings[K] extends number ? K : never }[keyof Settings]) => (e: React.ChangeEvent<HTMLInputElement>) => {
     const n = Number(e.target.value);
-    if (e.target.value !== "" && Number.isFinite(n)) set(k, n);
+    if (e.target.value !== "" && Number.isFinite(n)) set(k, n as never);
   };
+  const num = (k: Parameters<typeof number>[0], min: number, max: number, width?: number) => (
+    <TextInput type="number" min={min} max={max} value={draft[k] as number} style={width ? { width } : undefined} onChange={number(k)} />
+  );
+  const pick = <K extends keyof Settings>(k: K, options: readonly Choice[]) => (
+    <Select value={String(draft[k])} onChange={(e) => set(k, (typeof draft[k] === "number" ? Number(e.target.value) : e.target.value) as Settings[K])}>
+      {options.map(([v, label]) => (
+        <option key={v} value={v}>
+          {label}
+        </option>
+      ))}
+    </Select>
+  );
+  const check = (k: { [K in keyof Settings]: Settings[K] extends boolean ? K : never }[keyof Settings], label: string) => (
+    <Check label={label} checked={draft[k] as boolean} onChange={(v) => set(k, v as never)} />
+  );
+
+  // While a shortcut is being recorded, the next key press is taken as the new shortcut.
+  useEffect(() => {
+    if (!recording) return;
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setRecording(null);
+        setKeyError(null);
+        return;
+      }
+      const b = bindingFromEvent(e);
+      if (!b) return;
+      const clash = conflict(recording, b, draft.keys);
+      if (clash) {
+        setKeyError(`${show(b)} is already used by “${clash}”.`);
+        return;
+      }
+      setDraft((d) => ({ ...d, keys: { ...d.keys, [recording]: b } }));
+      setRecording(null);
+      setKeyError(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [recording, draft.keys]);
 
   useEffect(() => {
+    if (recording) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, recording]);
+
+  const drivers = [
+    ["SQLite", "Files and the built-in sample"],
+    ["PostgreSQL", "Relational"],
+    ["MySQL", "Relational (MariaDB too)"],
+    ["MongoDB", "Documents"],
+    ["Redis", "Keys and values"],
+  ] as const;
 
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -65,13 +125,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             {section === "appearance" && (
               <>
                 <h2>Appearance</h2>
-                <Row label="Theme">
-                  <Select value={draft.theme} onChange={(e) => set("theme", e.target.value as Settings["theme"])}>
-                    <option value="dark">Dark</option>
-                    <option value="light">Light</option>
-                    <option value="system">Match system</option>
-                  </Select>
-                </Row>
+                <Row label="Theme">{pick("theme", [["dark", "Dark"], ["light", "Light"], ["system", "Match system"]])}</Row>
                 <Row label="Accent colour">
                   <div className="swatches" role="radiogroup" aria-label="Accent colour">
                     {ACCENTS.map((c) => (
@@ -79,74 +133,169 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                     ))}
                   </div>
                 </Row>
-                <Row label="Editor font">
-                  <Select value={draft.editorFont} onChange={(e) => set("editorFont", e.target.value as Settings["editorFont"])}>
-                    <option>JetBrains Mono</option>
-                    <option>SF Mono</option>
-                    <option>Menlo</option>
-                  </Select>
+                <Row label="Density" note="The height of rows in the Database Explorer.">
+                  {pick("density", [["compact", "Compact"], ["comfortable", "Comfortable"], ["roomy", "Roomy"]])}
                 </Row>
-                <Row label="Size (px)">
-                  <TextInput type="number" min={10} max={24} value={draft.editorSize} onChange={number("editorSize")} />
-                </Row>
-                <Row label="Line height (px)">
-                  <TextInput type="number" min={14} max={40} value={draft.editorLine} onChange={number("editorLine")} />
-                </Row>
+                <Row label="Editor font">{pick("editorFont", [["JetBrains Mono", "JetBrains Mono"], ["SF Mono", "SF Mono"], ["Menlo", "Menlo"]])}</Row>
+                <Row label="Size (px)">{num("editorSize", 10, 24, 90)}</Row>
+                <Row label="Line height (px)">{num("editorLine", 14, 40, 90)}</Row>
               </>
             )}
             {section === "editor" && (
               <>
                 <h2>Editor</h2>
-                <Row label="Indent with">
-                  <Select value={draft.indentWith} onChange={(e) => set("indentWith", e.target.value as Settings["indentWith"])}>
-                    <option value="spaces">Spaces</option>
-                    <option value="tabs">Tabs</option>
-                  </Select>
+                <Row label="Indent with">{pick("indentWith", [["spaces", "Spaces"], ["tabs", "Tabs"]])}</Row>
+                <Row label="Indent size">{num("indentSize", 1, 8, 90)}</Row>
+                <Row label="Keyword case" note="How suggested keywords are written.">
+                  {pick("keywordCase", [["upper", "UPPERCASE"], ["lower", "lowercase"]])}
                 </Row>
-                <Row label="Indent size">
-                  <TextInput type="number" min={1} max={8} value={draft.indentSize} onChange={number("indentSize")} />
-                </Row>
+                <Row label="New lines">{check("autoIndent", "Keep the indentation of the line above")}</Row>
                 <Row label="Display">
                   <div className="set-checks">
-                    <Check label="Show line numbers" checked={draft.lineNumbers} onChange={(v) => set("lineNumbers", v)} />
-                    <Check label="Highlight current line" checked={draft.highlightLine} onChange={(v) => set("highlightLine", v)} />
-                    <Check label="Wrap long lines" checked={draft.wrapLines} onChange={(v) => set("wrapLines", v)} />
+                    {check("lineNumbers", "Show line numbers")}
+                    {check("highlightLine", "Highlight current line")}
+                    {check("wrapLines", "Wrap long lines")}
+                    {check("showWhitespace", "Show whitespace characters")}
                   </div>
                 </Row>
+                <Row label="Ruler column" note="0 hides the guide line.">{num("ruler", 0, 200, 90)}</Row>
+                <Row label="Cursor style">{pick("cursor", [["line", "Line"], ["block", "Block"], ["underline", "Underline"]])}</Row>
                 <Row label="Typing assistance">
                   <div className="set-checks">
-                    <Check label="Auto-close brackets and quotes" checked={draft.closeBrackets} onChange={(v) => set("closeBrackets", v)} />
-                    <Check label="Suggest completions while typing" checked={draft.suggest} onChange={(v) => set("suggest", v)} />
+                    {check("closeBrackets", "Auto-close brackets and quotes")}
+                    {check("suggest", "Suggest completions while typing")}
                   </div>
                 </Row>
+                <Row label="Completion delay (ms)">{num("completionDelay", 0, 2000, 90)}</Row>
+                <Row label="Accept a suggestion with">{pick("acceptWith", [["both", "Tab or Enter"], ["tab", "Tab"], ["enter", "Enter"]])}</Row>
               </>
             )}
-            {section === "results" && (
+            {section === "data" && (
               <>
-                <h2>Results</h2>
-                <Row label="Show NULL as">
-                  <Select value={draft.nullText} onChange={(e) => set("nullText", e.target.value as Settings["nullText"])}>
-                    <option value="<null>">&lt;null&gt;</option>
-                    <option value="NULL">NULL</option>
-                    <option value="">Empty cell</option>
-                  </Select>
+                <h2>Data views</h2>
+                <Row label="Show NULL as">{pick("nullText", [["<null>", "<null>"], ["NULL", "NULL"], ["", "Empty cell"]])}</Row>
+                <Row label="Number format">{pick("numberFormat", [["en", "1,234.50"], ["de", "1.234,50"], ["fr", "1 234,50"], ["raw", "Raw"]])}</Row>
+                <Row label="Decimal places" note="For decimal columns.">
+                  {pick("decimals", [["-1", "As the database sends"], ...[0, 1, 2, 3, 4, 5, 6].map((n) => [String(n), String(n)] as const)])}
                 </Row>
+                <Row label="Date">{pick("dateFormat", [["iso", "2026-12-13"], ["dmy", "13/12/2026"], ["mdy", "12/13/2026"]])}</Row>
+                <Row label="Time">{pick("timeFormat", [["24", "24-hour"], ["12", "12-hour"]])}</Row>
+                <Row label="True and false">{pick("boolAs", [["text", "true / false"], ["mark", "✓ / ✗"], ["bit", "1 / 0"]])}</Row>
+                <Row label="Max column width (px)" note="For the starting width; you can still drag wider.">{num("maxColumnWidth", 120, 1200, 100)}</Row>
+                <Row label="Long text cut-off (characters)" note="The full value is in the tooltip.">{num("cutoff", 20, 5000, 100)}</Row>
+                <Row label="Row height">{pick("rowHeight", [["compact", "Compact"], ["normal", "Normal"], ["tall", "Tall"]])}</Row>
+                <Row label="Grid">
+                  <div className="set-checks">
+                    {check("rowNumbers", "Show row numbers")}
+                    {check("zebra", "Zebra stripes")}
+                    {check("typeIcons", "Show column type icons")}
+                    {check("pinKeys", "Keep primary key columns in view")}
+                    {check("highlightEdited", "Highlight edited cells")}
+                  </div>
+                </Row>
+                <Row label="Editing">
+                  <div className="set-checks">
+                    {check("doubleClickEdit", "Open a cell with a double-click (otherwise a single click)")}
+                    {check("confirmDelete", "Ask before marking a row for deletion")}
+                  </div>
+                </Row>
+                <p className="set-foot">These change how values are shown. Exports, edits and the cell tooltip keep the value as the database holds it. Edits are always collected in Review changes before anything is written.</p>
+              </>
+            )}
+            {section === "keymap" && (
+              <>
+                <h2>Keymap</h2>
+                <table className="set-table">
+                  <thead>
+                    <tr>
+                      <th>Action</th>
+                      <th>Where</th>
+                      <th>Shortcut</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ACTIONS.map((a) => (
+                      <tr key={a.id}>
+                        <td>{a.label}</td>
+                        <td className="dim">{a.scope}</td>
+                        <td>
+                          <kbd className={"set-kbd" + (recording === a.id ? " recording" : "")}>{recording === a.id ? "Press keys…" : show(bindingFor(a.id, draft.keys))}</kbd>
+                        </td>
+                        <td className="set-actions">
+                          <button type="button" className="link" onClick={() => (setKeyError(null), setRecording(recording === a.id ? null : a.id))}>
+                            {recording === a.id ? "Cancel" : "Change"}
+                          </button>
+                          {draft.keys[a.id] && (
+                            <button type="button" className="link" onClick={() => setDraft((d) => ({ ...d, keys: Object.fromEntries(Object.entries(d.keys).filter(([k]) => k !== a.id)) }))}>
+                              Reset
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {keyError && (
+                  <div className="banner error" role="alert">
+                    {keyError}
+                  </div>
+                )}
+                <p className="set-foot">Click Change, then press the keys. A shortcut needs ⌘, Ctrl or Alt so it cannot stop a letter typing. Escape cancels.</p>
+                <h3>Built in to the editor</h3>
+                <table className="set-table">
+                  <tbody>
+                    {FIXED.map((f) => (
+                      <tr key={f.label}>
+                        <td>{f.label}</td>
+                        <td>
+                          <kbd className="set-kbd">{show(f.binding)}</kbd>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </>
             )}
             {section === "queries" && (
               <>
                 <h2>Queries and history</h2>
-                <Row label="New data sources" note="Each source can still change this under Advanced.">
-                  <Check label="Start in read-only mode" checked={draft.newReadOnly} onChange={(v) => set("newReadOnly", v)} />
+                <Row label="Running a selection">{check("runSelection", "Run only the selected text when some is selected")}</Row>
+                <Row label="New data sources" note="Each source can still change these under Advanced.">
+                  <div className="set-checks">{check("newReadOnly", "Start in read-only mode")}</div>
                 </Row>
+                <Row label="Query timeout (seconds)" note="For new data sources.">{num("newTimeout", 5, 3600, 100)}</Row>
+                <Row label="Rows to fetch" note="For new data sources. Also the page size in a console.">{num("newFetch", 100, 10000, 100)}</Row>
                 <Row label="Keep history for" note="Older entries are deleted when you press Apply or OK, and each time the app starts.">
-                  <Select value={draft.historyDays} onChange={(e) => set("historyDays", Number(e.target.value) as Settings["historyDays"])}>
-                    <option value={7}>7 days</option>
-                    <option value={30}>30 days</option>
-                    <option value={90}>90 days</option>
-                    <option value={365}>1 year</option>
-                  </Select>
+                  {pick("historyDays", [["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"]])}
                 </Row>
+                <p className="set-foot">Statements that change data without a WHERE clause, and DROP or TRUNCATE, always ask first. That cannot be turned off. Transactions: a console keeps one session, so BEGIN, COMMIT and ROLLBACK work as you type them.</p>
+              </>
+            )}
+            {section === "drivers" && (
+              <>
+                <h2>Drivers</h2>
+                <table className="set-table">
+                  <thead>
+                    <tr>
+                      <th>Driver</th>
+                      <th>For</th>
+                      <th>Library</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {drivers.map(([name, note]) => (
+                      <tr key={name}>
+                        <td>{name}</td>
+                        <td className="dim">{note}</td>
+                        <td>{__DRIVERS__[name] ?? "—"}</td>
+                        <td>Built in</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <p className="set-foot">Drivers are part of the app, so there is nothing to download or update separately; a new version arrives with a new release of RecordPro.</p>
               </>
             )}
           </div>

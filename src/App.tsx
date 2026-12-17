@@ -3,7 +3,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
-import { useSettings } from "./lib/settings";
+import { getSettings, useSettings } from "./lib/settings";
+import { bindingFor, matches } from "./lib/keymap";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
 import { ExportDialog, type ExportSource } from "./components/ExportDialog";
 import { Explorer } from "./components/Explorer";
@@ -43,11 +44,17 @@ export default function App() {
     void api.historyKeep(historyDays).catch(() => {});
   }, [historyDays]);
 
+  // Shortcuts that work anywhere. They read the latest openHistory through a ref, because that function is made fresh each render.
+  const historyRef = useRef<() => void>(() => {});
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === ",") {
+      const keys = getSettings().keys;
+      if (matches(e, bindingFor("settings", keys))) {
         e.preventDefault();
         setSettingsOpen(true);
+      } else if (matches(e, bindingFor("history", keys))) {
+        e.preventDefault();
+        historyRef.current();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -214,6 +221,7 @@ export default function App() {
   };
 
   const openHistory = () => openTab(HISTORY_TAB);
+  historyRef.current = openHistory;
 
   /** Close several tabs at once. If the open tab goes, `keep` (or the nearest one left) takes its place. */
   const closeTabs = (keys: string[], keep?: string) => {

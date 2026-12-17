@@ -512,7 +512,7 @@ p {
 .row {
   display: flex;
   align-items: center;
-  height: 28px;
+  height: var(--tree-row, 28px);
   border-radius: 6px;
   background: transparent;
   border: none;
@@ -896,8 +896,8 @@ p {
 .cell {
   flex: none;
   padding: 0 12px;
-  line-height: 28px;
-  height: 29px;
+  line-height: calc(var(--row-h, 29px) - 1px);
+  height: var(--row-h, 29px);
   border-bottom: 1px solid var(--row-line);
   border-right: 1px solid var(--col-line);
   overflow: hidden;
@@ -2538,8 +2538,8 @@ tr.st-row:hover .st-actions { display: inline-flex; }
 
 /* Settings dialog */
 .settings-dialog {
-  width: 760px;
-  height: 520px;
+  width: 860px;
+  height: 620px;
 }
 .set-nav {
   width: 190px;
@@ -2625,4 +2625,78 @@ tr.st-row:hover .st-actions { display: inline-flex; }
 .swatch.on {
   border-color: var(--text);
   box-shadow: 0 0 0 2px var(--panel);
+}
+
+.grid.zebra .grid-row.odd .cell:not(.rownum) {
+  background: var(--k-14181f);
+}
+.cell.pinned,
+.head-cell.pinned {
+  z-index: 1;
+}
+.cell.pinned {
+  background: var(--bg);
+  box-shadow: 1px 0 0 var(--line-2);
+}
+.head-cell.pinned {
+  z-index: 3;
+}
+.set-note {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.set-foot {
+  margin: 14px 0 0;
+  font-size: 12px;
+  color: var(--text-3);
+  line-height: 1.5;
+}
+.set-pane h3 {
+  margin: 20px 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+.set-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.set-table th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--text-3);
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.set-table td {
+  padding: 8px;
+  border-bottom: 1px solid var(--row-line);
+  color: var(--text-2);
+}
+.set-table .dim {
+  color: var(--text-3);
+}
+.set-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+.set-actions .link + .link {
+  margin-left: 12px;
+}
+.set-kbd {
+  display: inline-block;
+  min-width: 56px;
+  padding: 2px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  background: var(--control);
+  color: var(--text);
+  font-family: var(--font-ui);
+  text-align: center;
+}
+.set-kbd.recording {
+  border-color: var(--accent);
+  color: var(--accent);
 }

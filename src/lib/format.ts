@@ -1,0 +1,91 @@
+import type { Cell } from "./api";
+import type { Settings } from "./settings";
+
+const PLAIN_NUMBER = /^(-?)(\d+)(?:\.(\d+))?$/;
+
+const SEPARATORS = {
+  en: { group: ",", point: "." },
+  de: { group: ".", point: "," },
+  fr: { group: " ", point: "," },
+} as const;
+
+/**
+ * Format a number, or text that is one, without ever turning it into a
+ * float: a long decimal keeps every digit. Anything else comes back as it was.
+ */
+export function formatNumber(value: string | number, format: Settings["numberFormat"], decimals: number): string {
+  const text = typeof value === "number" ? (Number.isFinite(value) ? String(value) : "") : value.trim();
+  const m = PLAIN_NUMBER.exec(text);
+  if (!m) return String(value);
+  const [, sign, whole, frac = ""] = m;
+  let fraction = frac;
+  let digits = whole;
+  if (decimals >= 0) {
+    if (frac.length > decimals) {
+      // Round half up on the decimal digits, carrying into the whole part.
+      const kept = (whole + frac.slice(0, decimals)).split("").map(Number);
+      if (Number(frac[decimals]) >= 5) {
+        let i = kept.length - 1;
+        while (i >= 0 && kept[i] === 9) kept[i--] = 0;
+        if (i < 0) kept.unshift(1);
+        else kept[i]++;
+      }
+      const all = kept.join("");
+      digits = all.slice(0, all.length - decimals) || "0";
+      fraction = decimals ? all.slice(all.length - decimals) : "";
+    } else {
+      fraction = frac.padEnd(decimals, "0");
+    }
+  }
+  if (format === "raw") return `${sign}${digits}${fraction ? "." + fraction : ""}`;
+  const { group, point } = SEPARATORS[format];
+  const grouped = digits.replace(/\B(?=(\d{3})+(?!\d))/g, group);
+  return `${sign}${grouped}${fraction ? point + fraction : ""}`;
+}
+
+const DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})(?:([ T])(\d{2}):(\d{2})(?::(\d{2}))?(\.\d+)?)?(.*)$/;
+const TIME_ONLY = /^(\d{2}):(\d{2})(?::(\d{2}))?(\.\d+)?(.*)$/;
+
+function clock(h: string, m: string, s: string | undefined, frac: string | undefined, hour12: boolean): string {
+  const sec = s !== undefined ? `:${s}${frac ?? ""}` : "";
+  if (!hour12) return `${h}:${m}${sec}`;
+  const n = Number(h);
+  return `${n % 12 === 0 ? 12 : n % 12}:${m}${sec} ${n < 12 ? "AM" : "PM"}`;
+}
+
+/** Re-order the parts of a date and time as text. A zone suffix such as +02 or Z is kept as it was; nothing is converted. */
+export function formatDateTime(text: string, date: Settings["dateFormat"], time: Settings["timeFormat"]): string {
+  const dt = DATE_TIME.exec(text);
+  if (dt) {
+    const [, y, mo, d, , h, mi, s, frac, rest] = dt;
+    if (Number(mo) < 1 || Number(mo) > 12 || Number(d) < 1 || Number(d) > 31) return text;
+    const day = date === "dmy" ? `${d}/${mo}/${y}` : date === "mdy" ? `${mo}/${d}/${y}` : `${y}-${mo}-${d}`;
+    if (h === undefined) return day + rest;
+    if (Number(h) > 23 || Number(mi) > 59) return text;
+    return `${day} ${clock(h, mi, s, frac, time === "12")}${rest}`;
+  }
+  const t = TIME_ONLY.exec(text);
+  if (t && Number(t[1]) <= 23 && Number(t[2]) <= 59) return clock(t[1], t[2], t[3], t[4], time === "12") + t[5];
+  return text;
+}
+
+/** How a true/false value is drawn. Anything that is not clearly a boolean comes back unchanged. */
+export function formatBool(value: Cell, as: Settings["boolAs"]): string | null {
+  let b: boolean | null = null;
+  if (typeof value === "boolean") b = value;
+  else if (typeof value === "string") {
+    const v = value.toLowerCase();
+    if (v === "true" || v === "t") b = true;
+    else if (v === "false" || v === "f") b = false;
+  } else if (value === 1 || value === 0) b = value === 1;
+  if (b === null) return null;
+  if (as === "mark") return b ? "✓" : "✗";
+  if (as === "bit") return b ? "1" : "0";
+  return b ? "true" : "false";
+}
+
+/** Cut a long value for display; the full text stays in the tooltip. */
+export function cutText(text: string, max: number): string {
+  const chars = Array.from(text);
+  return chars.length <= max ? text : chars.slice(0, max).join("") + "…";
+}
