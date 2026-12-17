@@ -3,6 +3,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, type Destination, type DocumentFormat, type DocumentQuery, type ExportOptions, type ExportOutcome } from "../lib/api";
 import { Icon, PATHS } from "./Icon";
 import type { Conn } from "../lib/types";
+import { Button, Select, TextInput } from "./ui";
 
 interface Props {
   conn: Conn;
@@ -111,11 +112,11 @@ export function CollectionExportDialog({ conn, query, onClose }: Props) {
             <div className="field-grid three">
               <label className="field">
                 Encoding
-                <select value={encoding} onChange={(e) => setEncoding(e.target.value as ExportOptions["encoding"])} disabled={dest === "clipboard"}>
+                <Select value={encoding} onChange={(e) => setEncoding(e.target.value as ExportOptions["encoding"])} disabled={dest === "clipboard"}>
                   <option value="utf8">UTF-8</option>
                   <option value="utf8_bom">UTF-8 with BOM</option>
                   <option value="latin1">Latin-1</option>
-                </select>
+                </Select>
               </label>
             </div>
             <div className="export-save">
@@ -129,7 +130,7 @@ export function CollectionExportDialog({ conn, query, onClose }: Props) {
               </div>
               {dest === "file" && (
                 <div className="export-path">
-                  <input
+                  <TextInput
                     type="text"
                     className="mono"
                     aria-label="File path"
@@ -141,9 +142,9 @@ export function CollectionExportDialog({ conn, query, onClose }: Props) {
                       setExisting(false);
                     }}
                   />
-                  <button type="button" className="btn" onClick={() => void browse()}>
+                  <Button type="button" onClick={() => void browse()}>
                     Browse…
-                  </button>
+                  </Button>
                 </div>
               )}
               {existing && (
@@ -166,12 +167,12 @@ export function CollectionExportDialog({ conn, query, onClose }: Props) {
           </div>
         </div>
         <div className="dialog-foot">
-          <button type="button" className="btn" disabled={busy} onClick={onClose}>
+          <Button type="button" disabled={busy} onClick={onClose}>
             {done ? "Close" : "Cancel"}
-          </button>
-          <button type="button" className="btn primary" disabled={busy || (dest === "file" && existing && !overwrite)} onClick={() => void run()}>
+          </Button>
+          <Button type="button" variant="primary" disabled={busy || (dest === "file" && existing && !overwrite)} onClick={() => void run()}>
             {busy ? "Exporting…" : "Export"}
-          </button>
+          </Button>
         </div>
       </div>
     </div>

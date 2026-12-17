@@ -69,6 +69,10 @@ pub async fn open(
                 "PostgreSQL",
                 "everything sent, data included, could be read",
             ),
+            Driver::Redis => (
+                "Redis",
+                "the password and everything sent, data included, could be read",
+            ),
             _ => ("MongoDB", "everything sent, data included, could be read"),
         };
         return Err(AppError::Invalid(format!(
@@ -111,6 +115,9 @@ pub async fn open(
         Driver::Postgres => Db::Postgres(db::postgres::connect(config, password, port).await?),
         Driver::Mysql => Db::MySql(db::mysql::connect(config, password, port).await?),
         Driver::Mongodb => Db::Mongo(db::mongo::connect(config, password, port).await?),
+        Driver::Redis => Db::Redis(std::sync::Arc::new(
+            db::redisdb::connect(config, password, port).await?,
+        )),
     };
 
     let keepalive = config.advanced.keep_alive.then(|| {

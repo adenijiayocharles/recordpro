@@ -1,5 +1,6 @@
 import { Icon, PATHS } from "./Icon";
 import { connDetail, type Conn } from "../lib/types";
+import { Button } from "./ui";
 
 export function Logo() {
   return (
@@ -31,11 +32,11 @@ export function Header({ conn, onRun }: Props) {
       )}
       <div className="grow" />
       {onRun && (
-        <button type="button" className="btn primary run-btn" onClick={onRun} title="Run the statement under the cursor (⌘↵)">
+        <Button type="button" className="run-btn" variant="primary" onClick={onRun} title="Run the statement under the cursor (⌘↵)">
           <Icon d={PATHS.play} size={12} width={2.5} />
           Run
           <kbd>⌘↵</kbd>
-        </button>
+        </Button>
       )}
       <button type="button" className="search" disabled title="Search everywhere arrives in phase 5">
         <Icon d={PATHS.search} size={14} />

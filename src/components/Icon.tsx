@@ -25,6 +25,7 @@ export const PATHS = {
   columnar: "M5 20V9M10 20V4M15 20v-8M20 20V7M3 20h18",
   document:
     "M8 3H7a2 2 0 0 0-2 2v4l-2 3 2 3v4a2 2 0 0 0 2 2h1M16 3h1a2 2 0 0 1 2 2v4l2 3-2 3v4a2 2 0 0 1-2 2h-1",
+  folder: "M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
   key: "M14 3a6 6 0 1 1-4.2 10.2L4 19v2H2v-3l6.8-6.8A6 6 0 0 1 14 3zM16 8h.01",
   console: "M4 17l6-6-6-6M12 19h8",
   play: "M7 4l12 8-12 8z",

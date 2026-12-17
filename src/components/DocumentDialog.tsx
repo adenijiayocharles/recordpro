@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { errorMessage } from "../lib/api";
 import { documentProblem } from "../lib/ejson";
 import { Icon, PATHS } from "./Icon";
+import { Button } from "./ui";
 
 interface Props {
   title: string;
@@ -89,12 +90,12 @@ export function DocumentDialog({ title, initial, caret = 0, submitLabel, note, o
           )}
         </div>
         <div className="dialog-foot">
-          <button type="button" className="btn" disabled={busy} onClick={onClose}>
+          <Button type="button" disabled={busy} onClick={onClose}>
             Cancel
-          </button>
-          <button type="button" className="btn primary" disabled={busy || problem !== null || !changed} onClick={() => void save()}>
+          </Button>
+          <Button type="button" variant="primary" disabled={busy || problem !== null || !changed} onClick={() => void save()}>
             {busy ? "Saving…" : submitLabel}
-          </button>
+          </Button>
         </div>
       </div>
     </div>

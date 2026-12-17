@@ -14,6 +14,7 @@ import {
   type SslMode,
 } from "../lib/api";
 import { DRIVER_LABEL } from "../lib/types";
+import { Button, Select, TextInput } from "./ui";
 
 const DRIVERS = [
   { id: "postgres", name: "PostgreSQL", sub: "Relational", path: PATHS.table, color: "#7AA2F7" },
@@ -83,6 +84,9 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
 
   const server = cfg.driver !== "sqlite";
   const mongo = cfg.driver === "mongodb";
+  const redis = cfg.driver === "redis";
+  /** SQL-only settings: fetch size, time zone and session SQL. */
+  const sql = server && !mongo && !redis;
 
   useEffect(() => {
     nameRef.current?.focus();
@@ -231,10 +235,10 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
     <div className="field">
       <label htmlFor={id}>{label}</label>
       <div className="file-row">
-        <input id={id} type="text" className="mono" value={value ?? ""} spellCheck={false} onChange={(e) => apply(e.target.value)} />
-        <button type="button" className="btn" onClick={() => browse(apply)}>
+        <TextInput id={id} type="text" className="mono" value={value ?? ""} spellCheck={false} onChange={(e) => apply(e.target.value)} />
+        <Button type="button" onClick={() => browse(apply)}>
           Browse…
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -250,7 +254,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
   ) => (
     <div className="field">
       <label htmlFor={id}>{label}</label>
-      <input
+      <TextInput
         id={id}
         type="password"
         autoComplete="off"
@@ -298,7 +302,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
           <div className="drivers">
             <span className="section-label">Driver</span>
             {DRIVERS.map((d) => {
-              const supported = d.id === "sqlite" || d.id === "postgres" || d.id === "mysql" || d.id === "mongodb";
+              const supported = d.id === "sqlite" || d.id === "postgres" || d.id === "mysql" || d.id === "mongodb" || d.id === "redis";
               const current = d.id === cfg.driver;
               const locked = !!editing && !current;
               return (
@@ -343,7 +347,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
               <>
                 <label className="field">
                   Name
-                  <input
+                  <TextInput
                     ref={nameRef}
                     type="text"
                     value={cfg.name}
@@ -359,7 +363,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                   <div className="field">
                     <label htmlFor="sqlite-path">File</label>
                     <div className="file-row">
-                      <input
+                      <TextInput
                         id="sqlite-path"
                         type="text"
                         className="mono"
@@ -368,9 +372,8 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                         spellCheck={false}
                         onChange={(e) => changeFile(e.target.value)}
                       />
-                      <button
+                      <Button
                         type="button"
-                        className="btn"
                         onClick={() =>
                           browse(changeFile, [
                             { name: "SQLite database", extensions: ["sqlite", "sqlite3", "db", "db3", "s3db", "sl3"] },
@@ -379,7 +382,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                         }
                       >
                         Browse…
-                      </button>
+                      </Button>
                     </div>
                   </div>
                 ) : (
@@ -387,11 +390,11 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                     <div className="field-grid">
                       <label className="field grow">
                         Host
-                        <input type="text" className="mono" value={cfg.host} spellCheck={false} onChange={(e) => patch({ host: e.target.value })} />
+                        <TextInput type="text" className="mono" value={cfg.host} spellCheck={false} onChange={(e) => patch({ host: e.target.value })} />
                       </label>
                       <label className="field port">
                         Port
-                        <input
+                        <TextInput
                           type="number"
                           className="mono"
                           min={1}
@@ -404,27 +407,27 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                     <div className="field-grid">
                       <label className="field grow">
                         User
-                        <input type="text" className="mono" value={cfg.user} spellCheck={false} autoComplete="off" onChange={(e) => patch({ user: e.target.value })} />
+                        <TextInput type="text" className="mono" value={cfg.user} spellCheck={false} autoComplete="off" onChange={(e) => patch({ user: e.target.value })} />
                       </label>
                       <div className="grow">
                         {secretField("db-password", "Password", password, setPassword, stored.password, removePassword, setRemovePassword)}
                       </div>
                     </div>
                     <label className="field">
-                      Database
-                      <input
+                      {redis ? "Database number" : "Database"}
+                      <TextInput
                         type="text"
                         className="mono"
                         value={cfg.database}
                         spellCheck={false}
-                        placeholder={cfg.driver === "postgres" ? "defaults to the user name" : mongo ? "blank shows every database" : "optional"}
+                        placeholder={cfg.driver === "postgres" ? "defaults to the user name" : mongo ? "blank shows every database" : redis ? "a number, 0 if blank" : "optional"}
                         onChange={(e) => patch({ database: e.target.value })}
                       />
                     </label>
                     {mongo && (
                       <label className="field">
                         Authentication database
-                        <input type="text" className="mono" value={cfg.advanced.auth_source} spellCheck={false} placeholder="admin" onChange={(e) => patchAdv({ auth_source: e.target.value })} />
+                        <TextInput type="text" className="mono" value={cfg.advanced.auth_source} spellCheck={false} placeholder="admin" onChange={(e) => patchAdv({ auth_source: e.target.value })} />
                       </label>
                     )}
                   </>
@@ -463,16 +466,16 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                   <div className="field-grid">
                     <label className="field grow">
                       Bastion host
-                      <input type="text" className="mono" value={cfg.ssh.host} spellCheck={false} placeholder="bastion.example.com" onChange={(e) => patchSsh({ host: e.target.value })} />
+                      <TextInput type="text" className="mono" value={cfg.ssh.host} spellCheck={false} placeholder="bastion.example.com" onChange={(e) => patchSsh({ host: e.target.value })} />
                     </label>
                     <label className="field port">
                       Port
-                      <input type="number" className="mono" min={1} max={65535} value={cfg.ssh.port || ""} onChange={(e) => patchSsh({ port: Math.min(65535, num(e.target.value, 22)) })} />
+                      <TextInput type="number" className="mono" min={1} max={65535} value={cfg.ssh.port || ""} onChange={(e) => patchSsh({ port: Math.min(65535, num(e.target.value, 22)) })} />
                     </label>
                   </div>
                   <label className="field">
                     User
-                    <input type="text" className="mono" value={cfg.ssh.user} spellCheck={false} autoComplete="off" onChange={(e) => patchSsh({ user: e.target.value })} />
+                    <TextInput type="text" className="mono" value={cfg.ssh.user} spellCheck={false} autoComplete="off" onChange={(e) => patchSsh({ user: e.target.value })} />
                   </label>
                   <div className="field">
                     <span id="ssh-auth-l">Authentication</span>
@@ -503,13 +506,13 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                     )}
                   <label className="field narrow">
                     Keep-alive interval (seconds)
-                    <input type="number" className="mono" min={0} value={cfg.ssh.keepalive_secs} onChange={(e) => patchSsh({ keepalive_secs: num(e.target.value, 30) })} />
+                    <TextInput type="number" className="mono" min={0} value={cfg.ssh.keepalive_secs} onChange={(e) => patchSsh({ keepalive_secs: num(e.target.value, 30) })} />
                   </label>
                 </fieldset>
                 <div className="test-row">
-                  <button type="button" className="btn" disabled={!cfg.ssh.enabled || !ready || tunnel.state === "running"} onClick={runTunnelTest}>
+                  <Button type="button" disabled={!cfg.ssh.enabled || !ready || tunnel.state === "running"} onClick={runTunnelTest}>
                     {tunnel.state === "running" ? "Opening…" : "Test tunnel"}
-                  </button>
+                  </Button>
                   {result(tunnel)}
                 </div>
               </>
@@ -524,13 +527,13 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                 <fieldset className="fieldset" disabled={!cfg.ssl.enabled}>
                   <label className="field">
                     Mode
-                    <select value={cfg.ssl.mode} onChange={(e) => patchSsl({ mode: e.target.value as SslMode })}>
+                    <Select value={cfg.ssl.mode} onChange={(e) => patchSsl({ mode: e.target.value as SslMode })}>
                       {SSL_MODES.map((m) => (
                         <option key={m.id} value={m.id}>
                           {m.label}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                   </label>
                   {fileField("ssl-ca", "CA certificate", cfg.ssl.ca_cert, (v) => patchSsl({ ca_cert: v }))}
                   {fileField("ssl-cert", "Client certificate", cfg.ssl.client_cert, (v) => patchSsl({ client_cert: v }))}
@@ -545,24 +548,24 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                   {server && (
                     <label className="field grow">
                       Connect timeout (seconds)
-                      <input type="number" className="mono" min={1} value={cfg.advanced.connect_timeout_secs} onChange={(e) => patchAdv({ connect_timeout_secs: Math.max(1, num(e.target.value, 10)) })} />
+                      <TextInput type="number" className="mono" min={1} value={cfg.advanced.connect_timeout_secs} onChange={(e) => patchAdv({ connect_timeout_secs: Math.max(1, num(e.target.value, 10)) })} />
                     </label>
                   )}
                   <label className="field grow">
                     Query timeout (seconds)
-                    <input type="number" className="mono" min={1} value={cfg.advanced.query_timeout_secs} onChange={(e) => patchAdv({ query_timeout_secs: Math.max(1, num(e.target.value, 300)) })} />
+                    <TextInput type="number" className="mono" min={1} value={cfg.advanced.query_timeout_secs} onChange={(e) => patchAdv({ query_timeout_secs: Math.max(1, num(e.target.value, 300)) })} />
                   </label>
-                  {!mongo && (
+                  {sql && (
                   <label className="field grow">
                     Fetch size (rows)
-                    <input type="number" className="mono" min={1} max={10000} value={cfg.advanced.fetch_size} onChange={(e) => patchAdv({ fetch_size: Math.min(10000, Math.max(1, num(e.target.value, 500))) })} />
+                    <TextInput type="number" className="mono" min={1} max={10000} value={cfg.advanced.fetch_size} onChange={(e) => patchAdv({ fetch_size: Math.min(10000, Math.max(1, num(e.target.value, 500))) })} />
                   </label>
                   )}
                 </div>
-                {server && !mongo && (
+                {sql && (
                   <label className="field">
                     Session time zone
-                    <input
+                    <TextInput
                       type="text"
                       className="mono"
                       value={cfg.advanced.time_zone ?? ""}
@@ -574,7 +577,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                 )}
                 <label className="check">
                   <input type="checkbox" checked={cfg.advanced.read_only} onChange={(e) => patchAdv({ read_only: e.target.checked })} />
-                  {mongo ? "Read-only: refuse changes to documents and indexes" : "Read-only: refuse statements that change data"}
+                  {mongo ? "Read-only: refuse changes to documents and indexes" : redis ? "Read-only: refuse commands that change keys" : "Read-only: refuse statements that change data"}
                 </label>
                 <label className="check">
                   <input type="checkbox" checked={cfg.advanced.record_history} onChange={(e) => patchAdv({ record_history: e.target.checked })} />
@@ -590,7 +593,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                       <input type="checkbox" checked={cfg.advanced.keep_alive} onChange={(e) => patchAdv({ keep_alive: e.target.checked })} />
                       Keep alive: ping the server every 30 seconds
                     </label>
-                    {!mongo && (
+                    {sql && (
                     <label className="field">
                       Session setup SQL (runs on every connection, results are not shown)
                       <textarea
@@ -617,9 +620,9 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
             )}
 
             <div className="test-row">
-              <button type="button" className="btn" disabled={!ready || test.state === "running"} onClick={runTest}>
+              <Button type="button" disabled={!ready || test.state === "running"} onClick={runTest}>
                 {test.state === "running" ? "Testing…" : "Test connection"}
-              </button>
+              </Button>
               {result(test)}
             </div>
 
@@ -632,12 +635,12 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
         </div>
 
         <div className="dialog-foot">
-          <button type="button" className="btn" onClick={onClose}>
+          <Button type="button" onClick={onClose}>
             Cancel
-          </button>
-          <button type="submit" className="btn primary" disabled={!ready || saving}>
+          </Button>
+          <Button type="submit" variant="primary" disabled={!ready || saving}>
             {saving ? "Connecting…" : editing ? (connected ? "Save & reconnect" : "Save & connect") : "Save & connect"}
-          </button>
+          </Button>
         </div>
       </form>
       {askStartup && (

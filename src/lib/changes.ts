@@ -5,6 +5,7 @@ export const TYPE_SUGGESTIONS: Record<Driver, string[]> = {
   mysql: ["varchar(255)", "text", "int", "bigint", "decimal(10,2)", "datetime", "timestamp", "tinyint(1)", "json"],
   sqlite: ["text", "integer", "real", "numeric", "blob"],
   mongodb: [],
+  redis: [],
 };
 
 export const INDEX_METHODS: Record<Driver, string[]> = {
@@ -12,6 +13,7 @@ export const INDEX_METHODS: Record<Driver, string[]> = {
   mysql: ["btree", "hash"],
   sqlite: ["btree"],
   mongodb: [],
+  redis: [],
 };
 
 export function defaultIndexName(table: string, columns: string[]): string {

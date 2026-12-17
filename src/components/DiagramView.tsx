@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, errorMessage, type ForeignKey } from "../lib/api";
 import { CARD_HEAD, ROW_H, columnWidths, layoutDiagram, pathThrough, routeAll, verticalSegments } from "../lib/schemaTools";
 import type { Conn, Status } from "../lib/types";
+import { Button } from "./ui";
 
 interface Props {
   conn: Conn;
@@ -201,15 +202,15 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
       </div>
 
       <div className="diagram-actions">
-        <button type="button" className="btn small" disabled title="Cards are placed automatically; moving them is not built yet">
+        <Button type="button" disabled title="Cards are placed automatically; moving them is not built yet">
           Auto-layout
-        </button>
-        <button type="button" className="btn small" disabled title="Exporting arrives with Export">
+        </Button>
+        <Button type="button" disabled title="Exporting arrives with Export">
           Export SVG
-        </button>
-        <button type="button" className="btn small primary-lite" onClick={onBackToEditor}>
+        </Button>
+        <Button type="button" className="primary-lite" onClick={onBackToEditor}>
           Back to editor
-        </button>
+        </Button>
       </div>
 
       <div className="legend" aria-label="Legend">

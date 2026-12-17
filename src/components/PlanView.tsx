@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import type { Plan } from "../lib/api";
 import { flattenPlan, formatMs, missingIndexHint } from "../lib/schemaTools";
 import { Icon } from "./Icon";
+import { Button } from "./ui";
 
 const fmt = (n: number | null) => (n == null ? "—" : Math.round(n).toLocaleString("en-US"));
 const WARN = "M12 3 2 21h20zM12 10v5M12 18h.01";
@@ -149,12 +150,12 @@ export function PlanView({ plan, onOpenInEditor, driver, sql }: Props) {
                   </p>
                   <code className="st-code idx-code">{indexSql}</code>
                   <div className="row-gap">
-                    <button type="button" className="btn small primary-lite" onClick={() => onOpenInEditor(indexSql)}>
+                    <Button type="button" className="primary-lite" onClick={() => onOpenInEditor(indexSql)}>
                       Open in editor
-                    </button>
-                    <button type="button" className="btn small idx-copy" onClick={() => void navigator.clipboard?.writeText(indexSql)}>
+                    </Button>
+                    <Button type="button" className="idx-copy" onClick={() => void navigator.clipboard?.writeText(indexSql)}>
                       Copy
-                    </button>
+                    </Button>
                   </div>
                 </div>
               )}

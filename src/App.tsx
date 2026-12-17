@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
+import { ContextMenu, type MenuItem } from "./components/ContextMenu";
 import { ExportDialog, type ExportSource } from "./components/ExportDialog";
 import { Explorer } from "./components/Explorer";
 import { Header } from "./components/Header";
@@ -14,11 +15,13 @@ import { defaultSchema } from "./lib/defaultSchema";
 import { Welcome } from "./components/Welcome";
 import { api, blankConfig, errorMessage, type ConnectionConfig, type HistoryEntry, type Opened, type Secrets } from "./lib/api";
 import type { Conn, Status, Tab, TableViewMode } from "./lib/types";
+import { Button } from "./components/ui";
 
 // Screens that are not needed to start working load when they are first opened.
 const ConsoleView = lazy(() => import("./components/ConsoleView").then((m) => ({ default: m.ConsoleView })));
 const ImportDialog = lazy(() => import("./components/ImportDialog").then((m) => ({ default: m.ImportDialog })));
 const CompareView = lazy(() => import("./components/CompareView").then((m) => ({ default: m.CompareView })));
+const RedisView = lazy(() => import("./components/RedisView").then((m) => ({ default: m.RedisView })));
 const CollectionView = lazy(() => import("./components/CollectionView").then((m) => ({ default: m.CollectionView })));
 const DiagramView = lazy(() => import("./components/DiagramView").then((m) => ({ default: m.DiagramView })));
 
@@ -55,8 +58,9 @@ export default function App() {
   const tabConnId = activeTab && activeTab.kind !== "history" && activeTab.kind !== "compare" ? activeTab.connId : null;
   const activeConn = conns.find((c) => c.id === tabConnId) ?? conns[conns.length - 1] ?? null;
   // Consoles, diagrams and compare are SQL tools.
-  const sqlConns = conns.filter((c) => c.config.driver !== "mongodb");
-  const sqlConn = activeConn && activeConn.config.driver !== "mongodb" ? activeConn : null;
+  const isSql = (c: Conn) => c.config.driver !== "mongodb" && c.config.driver !== "redis";
+  const sqlConns = conns.filter(isSql);
+  const sqlConn = activeConn && isSql(activeConn) ? activeConn : null;
 
   const toConn = (opened: Opened, config: ConnectionConfig, sample = false): Conn => ({
     id: opened.id,
@@ -159,6 +163,13 @@ export default function App() {
   const openCollection = (conn: Conn, database: string, collection: string) =>
     openTab({ key: `${conn.id}/${database}/${collection}`, kind: "collection", connId: conn.id, database, collection, title: collection });
 
+  /** `group` is a key group from the explorer (`session:*`), or `(no prefix)`. */
+  const openRedis = (conn: Conn, database: string, group: string) => {
+    const db = Number(database.replace(/^db/, "")) || 0;
+    const pattern = group.endsWith(":*") ? group : "*";
+    openTab({ key: `redis:${conn.id}/${db}/${pattern}`, kind: "redis", connId: conn.id, db, pattern, title: `db${db} ${pattern}` });
+  };
+
   const compares = useRef(0);
   const openCompare = (conn: Conn, schema?: string, table?: string) => {
     compares.current += 1;
@@ -184,17 +195,39 @@ export default function App() {
 
   const openHistory = () => openTab(HISTORY_TAB);
 
-  const closeTab = (key: string) => {
-    const index = tabs.findIndex((t) => t.key === key);
-    const rest = tabs.filter((t) => t.key !== key);
-    const closing = tabs[index];
-    // Closing a console closes its pinned connection, rolling back anything left open.
-    if (closing?.kind === "console") void api.endSession(closing.connId, key).catch(() => undefined);
+  /** Close several tabs at once. If the open tab goes, `keep` (or the nearest one left) takes its place. */
+  const closeTabs = (keys: string[], keep?: string) => {
+    const gone = new Set(keys);
+    if (gone.size === 0) return;
+    for (const t of tabs) {
+      // Closing a console closes its pinned connection, rolling back anything left open.
+      if (gone.has(t.key) && t.kind === "console") void api.endSession(t.connId, t.key).catch(() => undefined);
+    }
+    const rest = tabs.filter((t) => !gone.has(t.key));
     setTabs(rest);
-    if (activeKey === key) {
-      setActiveKey(rest.length ? rest[Math.min(index, rest.length - 1)].key : null);
+    if (activeKey && gone.has(activeKey)) {
+      const index = tabs.findIndex((t) => t.key === activeKey);
+      const next = (keep && rest.find((t) => t.key === keep)) || rest[Math.min(index, rest.length - 1)];
+      setActiveKey(next ? next.key : null);
       setStatus({});
     }
+  };
+  const closeTab = (key: string) => closeTabs([key]);
+
+  const [tabMenu, setTabMenu] = useState<{ x: number; y: number; key: string } | null>(null);
+  const tabMenuItems = (key: string): MenuItem[] => {
+    const i = tabs.findIndex((t) => t.key === key);
+    const left = tabs.slice(0, i).map((t) => t.key);
+    const right = tabs.slice(i + 1).map((t) => t.key);
+    const others = [...left, ...right];
+    const none = (n: number) => (n === 0 ? "No tabs there" : undefined);
+    return [
+      { label: "Close", onSelect: () => closeTab(key) },
+      { label: "Close other tabs", disabled: others.length === 0, hint: none(others.length), onSelect: () => closeTabs(others, key) },
+      { separator: true },
+      { label: "Close tabs to the left", disabled: left.length === 0, hint: none(left.length), onSelect: () => closeTabs(left, key) },
+      { label: "Close tabs to the right", disabled: right.length === 0, hint: none(right.length), onSelect: () => closeTabs(right, key) },
+    ];
   };
 
   const dropConn = (id: string) => {
@@ -233,7 +266,7 @@ export default function App() {
       const conn = toConn(await api.connect(stored.id), stored);
       setConns((cs) => [...cs.filter((c) => c.id !== conn.id), conn]);
       setDialog(null);
-      if (!was && stored.driver !== "mongodb") openConsole(conn, "", false);
+      if (!was && stored.driver !== "mongodb" && stored.driver !== "redis") openConsole(conn, "", false);
       return { id: stored.id, error: null };
     } catch (e) {
       return { id: stored.id, error: errorMessage(e) };
@@ -311,7 +344,7 @@ export default function App() {
     );
   }
 
-  const icon = (t: Tab) => (t.kind === "table" ? PATHS.table : t.kind === "console" ? PATHS.console : t.kind === "diagram" ? PATHS.diagram : t.kind === "compare" ? PATHS.compare : t.kind === "collection" ? PATHS.document : PATHS.history);
+  const icon = (t: Tab) => (t.kind === "table" ? PATHS.table : t.kind === "console" ? PATHS.console : t.kind === "diagram" ? PATHS.diagram : t.kind === "compare" ? PATHS.compare : t.kind === "collection" ? PATHS.document : t.kind === "redis" ? PATHS.key : PATHS.history);
 
   return (
     <div className="app">
@@ -344,6 +377,7 @@ export default function App() {
                 : null
           }
           onOpenCollection={openCollection}
+          onOpenRedis={openRedis}
           onOpenTable={openTable}
           onOpenDiagram={openDiagram}
           onCompare={openCompare}
@@ -371,7 +405,14 @@ export default function App() {
               {tabs.map((t) => {
                 const active = t.key === activeKey;
                 return (
-                  <div key={t.key} className={"doc-tab" + (active ? " active" : "")}>
+                  <div
+                    key={t.key}
+                    className={"doc-tab" + (active ? " active" : "")}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setTabMenu({ x: e.clientX, y: e.clientY, key: t.key });
+                    }}
+                    ref={active ? (el) => el?.scrollIntoView({ block: "nearest", inline: "nearest" }) : undefined}>
                     <button type="button" role="tab" aria-selected={active} className="doc-tab-main" onClick={() => setActiveKey(t.key)}>
                       <Icon d={icon(t)} size={13} color="var(--text-3)" />
                       {t.title}
@@ -382,6 +423,7 @@ export default function App() {
                   </div>
                 );
               })}
+              {tabMenu && tabs.some((t) => t.key === tabMenu.key) && <ContextMenu x={tabMenu.x} y={tabMenu.y} items={tabMenuItems(tabMenu.key)} onClose={() => setTabMenu(null)} />}
             </div>
           )}
           {tabs.map((t) => {
@@ -402,6 +444,13 @@ export default function App() {
             }
             const conn = conns.find((c) => c.id === t.connId);
             if (!conn) return null;
+            if (t.kind === "redis") {
+              return (
+                <div key={t.key} className="tab-pane" hidden={!active}>
+                  <Suspense fallback={null}><RedisView conn={conn} db={t.db} pattern={t.pattern} active={active} onStatus={setStatus} /></Suspense>
+                </div>
+              );
+            }
             if (t.kind === "collection") {
               return (
                 <div key={t.key} className="tab-pane" hidden={!active}>
@@ -464,12 +513,12 @@ export default function App() {
           {!activeTab && (
             <div className="main-empty">
               <Icon d={PATHS.table} size={32} width={1.5} />
-              <strong>{sqlConn || !activeConn ? "Open a table or a console" : "Open a collection"}</strong>
-              <span>{sqlConn || !activeConn ? "Pick a table in the Database Explorer, or write SQL in a console." : "Pick a collection in the Database Explorer."}</span>
+              <strong>{sqlConn || !activeConn ? "Open a table or a console" : activeConn.config.driver === "redis" ? "Open a key group" : "Open a collection"}</strong>
+              <span>{sqlConn || !activeConn ? "Pick a table in the Database Explorer, or write SQL in a console." : activeConn.config.driver === "redis" ? "Pick a key group in the Database Explorer to browse its keys." : "Pick a collection in the Database Explorer."}</span>
               {sqlConn && (
-                <button type="button" className="btn" onClick={() => openConsole(sqlConn, "", false)}>
+                <Button type="button" onClick={() => openConsole(sqlConn, "", false)}>
                   Open query console
-                </button>
+                </Button>
               )}
             </div>
           )}

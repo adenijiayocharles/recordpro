@@ -11,6 +11,7 @@ import { statementAt } from "../lib/sql";
 import { rangeText } from "../lib/paging";
 import { countNodes } from "../lib/schemaTools";
 import type { Conn, Status } from "../lib/types";
+import { Button } from "./ui";
 
 interface Props {
   conn: Conn;
@@ -250,32 +251,30 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
                 : `${fmt(outcome.result.rows.length)} rows · ${fmt(outcome.result.elapsed_ms)} ms · ${outcome.result.truncated && !outcome.result.pageable ? "More rows not fetched" : "Done"}`)}
             {outcome.kind === "error" && <span className="err-text">Failed</span>}
           </span>
-          <button
+          <Button
             type="button"
-            className="btn small"
             disabled={outcome.kind !== "ok" || outcome.result.columns.length === 0}
             title={outcome.kind === "ok" && outcome.result.columns.length > 0 ? undefined : "Run a query that returns rows first"}
             onClick={() => setExporting(true)}
           >
             Export
-          </button>
+          </Button>
         </div>
 
         {tab === "plan" ? (
           <div className="plan-wrap">
             <div className="plan-actions">
-              <button type="button" className="btn small" onClick={() => void explain(false)} disabled={plan.kind === "running"}>
+              <Button type="button" onClick={() => void explain(false)} disabled={plan.kind === "running"}>
                 Explain
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className="btn small"
                 onClick={() => void explain(true)}
                 disabled={plan.kind === "running" || conn.config.driver === "sqlite"}
                 title={conn.config.driver === "sqlite" ? "SQLite cannot time a statement" : "Runs the statement to time it. Only plain SELECTs are allowed."}
               >
                 Analyze
-              </button>
+              </Button>
             </div>
             {plan.kind === "running" ? (
               <p className="results-empty">Planning…</p>
@@ -309,9 +308,9 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
           <div className="results-empty">
             <p>Running…</p>
             {session && (
-              <button type="button" className="btn small" onClick={() => void api.cancelQuery(conn.id, session).catch(() => undefined)}>
+              <Button type="button" onClick={() => void api.cancelQuery(conn.id, session).catch(() => undefined)}>
                 Stop
-              </button>
+              </Button>
             )}
           </div>
         ) : outcome.kind === "error" ? (

@@ -4,6 +4,7 @@ import { FK_ACTIONS, TYPE_SUGGESTIONS, columnsAfter } from "../lib/changes";
 import { Icon, PATHS } from "./Icon";
 import { SqlPreview } from "./SqlPreview";
 import type { Conn } from "../lib/types";
+import { Button, Select, TextInput } from "./ui";
 
 interface Props {
   conn: Conn;
@@ -121,11 +122,11 @@ export function AddColumnDialog({ conn, schema, table, existingColumns, pending,
           <div className="field-grid two">
             <label className="field">
               Name
-              <input type="text" className="mono" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="last_login_at" />
+              <TextInput type="text" className="mono" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="last_login_at" />
             </label>
             <label className="field">
               Type
-              <input type="text" className="mono" list="col-types" value={type} onChange={(e) => setType(e.target.value)} />
+              <TextInput type="text" className="mono" list="col-types" value={type} onChange={(e) => setType(e.target.value)} />
               <datalist id="col-types">
                 {TYPE_SUGGESTIONS[driver].map((t) => (
                   <option key={t} value={t} />
@@ -136,11 +137,11 @@ export function AddColumnDialog({ conn, schema, table, existingColumns, pending,
           <div className="field-grid two">
             <label className="field">
               Default value
-              <input type="text" className="mono" value={def} onChange={(e) => setDef(e.target.value)} placeholder="none" />
+              <TextInput type="text" className="mono" value={def} onChange={(e) => setDef(e.target.value)} placeholder="none" />
             </label>
             <label className="field">
               Key or constraint
-              <select value={choice} onChange={(e) => setChoice(e.target.value as ColumnKey | "check" | "fk")}>
+              <Select value={choice} onChange={(e) => setChoice(e.target.value as ColumnKey | "check" | "fk")}>
                 <option value="none">None</option>
                 <option value="primary_key" disabled={driver === "sqlite"}>
                   Primary key
@@ -149,20 +150,20 @@ export function AddColumnDialog({ conn, schema, table, existingColumns, pending,
                 <option value="index">Index</option>
                 <option value="check">CHECK…</option>
                 <option value="fk">Foreign key…</option>
-              </select>
+              </Select>
             </label>
           </div>
           {choice === "check" && (
             <label className="field">
               CHECK expression
-              <input type="text" className="mono" value={checkExpr} onChange={(e) => setCheckExpr(e.target.value)} placeholder="price >= 0" />
+              <TextInput type="text" className="mono" value={checkExpr} onChange={(e) => setCheckExpr(e.target.value)} placeholder="price >= 0" />
             </label>
           )}
           {choice === "fk" && (
             <div className="field-grid three">
               <label className="field">
                 References table
-                <select
+                <Select
                   value={target}
                   onChange={(e) => {
                     setTarget(e.target.value);
@@ -175,35 +176,35 @@ export function AddColumnDialog({ conn, schema, table, existingColumns, pending,
                       {driver === "sqlite" ? t.name : `${t.schema}.${t.name}`}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
               <label className="field">
                 Column
-                <select value={targetCol} onChange={(e) => setTargetCol(e.target.value)} disabled={!targetTable}>
+                <Select value={targetCol} onChange={(e) => setTargetCol(e.target.value)} disabled={!targetTable}>
                   <option value="">Choose…</option>
                   {targetTable?.columns.map((c) => (
                     <option key={c}>{c}</option>
                   ))}
-                </select>
+                </Select>
               </label>
               <label className="field">
                 On delete
-                <select value={onDelete} onChange={(e) => setOnDelete(e.target.value)}>
+                <Select value={onDelete} onChange={(e) => setOnDelete(e.target.value)}>
                   {FK_ACTIONS.map((a) => (
                     <option key={a}>{a}</option>
                   ))}
-                </select>
+                </Select>
               </label>
             </div>
           )}
           <div className="field-grid two">
             <label className="field">
               Position
-              <select value={after} onChange={(e) => setAfter(e.target.value)} disabled={!mysql} title={mysql ? undefined : "New columns go at the end in this database"}>
+              <Select value={after} onChange={(e) => setAfter(e.target.value)} disabled={!mysql} title={mysql ? undefined : "New columns go at the end in this database"}>
                 <option value="last">Last</option>
                 {mysql && <option value="first">First</option>}
                 {mysql && cols.map((c) => <option key={c} value={`after:${c}`}>After {c}</option>)}
-              </select>
+              </Select>
             </label>
             <label className="check pad-top">
               <input type="checkbox" checked={notNull} onChange={(e) => setNotNull(e.target.checked)} />
@@ -212,17 +213,17 @@ export function AddColumnDialog({ conn, schema, table, existingColumns, pending,
           </div>
           <label className="field">
             Comment
-            <input type="text" value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Optional" disabled={driver === "sqlite"} title={driver === "sqlite" ? "SQLite has no column comments" : undefined} />
+            <TextInput type="text" value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Optional" disabled={driver === "sqlite"} title={driver === "sqlite" ? "SQLite has no column comments" : undefined} />
           </label>
           <SqlPreview statements={sql} problem={problem} empty="Name the column to see the SQL." />
         </div>
         <div className="dialog-foot">
-          <button type="button" className="btn" onClick={onCancel}>
+          <Button type="button" onClick={onCancel}>
             Cancel
-          </button>
-          <button type="submit" className="btn primary" disabled={!ready}>
+          </Button>
+          <Button type="submit" variant="primary" disabled={!ready}>
             Add to pending changes
-          </button>
+          </Button>
         </div>
       </form>
     </div>

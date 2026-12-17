@@ -14,6 +14,7 @@ import { ColumnEditDialog } from "./ColumnEditDialog";
 import type { RowAction } from "./StructureView";
 import { save } from "@tauri-apps/plugin-dialog";
 import type { Conn, Status, TableViewMode } from "../lib/types";
+import { Button, TextInput } from "./ui";
 
 export const PAGE_SIZE = 500;
 
@@ -276,23 +277,22 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
         {view === "data" && (
           <>
             <div className="toolbar-gap" />
-            <button type="button" className="btn small" disabled={!canEditRows} title={whyNotEditable ?? "Add a row at the end of the grid"} onClick={() => setRowEdits((e) => addInsert(e))}>
+            <Button type="button" disabled={!canEditRows} title={whyNotEditable ?? "Add a row at the end of the grid"} onClick={() => setRowEdits((e) => addInsert(e))}>
               <Icon d={PATHS.plus} size={13} width={2.5} /> Add row
-            </button>
-            <button type="button" className="btn small" disabled={!canEditRows || pickedRow === null} title={whyNotEditable ?? (pickedRow === null ? "Select a row by its number first" : undefined)} onClick={deleteRow}>
+            </Button>
+            <Button type="button" disabled={!canEditRows || pickedRow === null} title={whyNotEditable ?? (pickedRow === null ? "Select a row by its number first" : undefined)} onClick={deleteRow}>
               Delete row
-            </button>
-            <button type="button" className="btn small primary-lite" disabled={rowEdits.length === 0} title={rowEdits.length === 0 ? (whyNotEditable ?? "Double-click a cell to edit it") : undefined} onClick={() => setDialog("review-rows")}>
+            </Button>
+            <Button type="button" className="primary-lite" disabled={rowEdits.length === 0} title={rowEdits.length === 0 ? (whyNotEditable ?? "Double-click a cell to edit it") : undefined} onClick={() => setDialog("review-rows")}>
               Review &amp; apply{rowEdits.length > 0 ? ` (${rowEdits.length})` : ""}
-            </button>
+            </Button>
           </>
         )}
         {view === "ddl" && (
           <>
             <div className="toolbar-gap" />
-            <button
+            <Button
               type="button"
-              className="btn small"
               disabled={!ddl}
               onClick={async () => {
                 if (!ddl) return;
@@ -306,27 +306,27 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
               }}
             >
               {copied ? "Copied" : "Copy"}
-            </button>
-            <button type="button" className="btn small" disabled={!ddl} onClick={() => void saveDdl()}>
+            </Button>
+            <Button type="button" disabled={!ddl} onClick={() => void saveDdl()}>
               Save as .sql
-            </button>
-            <button type="button" className="btn small primary-lite" disabled={!ddl} onClick={() => ddl && onOpenInEditor(ddl)}>
+            </Button>
+            <Button type="button" className="primary-lite" disabled={!ddl} onClick={() => ddl && onOpenInEditor(ddl)}>
               Open in editor
-            </button>
+            </Button>
           </>
         )}
         {view === "structure" && (
           <>
             <div className="toolbar-gap" />
-            <button type="button" className="btn small" disabled={!detail || detail.kind === "view"} title={detail?.kind === "view" ? "Views cannot be changed here" : undefined} onClick={() => setDialog("column")}>
+            <Button type="button" disabled={!detail || detail.kind === "view"} title={detail?.kind === "view" ? "Views cannot be changed here" : undefined} onClick={() => setDialog("column")}>
               <Icon d={PATHS.plus} size={13} width={2.5} /> Add column
-            </button>
-            <button type="button" className="btn small" disabled={!detail || detail.kind === "view"} title={detail?.kind === "view" ? "Views cannot be changed here" : undefined} onClick={() => setDialog("index")}>
+            </Button>
+            <Button type="button" disabled={!detail || detail.kind === "view"} title={detail?.kind === "view" ? "Views cannot be changed here" : undefined} onClick={() => setDialog("index")}>
               Add index
-            </button>
-            <button type="button" className="btn small primary-lite" disabled={pending.length === 0} title={pending.length === 0 ? "Add a column or an index first" : undefined} onClick={() => setDialog("review")}>
+            </Button>
+            <Button type="button" className="primary-lite" disabled={pending.length === 0} title={pending.length === 0 ? "Add a column or an index first" : undefined} onClick={() => setDialog("review")}>
               Review &amp; apply{pending.length > 0 ? ` (${pending.length})` : ""}
-            </button>
+            </Button>
           </>
         )}
       </div>
@@ -340,7 +340,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       <div className="orderbar">
         <label className="order-field">
           <span className="kw">ORDER BY</span>
-          <input
+          <TextInput
             type="text"
             readOnly
             aria-label="Order by"
@@ -354,9 +354,9 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
         <div className="grid-message error" role="alert">
           <strong>Could not load {table.name}</strong>
           <span>{error}</span>
-          <button type="button" className="btn" onClick={() => setReloads((n) => n + 1)}>
+          <Button type="button" onClick={() => setReloads((n) => n + 1)}>
             Try again
-          </button>
+          </Button>
         </div>
       ) : (
         <div className={"grid-wrap" + (loading ? " loading" : "")} aria-busy={loading} style={{ position: "relative" }}>
