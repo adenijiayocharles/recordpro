@@ -557,6 +557,10 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                   <input type="checkbox" checked={cfg.advanced.read_only} onChange={(e) => patchAdv({ read_only: e.target.checked })} />
                   {mongo ? "Read-only: refuse changes to documents and indexes" : "Read-only: refuse statements that change data"}
                 </label>
+                <label className="check">
+                  <input type="checkbox" checked={cfg.advanced.record_history} onChange={(e) => patchAdv({ record_history: e.target.checked })} />
+                  Keep a history of what I run here
+                </label>
                 {server && (
                   <>
                     <label className="check">

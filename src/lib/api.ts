@@ -90,6 +90,8 @@ export interface ConnectionConfig {
     allow_insecure: boolean;
     /** MongoDB database that holds the user; blank means `admin`. */
     auth_source: string;
+    /** Keep what is run on this data source in the query history. */
+    record_history: boolean;
   };
 }
 
@@ -556,6 +558,7 @@ export function blankConfig(driver: Driver): ConnectionConfig {
       on_connect: "",
       allow_insecure: false,
       auth_source: "",
+      record_history: true,
     },
   };
 }

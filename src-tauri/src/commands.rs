@@ -480,8 +480,9 @@ pub async fn run_query(
     if let QueryRun::Ok { result } = &mut run {
         result.pageable = pageable;
     }
-    // Turning a page is not a new query, so it is not logged again.
-    if skip > 0 {
+    // Turning a page is not a new query, so it is not logged again, and a data
+    // source can opt out of history altogether.
+    if skip > 0 || !conn.config.advanced.record_history {
         return Ok(run);
     }
 

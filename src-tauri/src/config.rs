@@ -90,6 +90,8 @@ pub struct AdvancedConfig {
     pub allow_insecure: bool,
     /// MongoDB database that holds the user; blank means `admin`.
     pub auth_source: String,
+    /// Keep what is run on this data source in the query history.
+    pub record_history: bool,
 }
 
 impl Default for AdvancedConfig {
@@ -105,6 +107,7 @@ impl Default for AdvancedConfig {
             on_connect: String::new(),
             allow_insecure: false,
             auth_source: String::new(),
+            record_history: true,
         }
     }
 }

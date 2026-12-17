@@ -11,6 +11,52 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use crate::error::AppResult;
 
 pub const RETENTION_DAYS: i64 = 90;
+/// A longer statement (a pasted dump, say) is kept only up to here.
+const MAX_SQL_BYTES: usize = 64 * 1024;
+const MAX_MESSAGE_BYTES: usize = 4 * 1024;
+const REDACTED: &str = "[not kept: this statement sets or contains a password]";
+
+/// Cut `text` to at most `max` bytes on a character boundary.
+fn clip(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(
+        "{} … [{} more bytes not kept]",
+        &text[..end],
+        text.len() - end
+    )
+}
+
+/// What to keep of a statement. A write that mentions a password or secret
+/// (`CREATE USER ... IDENTIFIED BY`, `ALTER ROLE ... PASSWORD`, `UPDATE users
+/// SET password = ...`) is not kept at all: the history file is a second
+/// plain-text copy of whatever was typed. Reads are kept, since `SELECT
+/// password FROM users` holds no secret. Words are read, not quotes, so a
+/// write that merely mentions the word is also dropped.
+fn kept_sql(sql: &str) -> String {
+    let reads = matches!(
+        crate::db::detail::leading_keyword(sql).as_str(),
+        "SELECT" | "SHOW" | "EXPLAIN" | "DESCRIBE" | "DESC" | "WITH" | "VALUES" | "TABLE"
+    );
+    let secret = sql
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|w| {
+            matches!(
+                w.to_ascii_uppercase().as_str(),
+                "PASSWORD" | "PASSWD" | "IDENTIFIED" | "SECRET" | "PWD" | "TOKEN" | "APIKEY"
+            )
+        });
+    if secret && !reads {
+        REDACTED.to_string()
+    } else {
+        clip(sql, MAX_SQL_BYTES)
+    }
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct HistoryEntry {
@@ -117,11 +163,11 @@ impl History {
         .bind(ts_ms)
         .bind(e.connection)
         .bind(e.database)
-        .bind(e.sql)
+        .bind(kept_sql(e.sql))
         .bind(if e.ok { "ok" } else { "error" })
         .bind(e.duration_ms as i64)
         .bind(e.rows.map(|r| r as i64))
-        .bind(e.message)
+        .bind(e.message.map(|m| clip(m, MAX_MESSAGE_BYTES)))
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -173,6 +219,61 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn statements_with_passwords_are_not_kept_but_reads_are() {
+        for secret in [
+            "CREATE USER bob IDENTIFIED BY 'hunter2'",
+            "ALTER ROLE bob WITH PASSWORD 'hunter2'",
+            "SET PASSWORD FOR bob = 'x'",
+            "UPDATE users SET password = 'x' WHERE id = 1",
+            "INSERT INTO api (token) VALUES ('abc')",
+            "create user bob with encrypted password 'x'",
+        ] {
+            assert_eq!(kept_sql(secret), REDACTED, "{secret}");
+        }
+        for fine in [
+            "SELECT password FROM users",
+            "UPDATE orders SET status = 'done'",
+            "-- note\nSELECT token FROM t",
+        ] {
+            assert_eq!(kept_sql(fine), fine);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_file_never_holds_a_password_statement() {
+        let h = History::open_memory().await.unwrap();
+        let entry = |sql| NewEntry {
+            connection: "c",
+            database: "d",
+            sql,
+            ok: true,
+            duration_ms: 1,
+            rows: None,
+            message: None,
+        };
+        h.add(entry("CREATE USER bob IDENTIFIED BY 'hunter2'"))
+            .await
+            .unwrap();
+        h.add(entry("SELECT 1")).await.unwrap();
+        let all = h.list(None, 10).await.unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|e| !e.sql.contains("hunter2")));
+        assert!(h.list(Some("hunter2"), 10).await.unwrap().is_empty());
+        // A huge limit is held to the cap, a zero or negative one to one row.
+        assert_eq!(h.list(None, i64::MAX).await.unwrap().len(), 2);
+        assert_eq!(h.list(None, -5).await.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn long_statements_and_messages_are_clipped_on_a_character_boundary() {
+        let long = format!("SELECT '{}'", "é".repeat(MAX_SQL_BYTES));
+        let kept = kept_sql(&long);
+        assert!(kept.len() < MAX_SQL_BYTES + 100);
+        assert!(kept.contains("more bytes not kept"));
+        assert_eq!(clip("short", 10), "short");
+    }
 
     fn entry<'a>(sql: &'a str, ok: bool) -> NewEntry<'a> {
         NewEntry {
