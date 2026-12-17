@@ -468,7 +468,10 @@ pub async fn run_query(
             (Some(s), true) => {
                 let mut s = s.lock().await;
                 let _ = s.run_from(end, 0, 1).await;
-                let _ = s.run_from(begin, 0, 1).await;
+                // Fail closed: without the read-only transaction nothing runs.
+                if let err @ QueryRun::Error { .. } = s.run_from(begin, 0, 1).await {
+                    return err;
+                }
                 let run = s.run_from(&sql, skip, fetch_size).await;
                 let _ = s.run_from(end, 0, 1).await;
                 run
@@ -476,7 +479,9 @@ pub async fn run_query(
             (Some(s), false) => s.lock().await.run_from(&sql, skip, fetch_size).await,
             (None, true) => match conn.db.open_session().await {
                 Ok(mut s) => {
-                    let _ = s.run_from(begin, 0, 1).await;
+                    if let err @ QueryRun::Error { .. } = s.run_from(begin, 0, 1).await {
+                        return err;
+                    }
                     let run = s.run_from(&sql, 0, fetch_size).await;
                     let _ = s.run_from(end, 0, 1).await;
                     run
