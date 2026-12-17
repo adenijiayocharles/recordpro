@@ -1958,3 +1958,31 @@ tr.st-row:hover .st-actions { display: inline-flex; }
 .ej-date { color: #e0af68; }
 .ej-bool { color: #bb9af7; }
 .ej-null, .ej-object, .ej-array { color: #9aa1ad; }
+
+/* MongoDB: write tools */
+.find-bar[hidden] { display: none; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.btn.active { background: #1d2b45; border-color: #2c4670; color: var(--text); }
+.agg-bar { display: flex; flex-direction: column; gap: 8px; }
+.agg-editor { width: 100%; box-sizing: border-box; min-height: 110px; max-height: 260px; resize: vertical; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line-2); border-radius: 6px; color: var(--text); font-size: 12px; line-height: 1.5; tab-size: 2; }
+.agg-editor:focus { outline: none; border-color: var(--accent); }
+.agg-actions { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.agg-actions .dim { margin-left: 4px; }
+.dialog.doc-dialog { width: 720px; height: 560px; }
+.doc-dialog-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 14px 20px; overflow: auto; }
+.doc-editor { flex: 1; min-height: 220px; width: 100%; box-sizing: border-box; resize: none; padding: 10px 12px; background: var(--bg); border: 1px solid var(--line-2); border-radius: 8px; color: var(--text); font-size: 12.5px; line-height: 1.55; tab-size: 2; }
+.doc-editor:focus { outline: none; border-color: var(--accent); }
+.doc-editor[aria-invalid="true"] { border-color: #5a2a38; }
+.doc-problem { margin: 0; min-height: 16px; font-size: 12px; color: transparent; }
+.doc-problem.on { color: #ffb3c0; }
+.dialog.indexes-dialog { width: 860px; height: 640px; }
+.indexes-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 18px; padding: 16px 20px; }
+.index-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.index-table th { text-align: left; font-weight: 500; color: var(--text-3); padding: 0 10px; height: 30px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.index-table td { padding: 0 10px; height: 36px; border-bottom: 1px solid #1e222a; vertical-align: middle; }
+.index-table td.mono { font-family: var(--font-mono); font-size: 12px; }
+.index-actions { text-align: right; width: 1%; white-space: nowrap; }
+.index-form { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }
+.index-form h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.index-checks { display: flex; gap: 24px; }
+.index-submit { display: flex; justify-content: flex-end; }

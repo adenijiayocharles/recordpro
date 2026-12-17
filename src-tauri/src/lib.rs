@@ -6,6 +6,7 @@ mod error;
 mod export;
 mod history;
 mod import;
+mod mongo_export;
 mod secrets;
 mod state;
 mod store;
@@ -62,6 +63,14 @@ pub fn run() {
             commands::import_apply,
             commands::compare_tables,
             commands::mongo_find,
+            commands::mongo_insert,
+            commands::mongo_replace,
+            commands::mongo_delete,
+            commands::mongo_indexes,
+            commands::mongo_create_index,
+            commands::mongo_drop_index,
+            commands::mongo_aggregate,
+            commands::mongo_export,
             commands::preview_edits,
             commands::apply_edits,
             commands::edit_current_rows,

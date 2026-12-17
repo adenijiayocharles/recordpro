@@ -1,5 +1,5 @@
 import { describe as suite, expect, it } from "vitest";
-import { describe, documentKey, fieldNames, shellTokens, summary } from "./ejson";
+import { describe, documentKey, documentProblem, fieldNames, idText, pretty, shellTokens, summary } from "./ejson";
 
 const doc = {
   _id: { $oid: "6571a3c9e1b2f4a8d9c01a21" },
@@ -38,5 +38,20 @@ suite("extended JSON", () => {
   it("writes the shell form with nesting", () => {
     const text = shellTokens({ a: [{ $numberInt: "1" }], b: {} }).map((t) => t.text).join("");
     expect(text).toBe('{\n  "a": [\n    1\n  ],\n  "b": {}\n}');
+  });
+
+  it("hands an _id back as text and edits a document as indented JSON", () => {
+    expect(idText(doc)).toBe('{"$oid":"6571a3c9e1b2f4a8d9c01a21"}');
+    expect(idText({ name: "x" })).toBeNull();
+    expect(idText([1])).toBeNull();
+    expect(JSON.parse(pretty(doc))).toEqual(doc);
+    expect(pretty({ a: 1 })).toBe('{\n  "a": 1\n}');
+  });
+
+  it("says why a document cannot be sent", () => {
+    expect(documentProblem('{ "a": 1 }')).toBeNull();
+    expect(documentProblem("  ")).toMatch(/Write a document/);
+    expect(documentProblem("[1]")).toMatch(/Write a document/);
+    expect(documentProblem("{ a: 1 }")).toMatch(/JSON|property|Expected/i);
   });
 });
