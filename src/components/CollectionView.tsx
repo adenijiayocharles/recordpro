@@ -161,9 +161,10 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
     setOpen(new Set(docs.length ? [documentKey(docs[0], 0)] : []));
   };
 
-  // A projection shows only some fields, and saving would replace the whole document with them.
+  // A projection can show only some fields, or a computed _id, so a document read through one is
+  // not safe to save over or to find again by the _id on screen.
   const projecting = applied.project.trim() !== "";
-  const editBlock = readOnly ? READ_ONLY : projecting ? "Clear Project to edit, because saving replaces the whole document" : null;
+  const editBlock = readOnly ? READ_ONLY : projecting ? "Clear Project to change documents: a projection can show only some fields or a different _id" : null;
 
   const toggle = (path: string) =>
     setOpen((s) => {
@@ -329,7 +330,7 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
                     Copy
                   </button>
                   {mode === "find" && (
-                    <button type="button" className="btn small danger" disabled={readOnly || idText(doc) === null} title={readOnly ? READ_ONLY : idText(doc) === null ? "This document has no _id to find it by" : undefined} onClick={() => setDeleting(doc)}>
+                    <button type="button" className="btn small danger" disabled={editBlock !== null || idText(doc) === null} title={editBlock ?? (idText(doc) === null ? "This document has no _id to find it by" : undefined)} onClick={() => setDeleting(doc)}>
                       Delete
                     </button>
                   )}

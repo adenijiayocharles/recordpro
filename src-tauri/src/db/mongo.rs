@@ -437,7 +437,9 @@ impl Mongo {
         Ok(result.inserted_id.into_canonical_extjson())
     }
 
-    /// Replace the document whose `_id` is `id` with `document`. The `_id`
+    /// Replace the document whose `_id` is `id` with `document`. The id is
+    /// matched with `$eq`, so a value such as `{ "$ne": null }` is compared as
+    /// it is written and never read as an operator. The `_id`
     /// cannot change, and the document must still exist.
     pub async fn replace(
         &self,
@@ -458,7 +460,7 @@ impl Mongo {
         }
         let result = self
             .target(database, collection)?
-            .replace_one(doc! { "_id": id }, document)
+            .replace_one(doc! { "_id": { "$eq": id } }, document)
             .await
             .map_err(failed)?;
         if result.matched_count != 1 {
@@ -475,7 +477,7 @@ impl Mongo {
         let id = parse_value("_id", id)?;
         let result = self
             .target(database, collection)?
-            .delete_one(doc! { "_id": id })
+            .delete_one(doc! { "_id": { "$eq": id } })
             .await
             .map_err(failed)?;
         if result.deleted_count != 1 {
@@ -1007,6 +1009,17 @@ mod tests {
         };
         let docs = mongo.export_documents(&request).await.unwrap();
         assert_eq!(docs.len(), 2);
+
+        // An _id written like an operator is refused and removes nothing.
+        let operator = r#"{ "$ne": null }"#;
+        assert!(mongo.delete("rp_edit", "things", operator).await.is_err());
+        assert!(
+            mongo
+                .replace("rp_edit", "things", operator, r#"{ "name": "x" }"#)
+                .await
+                .is_err()
+        );
+        assert_eq!(mongo.find(&found("")).await.unwrap().documents.len(), 2);
 
         // Delete removes exactly one.
         mongo.delete("rp_edit", "things", &id_text).await.unwrap();

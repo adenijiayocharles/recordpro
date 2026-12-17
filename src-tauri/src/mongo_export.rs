@@ -74,6 +74,14 @@ fn columns(docs: &[Value]) -> Vec<String> {
     names
 }
 
+/// Most columns a CSV or TSV export holds. A collection with more distinct
+/// top-level fields than this belongs in JSON.
+const MAX_COLUMNS: usize = 2_000;
+/// Most text one export builds.
+const MAX_TEXT_BYTES: usize = 256 * 1024 * 1024;
+/// Rows turned into text at a time, so the cells never exist all at once.
+const CHUNK_ROWS: usize = 1_000;
+
 /// The whole file as text.
 pub fn format_documents(docs: &[Value], format: DocFormat) -> AppResult<String> {
     let failed = |e: serde_json::Error| AppError::Invalid(format!("Could not write JSON: {e}"));
@@ -97,6 +105,12 @@ pub fn format_documents(docs: &[Value], format: DocFormat) -> AppResult<String> 
         }
         DocFormat::Csv | DocFormat::Tsv => {
             let names = columns(docs);
+            if names.len() > MAX_COLUMNS {
+                return Err(AppError::Invalid(format!(
+                    "These documents have {} different fields, more than the {MAX_COLUMNS} a CSV can hold. Export as JSON, or project fewer fields.",
+                    names.len()
+                )));
+            }
             let name = if format == DocFormat::Csv {
                 "csv"
             } else {
@@ -106,17 +120,24 @@ pub fn format_documents(docs: &[Value], format: DocFormat) -> AppResult<String> 
                 serde_json::from_value(json!({ "format": name })).map_err(failed)?;
             let mut exporter =
                 Exporter::new(options, names.clone(), Driver::Mongodb, String::new())?;
-            let rows: Vec<Vec<Value>> = docs
-                .iter()
-                .map(|doc| {
-                    names
-                        .iter()
-                        .map(|n| doc.get(n).map_or(Value::Null, cell))
-                        .collect()
-                })
-                .collect();
             let mut text = exporter.begin();
-            text.push_str(&exporter.rows(&rows));
+            for chunk in docs.chunks(CHUNK_ROWS) {
+                let rows: Vec<Vec<Value>> = chunk
+                    .iter()
+                    .map(|doc| {
+                        names
+                            .iter()
+                            .map(|n| doc.get(n).map_or(Value::Null, cell))
+                            .collect()
+                    })
+                    .collect();
+                text.push_str(&exporter.rows(&rows));
+                if text.len() > MAX_TEXT_BYTES {
+                    return Err(AppError::Invalid(
+                        "The export is larger than 256 MB. Narrow the filter or project fewer fields.".into(),
+                    ));
+                }
+            }
             text.push_str(&exporter.end());
             Ok(text)
         }
@@ -169,6 +190,31 @@ mod tests {
             )
         );
         assert_eq!(lines.next(), Some("6571a3d0e1b2f4a8d9c01a58,,,,,true,"));
+    }
+
+    #[test]
+    fn a_csv_with_too_many_columns_is_refused() {
+        let wide: Value = (0..=MAX_COLUMNS)
+            .map(|i| (format!("f{i}"), json!(1)))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+        let e = format_documents(std::slice::from_ref(&wide), DocFormat::Csv)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("different fields"), "{e}");
+        // JSON has no such limit.
+        assert!(format_documents(std::slice::from_ref(&wide), DocFormat::Json).is_ok());
+    }
+
+    #[test]
+    fn many_rows_are_written_in_order_across_chunks() {
+        let docs: Vec<Value> = (0..CHUNK_ROWS * 2 + 5).map(|i| json!({ "i": i })).collect();
+        let text = format_documents(&docs, DocFormat::Csv).unwrap();
+        assert_eq!(text.lines().count(), docs.len() + 1);
+        assert_eq!(
+            text.lines().last(),
+            Some(format!("{}", docs.len() - 1).as_str())
+        );
     }
 
     #[test]
