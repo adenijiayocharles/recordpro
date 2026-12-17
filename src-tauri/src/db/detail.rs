@@ -245,22 +245,41 @@ pub fn read_only_violation(sql: &str) -> Option<&'static str> {
         "INSERT", "UPDATE", "DELETE", "MERGE", "UPSERT", "CREATE", "ALTER", "DROP", "TRUNCATE",
         "GRANT", "REVOKE", "CALL", "COPY", "DO", "LOCK", "VACUUM", "REINDEX", "SET",
     ];
-    // Functions that act on the server or the session rather than on tables.
-    if has(&[
+    // Functions that act on the server or the session rather than on tables,
+    // by name and by family. The READ ONLY transaction every statement runs in
+    // is the real barrier; a database role without write rights is the firm one.
+    const EXACT: &[&str] = &[
         "SET_CONFIG",
-        "DBLINK",
-        "DBLINK_EXEC",
-        "DBLINK_CONNECT",
-        "LO_EXPORT",
-        "LO_IMPORT",
-        "LO_UNLINK",
-        "PG_TERMINATE_BACKEND",
-        "PG_CANCEL_BACKEND",
-        "PG_RELOAD_CONF",
-        "PG_ROTATE_LOGFILE",
-        "PG_DROP_REPLICATION_SLOT",
         "LOAD_FILE",
-    ]) {
+        "QUERY_TO_XML",
+        "QUERY_TO_XMLSCHEMA",
+        "QUERY_TO_XML_AND_XMLSCHEMA",
+        "CURSOR_TO_XML",
+        "CURSOR_TO_XMLSCHEMA",
+    ];
+    const FAMILIES: &[&str] = &[
+        "DBLINK",
+        "LO_",
+        "PG_READ_",
+        "PG_LS_",
+        "PG_TERMINATE",
+        "PG_CANCEL",
+        "PG_RELOAD",
+        "PG_ROTATE",
+        "PG_DROP_",
+        "PG_CREATE_",
+        "PG_PROMOTE",
+        "PG_WAL_",
+        "PG_SWITCH_",
+        "PG_START_",
+        "PG_STOP_",
+        "PG_LOGICAL_",
+        "PG_REPLICATION_",
+    ];
+    if words
+        .iter()
+        .any(|w| EXACT.contains(&w.as_str()) || FAMILIES.iter().any(|f| w.starts_with(f)))
+    {
         return Some(
             "A read-only data source cannot call a function that changes the server or the session",
         );
@@ -370,6 +389,11 @@ mod tests {
             "SELECT dblink_exec('host=x', 'DROP TABLE t')",
             "SELECT pg_terminate_backend(1)",
             "SELECT LOAD_FILE('/etc/passwd')",
+            "SELECT pg_read_file('/etc/passwd')",
+            "SELECT lo_import('/etc/passwd')",
+            "SELECT dblink_connect('x')",
+            "SELECT query_to_xml('DELETE FROM t', true, false, '')",
+            "SELECT pg_create_logical_replication_slot('a', 'b')",
             "SELECT 1; DROP TABLE t",
             "SELECT 1; SET default_transaction_read_only = off",
             "",
