@@ -328,15 +328,15 @@ pub fn valid_time_zone(tz: &str) -> bool {
 /// an empty string means "remove it".
 #[derive(Clone, Default, Deserialize)]
 pub struct Secrets {
-    pub password: Option<String>,
-    pub ssh_secret: Option<String>,
+    pub password: Option<crate::secrets::Secret>,
+    pub ssh_secret: Option<crate::secrets::Secret>,
 }
 
 /// Prints whether a secret is present, never what it is, so a stray `{:?}`
 /// cannot put a password in a log or an error.
 impl std::fmt::Debug for Secrets {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let shown = |s: &Option<String>| match s {
+        let shown = |s: &Option<crate::secrets::Secret>| match s {
             None => "unchanged",
             Some(v) if v.is_empty() => "remove",
             Some(_) => "***",
@@ -418,8 +418,8 @@ mod tests {
     #[test]
     fn secrets_never_print_their_values() {
         let s = Secrets {
-            password: Some("hunter2".into()),
-            ssh_secret: Some("correct horse".into()),
+            password: Some("hunter2".to_string().into()),
+            ssh_secret: Some("correct horse".to_string().into()),
         };
         let shown = format!("{s:?}");
         assert!(

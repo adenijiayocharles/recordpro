@@ -122,7 +122,13 @@ pub async fn test_connection(
         let (account, given) = (config.id.clone(), secrets);
         blocking(move || secrets::resolve(store.as_ref(), &account, &given)).await?
     };
-    let outcome = state::test(&config, password.as_deref(), ssh.as_deref(), &state.dir).await?;
+    let outcome = state::test(
+        &config,
+        secrets::exposed(&password),
+        secrets::exposed(&ssh),
+        &state.dir,
+    )
+    .await?;
     Ok(TestResult {
         version: outcome.version,
         millis: outcome.millis,
@@ -153,7 +159,7 @@ pub async fn test_tunnel(
         &config.ssh,
         &config.host,
         config.port,
-        ssh.as_deref(),
+        secrets::exposed(&ssh),
         &state.dir,
         config.advanced.connect_timeout_secs.max(1),
     )
@@ -176,7 +182,13 @@ pub async fn connect(id: String, state: State<'_, AppState>) -> AppResult<Opened
         let account = id.clone();
         blocking(move || secrets::resolve(store.as_ref(), &account, &Secrets::default())).await?
     };
-    let conn = state::open(&config, password.as_deref(), ssh.as_deref(), &state.dir).await?;
+    let conn = state::open(
+        &config,
+        secrets::exposed(&password),
+        secrets::exposed(&ssh),
+        &state.dir,
+    )
+    .await?;
     let schema = match conn.db.schema().await {
         Ok(schema) => schema,
         Err(e) => {
