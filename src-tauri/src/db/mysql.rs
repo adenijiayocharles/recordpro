@@ -11,7 +11,7 @@ use sqlx::{
 
 use super::{
     ColumnInfo, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
-    clamp_paging, order_clause, query_error,
+    all_columns_tie_break, clamp_paging, order_clause, query_error,
 };
 use crate::config::{ConnectionConfig, SslMode};
 use crate::error::{AppError, AppResult};
@@ -37,6 +37,9 @@ pub fn session_script(cfg: &ConnectionConfig) -> String {
     if let Some(tz) = &cfg.advanced.time_zone {
         script.push_str(&format!("SET time_zone = '{}';\n", tz.replace('\'', "")));
     }
+    // Row edits double backslashes inside string literals, which is only right
+    // while this mode is off.
+    script.push_str("SET SESSION sql_mode = REPLACE(@@sql_mode, 'NO_BACKSLASH_ESCAPES', '');\n");
     if cfg.advanced.read_only {
         script.push_str("SET SESSION TRANSACTION READ ONLY;\n");
     }
@@ -87,6 +90,10 @@ pub async fn connect(
     }
 
     let script = session_script(cfg);
+    // sqlx retries a connection whose setup failed until the pool times out, and
+    // then only says "pool timed out"; keep the real error to report instead.
+    let setup_error: std::sync::Arc<std::sync::Mutex<Option<String>>> = Default::default();
+    let setup_seen = setup_error.clone();
     let pool = MySqlPoolOptions::new()
         .max_connections(4)
         .acquire_timeout(Duration::from_secs(
@@ -95,18 +102,31 @@ pub async fn connect(
         .test_before_acquire(cfg.advanced.reconnect)
         .after_connect(move |conn, _meta| {
             let script = script.clone();
+            let setup_seen = setup_seen.clone();
             Box::pin(async move {
                 if !script.trim().is_empty() {
                     // The user's own setup SQL for their own session.
-                    sqlx::raw_sql(AssertSqlSafe(script))
+                    if let Err(e) = sqlx::raw_sql(AssertSqlSafe(script))
                         .execute(&mut *conn)
-                        .await?;
+                        .await
+                    {
+                        let mut seen = setup_seen.lock().unwrap_or_else(|p| p.into_inner());
+                        seen.get_or_insert_with(|| e.to_string());
+                        return Err(e);
+                    }
                 }
                 Ok(())
             })
         })
         .connect_with(options)
-        .await?;
+        .await
+        .map_err(|e| {
+            let seen = setup_error.lock().unwrap_or_else(|p| p.into_inner()).take();
+            match seen {
+                Some(msg) => AppError::Invalid(format!("The \"Session setup SQL\" failed: {msg}")),
+                None => e.into(),
+            }
+        })?;
     Ok(pool)
 }
 
@@ -246,6 +266,33 @@ async fn table_columns(pool: &MySqlPool, schema: &str, table: &str) -> AppResult
         .collect()
 }
 
+/// What fixes the row order of a table: its primary key, else every column
+/// (InnoDB's hidden row id cannot be named).
+async fn tie_break(
+    pool: &MySqlPool,
+    schema: &str,
+    table: &str,
+    cols: &[ColumnInfo],
+) -> AppResult<Vec<String>> {
+    let key: Vec<String> = sqlx::query(
+        "SELECT CAST(COLUMN_NAME AS CHAR) FROM information_schema.STATISTICS \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' \
+         ORDER BY SEQ_IN_INDEX",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(|r| r.try_get::<String, _>(0).map(|n| quote_ident(&n)))
+    .collect::<Result<_, _>>()?;
+    Ok(if key.is_empty() {
+        all_columns_tie_break(cols, quote_ident)
+    } else {
+        key
+    })
+}
+
 /// See `sqlite::page` for why `AssertSqlSafe` is sound here.
 pub async fn page(
     pool: &MySqlPool,
@@ -256,7 +303,8 @@ pub async fn page(
     limit: i64,
 ) -> AppResult<Page> {
     let cols = table_columns(pool, schema, table).await?;
-    let order = order_clause(&cols, sort, quote_ident)?;
+    let tie_break = tie_break(pool, schema, table, &cols).await?;
+    let order = order_clause(&cols, sort, quote_ident, &tie_break)?;
     let (offset, limit) = clamp_paging(offset, limit);
     let qualified = format!("{}.{}", quote_ident(schema), quote_ident(table));
 
@@ -273,6 +321,36 @@ pub async fn page(
         rows: rows.iter().map(row_values).collect(),
         total,
     })
+}
+
+/// Every row of a table in a fixed order, chunk by chunk. See `Db::stream_table`.
+pub async fn stream_table(
+    pool: &MySqlPool,
+    schema: &str,
+    table: &str,
+    chunk: usize,
+    sink: super::RowSink<'_>,
+) -> AppResult<u64> {
+    let cols = table_columns(pool, schema, table).await?;
+    let tie_break = tie_break(pool, schema, table, &cols).await?;
+    let order = order_clause(&cols, None, quote_ident, &tie_break)?;
+    let qualified = format!("{}.{}", quote_ident(schema), quote_ident(table));
+    let sql = format!("SELECT * FROM {qualified}{order}");
+    let mut stream = sqlx::raw_sql(AssertSqlSafe(sql)).fetch(pool);
+    let (mut buf, mut total) = (Vec::with_capacity(chunk.min(1000)), 0u64);
+    while let Some(row) = stream.next().await {
+        buf.push(row_values(&row?));
+        if buf.len() >= chunk {
+            total += buf.len() as u64;
+            sink(&buf)?;
+            buf.clear();
+        }
+    }
+    if !buf.is_empty() {
+        total += buf.len() as u64;
+        sink(&buf)?;
+    }
+    Ok(total)
 }
 
 /// Run SQL typed by the user, over the text protocol so that every value
@@ -313,6 +391,7 @@ pub async fn run_from(
     let mut rows = Vec::new();
     let mut truncated = false;
     let mut skipped = 0;
+    let mut bytes = 0usize;
     let mut affected: Option<u64> = None;
     let mut saw_result = false;
 
@@ -330,11 +409,15 @@ pub async fn run_from(
                     skipped += 1;
                     continue;
                 }
-                if rows.len() >= fetch_size {
+                let values = row_values(&row);
+                bytes += super::row_bytes(&values);
+                // Stop at the row count, or at the byte cap (always keeping one row).
+                if rows.len() >= fetch_size || (bytes > super::MAX_RESULT_BYTES && !rows.is_empty())
+                {
                     truncated = true;
                     break;
                 }
-                rows.push(row_values(&row));
+                rows.push(values);
             }
         }
     }
@@ -437,13 +520,17 @@ mod tests {
     #[test]
     fn session_script_combines_options_and_the_users_own_sql() {
         let mut c = base();
-        assert_eq!(session_script(&c), "");
+        let no_backslash_mode =
+            "SET SESSION sql_mode = REPLACE(@@sql_mode, 'NO_BACKSLASH_ESCAPES', '');\n";
+        assert_eq!(session_script(&c), no_backslash_mode);
         c.advanced.time_zone = Some("Europe/London".into());
         c.advanced.read_only = true;
         c.advanced.on_connect = "SET sql_mode = '';".into();
         assert_eq!(
             session_script(&c),
-            "SET time_zone = 'Europe/London';\nSET SESSION TRANSACTION READ ONLY;\nSET sql_mode = '';"
+            format!(
+                "SET time_zone = 'Europe/London';\n{no_backslash_mode}SET SESSION TRANSACTION READ ONLY;\nSET sql_mode = '';"
+            )
         );
     }
 
@@ -534,6 +621,103 @@ mod tests {
             TableKind::View
         );
         assert!(!s.version.is_empty());
+    }
+
+    #[tokio::test]
+    async fn live_a_read_only_transaction_cannot_be_switched_back_inside() {
+        let Some(pool) = live().await else { return };
+        let mut conn = pool.acquire().await.unwrap();
+        let mut run = async |sql: &str| run_from(&mut conn, sql, 0, 10).await;
+        assert!(run("START TRANSACTION READ ONLY").await.is_ok());
+        // Neither a write nor a switch to READ WRITE gets through.
+        assert!(
+            run("INSERT INTO parent (id, label) VALUES (77, 'x')")
+                .await
+                .is_err()
+        );
+        assert!(run("SET TRANSACTION READ WRITE").await.is_err());
+        assert!(
+            run("START TRANSACTION READ WRITE").await.is_ok(),
+            "this ends the old transaction, which the app's checks refuse"
+        );
+        assert!(run("ROLLBACK").await.is_ok());
+        let seen = run("SELECT count(*) FROM parent WHERE id = 77")
+            .await
+            .unwrap();
+        assert_eq!(seen.rows[0][0], json!("0"));
+    }
+
+    #[tokio::test]
+    async fn live_a_running_statement_can_be_stopped_and_the_session_reused() {
+        let Some(pool) = live().await else { return };
+        let db = crate::db::Db::MySql(pool);
+        let mut session = db.open_session().await.unwrap();
+        let backend = session.backend_id().await.expect("a connection id");
+        let started = std::time::Instant::now();
+        let stopper = {
+            let db = db.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                db.cancel(backend).await.unwrap();
+            })
+        };
+        let _ = session.run("SELECT SLEEP(20)", 10).await;
+        stopper.await.unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "the statement kept running for {:?}",
+            started.elapsed()
+        );
+        // The same connection still works afterwards.
+        match session.run("SELECT 1", 10).await {
+            crate::db::QueryRun::Ok { result } => assert_eq!(result.rows[0][0], json!("1")),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn live_streams_a_table_in_key_order() {
+        let Some(pool) = live().await else { return };
+        let mut ids = Vec::new();
+        let n = stream_table(&pool, "rp_test", "parent", 2, &mut |rows| {
+            ids.extend(rows.iter().map(|r| r[0].clone()));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(ids, [json!("1"), json!("2"), json!("9007199254740993")]);
+    }
+
+    #[tokio::test]
+    async fn live_unsorted_pages_follow_the_primary_key() {
+        let Some(pool) = live().await else { return };
+        for sql in [
+            "DROP TABLE IF EXISTS keyed",
+            "DROP TABLE IF EXISTS loose",
+            "CREATE TABLE keyed (k VARCHAR(5) PRIMARY KEY, v INT)",
+            "INSERT INTO keyed VALUES ('c', 1), ('a', 2), ('b', 3)",
+            "CREATE TABLE loose (v VARCHAR(5), w INT)",
+            "INSERT INTO loose VALUES ('z', 1), ('x', 2), ('y', 3)",
+        ] {
+            sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let first =
+            |p: &super::super::Page| p.rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>();
+        let p = page(&pool, "rp_test", "keyed", None, 0, 10).await.unwrap();
+        assert_eq!(first(&p), [json!("a"), json!("b"), json!("c")]);
+        let mut seen = Vec::new();
+        for off in 0..3 {
+            let p = page(&pool, "rp_test", "keyed", None, off, 1).await.unwrap();
+            seen.extend(first(&p));
+        }
+        assert_eq!(seen, [json!("a"), json!("b"), json!("c")]);
+        // No key: every column decides, so the order is still fixed.
+        let p = page(&pool, "rp_test", "loose", None, 0, 10).await.unwrap();
+        assert_eq!(first(&p), [json!("x"), json!("y"), json!("z")]);
     }
 
     #[tokio::test]
@@ -643,6 +827,30 @@ mod tests {
         assert_eq!(e.code.as_deref(), Some("1054"));
         assert_eq!(e.position, Some(7), "{e:?}");
         assert_eq!(run(&pool, "SELECT 1", 5).await.unwrap().rows.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn live_failing_startup_script_reports_its_own_error() {
+        let Some(mut cfg) = live_config() else { return };
+        live().await;
+        cfg.advanced.connect_timeout_secs = 3;
+        cfg.advanced.on_connect = "SELECT * FROM table_that_is_not_there".into();
+        let e = connect(&cfg, password().as_deref(), None)
+            .await
+            .unwrap_err();
+        let msg = e.to_string();
+        assert!(msg.contains("Session setup SQL"), "{msg}");
+        assert!(!msg.contains("pool timed out"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn live_test_connection_skips_the_startup_script() {
+        let Some(mut cfg) = live_config() else { return };
+        live().await;
+        cfg.advanced.on_connect = "SELECT * FROM table_that_is_not_there".into();
+        let dir = std::env::temp_dir();
+        let out = crate::state::test(&cfg, password().as_deref(), None, &dir).await;
+        assert!(out.is_ok(), "{:?}", out.err());
     }
 
     #[tokio::test]

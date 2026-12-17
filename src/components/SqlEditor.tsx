@@ -15,7 +15,8 @@ import {
   placeholder,
 } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
-import type { Driver, Schema, SchemaInfo } from "../lib/api";
+import type { Driver, Schema } from "../lib/api";
+import { defaultSchema } from "../lib/defaultSchema";
 import { statementAt } from "../lib/sql";
 
 /** An error to underline: where it starts is relative to the statement that ran. */
@@ -83,12 +84,6 @@ const highlight = HighlightStyle.define([
   { tag: [t.typeName, t.className], color: "#e0af68" },
   { tag: [t.operator, t.punctuation], color: "var(--text-3)" },
 ]);
-
-/** The schema unqualified names resolve to: the database itself (MySQL), then public, then main. */
-export function defaultSchema(schema: Schema): SchemaInfo | undefined {
-  const by = (n: string) => schema.schemas.find((s) => s.name === n);
-  return by(schema.database) ?? by("public") ?? by("main") ?? schema.schemas[0];
-}
 
 /** Table and column names for completion, plain and schema-qualified. */
 export function completionSchema(schema: Schema): Record<string, string[]> {

@@ -63,8 +63,16 @@ pub async fn open(
 ) -> AppResult<OpenConn> {
     config.validate().map_err(AppError::Invalid)?;
     if config.is_unprotected_remote() && !config.advanced.allow_insecure {
+        let (kind, risk) = match config.driver {
+            Driver::Mysql => ("MySQL", "the password could be intercepted"),
+            Driver::Postgres => (
+                "PostgreSQL",
+                "everything sent, data included, could be read",
+            ),
+            _ => ("MongoDB", "everything sent, data included, could be read"),
+        };
         return Err(AppError::Invalid(format!(
-            "{} is a remote MySQL server and this connection is not encrypted, so the password could be intercepted. \
+            "{} is a remote {kind} server and this connection is not encrypted, so {risk}. \
              Turn on SSL (verify-ca or verify-full) or an SSH tunnel, or tick \"I accept this risk\" in the data source settings.",
             config.host
         )));
@@ -135,7 +143,12 @@ pub async fn test(
     askpass_dir: &Path,
 ) -> AppResult<TestOutcome> {
     let started = Instant::now();
-    let conn = open(config, password, ssh_secret, askpass_dir).await?;
+    // A test only checks that the server can be reached and logged in to, so
+    // the user's "Session setup SQL" is left out: it may be slow, or fail
+    // for reasons that have nothing to do with the connection.
+    let mut config = config.clone();
+    config.advanced.on_connect.clear();
+    let conn = open(&config, password, ssh_secret, askpass_dir).await?;
     let version = conn.db.version().await?;
     let millis = started.elapsed().as_millis();
     conn.db.close().await;
@@ -151,12 +164,16 @@ pub struct Connections {
     /// Pinned console sessions by (connection id, console id). One query runs
     /// per session at a time.
     sessions: tokio::sync::Mutex<SessionMap>,
+    /// The server's id for each session's connection, kept apart from the
+    /// session itself so a running query (which holds the session) can be stopped.
+    backends: tokio::sync::Mutex<HashMap<(String, String), i64>>,
 }
 
 impl Connections {
     /// Register a connection, replacing (and closing) any earlier one with the same id.
     pub async fn insert(&self, id: String, conn: OpenConn) {
         self.sessions.lock().await.retain(|(c, _), _| c != &id);
+        self.backends.lock().await.retain(|(c, _), _| c != &id);
         let previous = self.map.write().await.insert(id, Arc::new(conn));
         if let Some(old) = previous {
             old.db.close().await;
@@ -175,17 +192,34 @@ impl Connections {
         if let Some(s) = sessions.get(&key) {
             return Ok(s.clone());
         }
-        let s = Arc::new(tokio::sync::Mutex::new(conn.db.open_session().await?));
+        let mut session = conn.db.open_session().await?;
+        if let Some(backend) = session.backend_id().await {
+            self.backends.lock().await.insert(key.clone(), backend);
+        }
+        let s = Arc::new(tokio::sync::Mutex::new(session));
         sessions.insert(key, s.clone());
         Ok(s)
     }
 
     /// Drop a console's session (closing its connection and so any open transaction).
     pub async fn end_session(&self, id: &str, console: &str) {
-        self.sessions
-            .lock()
-            .await
-            .remove(&(id.to_string(), console.to_string()));
+        let key = (id.to_string(), console.to_string());
+        self.sessions.lock().await.remove(&key);
+        self.backends.lock().await.remove(&key);
+    }
+
+    /// Stop the statement a console is running, if the server can. The session
+    /// stays open. Returns whether a stop was asked for.
+    pub async fn cancel(&self, id: &str, console: &str) -> AppResult<bool> {
+        let key = (id.to_string(), console.to_string());
+        let backend = self.backends.lock().await.get(&key).copied();
+        match backend {
+            Some(b) => {
+                self.get(id).await?.db.cancel(b).await?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
     }
 
     pub async fn get(&self, id: &str) -> AppResult<Arc<OpenConn>> {
@@ -199,6 +233,7 @@ impl Connections {
 
     pub async fn remove(&self, id: &str) {
         self.sessions.lock().await.retain(|(conn, _), _| conn != id);
+        self.backends.lock().await.retain(|(conn, _), _| conn != id);
         let conn = self.map.write().await.remove(id);
         if let Some(conn) = conn {
             conn.db.close().await;

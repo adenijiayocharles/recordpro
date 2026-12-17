@@ -10,7 +10,7 @@ use sqlx::{
 
 use super::{
     ColumnInfo, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
-    clamp_paging, order_clause, query_error,
+    all_columns_tie_break, clamp_paging, order_clause, query_error,
 };
 use crate::error::{AppError, AppResult};
 
@@ -150,6 +150,62 @@ async fn table_columns(pool: &SqlitePool, table: &str) -> AppResult<Vec<ColumnIn
     columns(pool, table).await
 }
 
+/// What fixes the row order of a table: its primary key, else the row id, and
+/// for a view (which has neither) every column.
+async fn tie_break(pool: &SqlitePool, table: &str, cols: &[ColumnInfo]) -> AppResult<Vec<String>> {
+    let key: Vec<String> =
+        sqlx::query("SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk")
+            .bind(table)
+            .fetch_all(pool)
+            .await?
+            .iter()
+            .map(|r| r.try_get::<String, _>(0).map(|n| quote_ident(&n)))
+            .collect::<Result<_, _>>()?;
+    if !key.is_empty() {
+        return Ok(key);
+    }
+    let kind: Option<String> = sqlx::query("SELECT type FROM sqlite_master WHERE name = ?1")
+        .bind(table)
+        .fetch_optional(pool)
+        .await?
+        .map(|r| r.try_get(0))
+        .transpose()?;
+    Ok(if kind.as_deref() == Some("table") {
+        vec!["rowid".into()]
+    } else {
+        all_columns_tie_break(cols, quote_ident)
+    })
+}
+
+/// Every row of a table in a fixed order, chunk by chunk. See `Db::stream_table`.
+pub async fn stream_table(
+    pool: &SqlitePool,
+    _schema: &str,
+    table: &str,
+    chunk: usize,
+    sink: super::RowSink<'_>,
+) -> AppResult<u64> {
+    let cols = table_columns(pool, table).await?;
+    let tie_break = tie_break(pool, table, &cols).await?;
+    let order = order_clause(&cols, None, quote_ident, &tie_break)?;
+    let sql = format!("SELECT * FROM {}{order}", quote_ident(table));
+    let mut stream = sqlx::query(AssertSqlSafe(sql)).fetch(pool);
+    let (mut buf, mut total) = (Vec::with_capacity(chunk.min(1000)), 0u64);
+    while let Some(row) = stream.next().await {
+        buf.push(row_values(&row?));
+        if buf.len() >= chunk {
+            total += buf.len() as u64;
+            sink(&buf)?;
+            buf.clear();
+        }
+    }
+    if !buf.is_empty() {
+        total += buf.len() as u64;
+        sink(&buf)?;
+    }
+    Ok(total)
+}
+
 /// One page of a table or view. The table is looked up in the database and the
 /// sort column is checked against its real columns before either is quoted into
 /// the statement; that check plus `quote_ident` is what makes `AssertSqlSafe`
@@ -163,7 +219,8 @@ pub async fn page(
     limit: i64,
 ) -> AppResult<Page> {
     let cols = table_columns(pool, table).await?;
-    let order = order_clause(&cols, sort, quote_ident)?;
+    let tie_break = tie_break(pool, table, &cols).await?;
+    let order = order_clause(&cols, sort, quote_ident, &tie_break)?;
     let (offset, limit) = clamp_paging(offset, limit);
 
     let quoted = quote_ident(table);
@@ -226,6 +283,7 @@ pub async fn run_from(
     let mut rows = Vec::new();
     let mut truncated = false;
     let mut skipped = 0;
+    let mut bytes = 0usize;
     let mut affected: Option<u64> = None;
     let mut saw_result = false;
 
@@ -249,11 +307,15 @@ pub async fn run_from(
                     skipped += 1;
                     continue;
                 }
-                if rows.len() >= fetch_size {
+                let values = row_values(&row);
+                bytes += super::row_bytes(&values);
+                // Stop at the row count, or at the byte cap (always keeping one row).
+                if rows.len() >= fetch_size || (bytes > super::MAX_RESULT_BYTES && !rows.is_empty())
+                {
                     truncated = true;
                     break;
                 }
-                rows.push(row_values(&row));
+                rows.push(values);
             }
         }
     }
@@ -423,6 +485,120 @@ mod tests {
         let p = page(&pool, "main", "parent", None, 1, 1).await.unwrap();
         assert_eq!(p.total, 3);
         assert_eq!(p.rows, vec![vec![json!(2), json!("a")]]);
+    }
+
+    #[tokio::test]
+    async fn unsorted_pages_follow_the_primary_key_not_storage_order() {
+        let pool = fixture().await;
+        for sql in [
+            "CREATE TABLE keyed (k TEXT PRIMARY KEY, v INTEGER)",
+            "INSERT INTO keyed VALUES ('c', 1), ('a', 2), ('b', 3)",
+            "CREATE TABLE pair (a INTEGER, b INTEGER, PRIMARY KEY (b, a))",
+            "INSERT INTO pair VALUES (1, 2), (2, 1), (1, 1)",
+            "CREATE TABLE loose (v TEXT)",
+            "INSERT INTO loose VALUES ('x'), ('y'), ('z')",
+            "CREATE VIEW loose_view AS SELECT v FROM loose",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        let keys = |p: &Page| p.rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>();
+        let p = page(&pool, "main", "keyed", None, 0, 10).await.unwrap();
+        assert_eq!(keys(&p), [json!("a"), json!("b"), json!("c")]);
+        // Page by page, every row shows up exactly once.
+        let mut seen = Vec::new();
+        for off in 0..3 {
+            seen.extend(keys(
+                &page(&pool, "main", "keyed", None, off, 1).await.unwrap(),
+            ));
+        }
+        assert_eq!(seen, [json!("a"), json!("b"), json!("c")]);
+        // A composite key orders by its parts in key order (b, then a).
+        let p = page(&pool, "main", "pair", None, 0, 10).await.unwrap();
+        assert_eq!(
+            p.rows,
+            vec![
+                vec![json!(1), json!(1)],
+                vec![json!(2), json!(1)],
+                vec![json!(1), json!(2)]
+            ]
+        );
+        // No key: row id order. A view: every column.
+        let p = page(&pool, "main", "loose", None, 0, 10).await.unwrap();
+        assert_eq!(keys(&p), [json!("x"), json!("y"), json!("z")]);
+        let p = page(&pool, "main", "loose_view", None, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(keys(&p), [json!("x"), json!("y"), json!("z")]);
+        // A sort on another column ties back to the key.
+        let by_v = Sort {
+            column: "v".into(),
+            dir: SortDir::Asc,
+        };
+        let p = page(&pool, "main", "keyed", Some(&by_v), 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(keys(&p), [json!("c"), json!("a"), json!("b")]);
+    }
+
+    #[tokio::test]
+    async fn streams_every_row_once_in_key_order_in_chunks() {
+        let pool = fixture().await;
+        sqlx::query("CREATE TABLE many (k INTEGER PRIMARY KEY, s TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2500) \
+             INSERT INTO many SELECT 2501 - i, 'v' || i FROM n",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut sizes = Vec::new();
+        let mut keys = Vec::new();
+        let total = stream_table(&pool, "main", "many", 1000, &mut |rows| {
+            sizes.push(rows.len());
+            keys.extend(rows.iter().map(|r| r[0].as_i64().unwrap()));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(total, 2500);
+        assert_eq!(sizes, [1000, 1000, 500]);
+        assert_eq!(keys, (1..=2500).collect::<Vec<_>>());
+        // A sink that fails stops the read and reports why.
+        let err = stream_table(&pool, "main", "many", 10, &mut |_| {
+            Err(AppError::Invalid("stop".into()))
+        })
+        .await;
+        assert!(matches!(err, Err(AppError::Invalid(m)) if m == "stop"));
+        assert!(matches!(
+            stream_table(&pool, "main", "nope", 10, &mut |_| Ok(())).await,
+            Err(AppError::UnknownTable(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_result_stops_at_the_byte_cap_even_under_the_row_cap() {
+        let pool = fixture().await;
+        sqlx::query("CREATE TABLE fat (s TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // 40 rows of 1 MB: well under 500 rows, well over 16 MB.
+        sqlx::query(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40) \
+             INSERT INTO fat SELECT hex(zeroblob(524288)) FROM n",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let r = run(&pool, "SELECT s FROM fat", 500).await.unwrap();
+        assert!(r.truncated);
+        assert!((15..=17).contains(&r.rows.len()), "{}", r.rows.len());
+        // One row bigger than the cap is still returned, never an empty result.
+        let one = run(&pool, "SELECT s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s || s FROM fat LIMIT 3", 500).await.unwrap();
+        assert!(!one.rows.is_empty());
     }
 
     #[tokio::test]

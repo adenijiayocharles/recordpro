@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, errorMessage, type ForeignKey } from "../lib/api";
-import { CARD_HEAD, ROW_H, edgePath, layoutDiagram } from "../lib/schemaTools";
+import { CARD_HEAD, ROW_H, columnWidths, layoutDiagram, pathThrough, routeAll, verticalSegments } from "../lib/schemaTools";
 import type { Conn, Status } from "../lib/types";
 
 interface Props {
@@ -14,7 +14,6 @@ interface Props {
 }
 
 const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5];
-const CH = 7.2; // width of one 12px monospace character
 const MONO = "JetBrains Mono, monospace";
 
 export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEditor }: Props) {
@@ -22,6 +21,7 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(focus ?? null);
   const [zoom, setZoom] = useState(2);
+  const [hover, setHover] = useState<string | null>(null);
   const [facts, setFacts] = useState<{ indexes: number; rows: number | null } | null>(null);
   const info = conn.schema.schemas.find((s) => s.name === schema);
 
@@ -79,7 +79,22 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
   }
   if (!layout) return <p className="results-empty">Reading relations…</p>;
 
-  const byName = new Map(layout.cards.map((c) => [c.name, c]));
+  // Route every line first, so each can hop over the vertical pieces of the others.
+  const allRoutes = routeAll(layout);
+  const routed = layout.edges.map((e, i) => ({ e, route: allRoutes[i] }));
+  // Past this many relationships, every line at full strength is just noise:
+  // lines are thin and faint until a table is selected, which lights up its own.
+  const dense = layout.edges.length > 40;
+  const isLit = (e: { from: string; to: string }) => !!selected && (e.from === selected || e.to === selected);
+  const edgeKey = (e: { name: string; from: string; to: string }) => `${e.from}>${e.to}>${e.name}`;
+  const isHot = (e: { name: string; from: string; to: string }) => hover === edgeKey(e);
+  const routes = routed.map(({ e, route }, i) => ({
+    e,
+    route,
+    d: route.points
+      ? pathThrough(route.points, !dense || isLit(e) ? routed.flatMap((o, j) => (j === i ? [] : verticalSegments(o.route.points))) : [])
+      : route.loop!,
+  }));
   const related = new Set(layout.edges.filter((e) => e.from === selected || e.to === selected).flatMap((e) => [e.from, e.to]));
   const title = conn.config.driver === "sqlite" ? conn.config.name : `${conn.schema.database}.${schema}`;
   const keys = layout.edges.length;
@@ -102,19 +117,28 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
                 <path d="M0 0 10 5 0 10z" fill="#7d8491" />
               </marker>
             </defs>
-            {layout.edges.map((e, i) => {
-              const a = byName.get(e.from)!;
-              const b = byName.get(e.to)!;
-              const p = edgePath(a, b, e.fromY, e.toY);
-              const lit = selected && (e.from === selected || e.to === selected);
+            {/* Lit lines are drawn last, so they sit on top of the faint ones. */}
+            {routes
+              .map((r, i) => ({ ...r, i }))
+              .sort((a, b) => Number(isLit(a.e) || isHot(a.e)) - Number(isLit(b.e) || isHot(b.e)))
+              .map(({ e, route, d, i }) => {
+              const p = { d, lx: route.lx, ly: route.ly };
+              const hot = isHot(e);
+              const lit = isLit(e) || hot;
+              const faint = dense && !lit;
+              const opacity = hot ? 1 : hover ? 0.2 : selected ? (lit ? 1 : dense ? 0.06 : 0.3) : faint ? 0.5 : 1;
               return (
-                <g key={i} opacity={selected && !lit ? 0.3 : 1}>
-                  <path d={p.d} fill="none" stroke={lit ? "#4c9aff" : "#7d8491"} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" markerEnd="url(#arrow)">
+                <g key={i} opacity={opacity} onMouseEnter={() => setHover(edgeKey(e))} onMouseLeave={() => setHover(null)}>
+                  {/* A wide invisible stroke, so a thin line is easy to hover. */}
+                  <path d={p.d} fill="none" stroke="transparent" strokeWidth={12} pointerEvents="stroke" />
+                  <path d={p.d} fill="none" stroke={lit ? "#4c9aff" : "#7d8491"} strokeWidth={hot ? 3 : faint ? 1.25 : 2} strokeLinecap="round" strokeLinejoin="round" markerEnd="url(#arrow)" pointerEvents="none">
                     <title>{`${e.from} → ${e.to} (${e.name})`}</title>
                   </path>
-                  <text x={p.lx} y={p.ly} fill="#9aa1ad" fontSize={13} fontFamily="Inter, sans-serif">
-                    n : 1
-                  </text>
+                  {(!faint || hot) && (
+                    <text x={p.lx} y={p.ly} fill="#9aa1ad" fontSize={13} fontFamily="Inter, sans-serif">
+                      n : 1
+                    </text>
+                  )}
                 </g>
               );
             })}
@@ -122,8 +146,7 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
               const isSel = c.name === selected;
               const dim = selected && !isSel && !related.has(c.name);
               // Columns line up inside a card: name, then type, then key tag.
-              const nameW = Math.max(...c.rows.map((r) => r.name.length), 4) * CH + 16;
-              const typeW = Math.max(...c.rows.map((r) => r.data_type.length), 4) * CH + 16;
+              const { nameW, typeW } = columnWidths(c.rows);
               const toggle = () => setSelected(isSel ? null : c.name);
               return (
                 <g

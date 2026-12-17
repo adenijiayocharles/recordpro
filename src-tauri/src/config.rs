@@ -90,6 +90,8 @@ pub struct AdvancedConfig {
     pub allow_insecure: bool,
     /// MongoDB database that holds the user; blank means `admin`.
     pub auth_source: String,
+    /// Keep what is run on this data source in the query history.
+    pub record_history: bool,
 }
 
 impl Default for AdvancedConfig {
@@ -105,6 +107,7 @@ impl Default for AdvancedConfig {
             on_connect: String::new(),
             allow_insecure: false,
             auth_source: String::new(),
+            record_history: true,
         }
     }
 }
@@ -151,19 +154,26 @@ impl ConnectionConfig {
         }
     }
 
-    /// A MySQL login that would cross a network with nothing protecting it: no
-    /// SSH tunnel, TLS off (or only "prefer", which an attacker can strip), and a
-    /// host that is not this machine. Without TLS the server's RSA key for the
-    /// password arrives over the same open connection, so it can be swapped.
+    /// A login that would cross a network with nothing protecting it: no SSH
+    /// tunnel, TLS off (or only "prefer", which an attacker can strip), and a
+    /// host that is not this machine. Everything then travels in the clear,
+    /// data included. For MySQL it is worse: without TLS the server's RSA key
+    /// for the password arrives over the same open connection, so it can be
+    /// swapped.
     pub fn is_unprotected_remote(&self) -> bool {
         let tls = self.ssl.enabled && !matches!(self.ssl.mode, SslMode::Disable | SslMode::Prefer);
-        self.driver == Driver::Mysql && !self.ssh.enabled && !tls && !is_local_host(&self.host)
+        self.driver != Driver::Sqlite && !self.ssh.enabled && !tls && !is_local_host(&self.host)
     }
 
     /// Reject settings that cannot work, with a message for the dialog.
     pub fn validate(&self) -> Result<(), String> {
         if self.name.trim().is_empty() {
             return Err("Give the data source a name".into());
+        }
+        if let Some(word) = destructive_startup_word(&self.advanced.on_connect) {
+            return Err(format!(
+                "\"Session setup SQL\" runs every time a connection opens, so it cannot hold {word}. Use it for settings such as SET search_path."
+            ));
         }
         match self.driver {
             Driver::Sqlite => {
@@ -199,8 +209,25 @@ impl ConnectionConfig {
             if self.ssh.host.trim().is_empty() {
                 return Err("Enter the SSH bastion host".into());
             }
+            if !valid_ssh_host(&self.ssh.host) {
+                return Err(
+                    "The SSH host can only hold letters, digits, dots, dashes and colons, and cannot start with a dash".into(),
+                );
+            }
             if self.ssh.user.trim().is_empty() {
                 return Err("Enter the SSH user".into());
+            }
+            if !valid_ssh_user(&self.ssh.user) {
+                return Err(
+                    "The SSH user can only hold letters, digits, dots, dashes and underscores, and cannot start with a dash".into(),
+                );
+            }
+            // The database host is written into the `-L` forward, so a space
+            // or a slash in it would change what is forwarded.
+            if self.driver != Driver::Sqlite && !valid_ssh_host(&self.host) {
+                return Err(
+                    "With an SSH tunnel the database host can only hold letters, digits, dots, dashes and colons".into(),
+                );
             }
             if self.ssh.auth == SshAuth::Key
                 && self.ssh.key_file.as_deref().unwrap_or("").trim().is_empty()
@@ -213,11 +240,78 @@ impl ConnectionConfig {
         {
             return Err(format!("“{tz}” is not a valid time zone name"));
         }
-        if self.advanced.fetch_size == 0 {
-            return Err("Fetch size must be at least 1".into());
+        if !(1..=MAX_FETCH_SIZE).contains(&self.advanced.fetch_size) {
+            return Err(format!("Fetch size must be between 1 and {MAX_FETCH_SIZE}"));
         }
         Ok(())
     }
+}
+
+/// The most rows one statement may bring back at a time.
+pub const MAX_FETCH_SIZE: usize = 10_000;
+
+/// Words that change or remove data or access. "Session setup SQL" runs on every
+/// connection, so a statement with one of them would run again and again.
+const DESTRUCTIVE_WORDS: &[&str] = &[
+    "DELETE", "DROP", "TRUNCATE", "UPDATE", "ALTER", "RENAME", "GRANT", "REVOKE",
+];
+
+/// The first destructive word in a startup script, ignoring text inside
+/// quotes and `--` / `#` comments, or `None`. It reads words, not grammar, so
+/// an unquoted column called `update` is refused too. `/* */` comments are
+/// read as code, because MySQL runs the inside of `/*! ... */`.
+pub fn destructive_startup_word(sql: &str) -> Option<&'static str> {
+    let mut clean = String::with_capacity(sql.len());
+    let mut chars = sql.chars().peekable();
+    while let Some(c) = chars.next() {
+        let skip_to: Option<char> = match c {
+            '\'' | '"' | '`' => Some(c),
+            '#' => Some('\n'),
+            '-' if chars.peek() == Some(&'-') => Some('\n'),
+            _ => None,
+        };
+        match skip_to {
+            Some(end) => {
+                for d in chars.by_ref() {
+                    if d == end {
+                        break;
+                    }
+                }
+                clean.push(' ');
+            }
+            None => clean.push(c),
+        }
+    }
+    clean
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .find_map(|w| {
+            DESTRUCTIVE_WORDS
+                .iter()
+                .copied()
+                .find(|d| w.eq_ignore_ascii_case(d))
+        })
+}
+
+/// A host name or address that is safe to hand to `ssh`: it cannot start with a
+/// dash (which `ssh` would read as an option) and holds no spaces or control
+/// characters.
+pub fn valid_ssh_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 255
+        && !host.starts_with('-')
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
+}
+
+/// A login name that is safe to hand to `ssh` (same reasons as the host).
+pub fn valid_ssh_user(user: &str) -> bool {
+    !user.is_empty()
+        && user.len() <= 128
+        && !user.starts_with('-')
+        && user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
 /// Time zone names go into `SET` statements, so only plain names are allowed.
@@ -231,10 +325,26 @@ pub fn valid_time_zone(tz: &str) -> bool {
 
 /// Secrets that go to the Keychain. `None` means "leave what is stored alone";
 /// an empty string means "remove it".
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct Secrets {
     pub password: Option<String>,
     pub ssh_secret: Option<String>,
+}
+
+/// Prints whether a secret is present, never what it is, so a stray `{:?}`
+/// cannot put a password in a log or an error.
+impl std::fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let shown = |s: &Option<String>| match s {
+            None => "unchanged",
+            Some(v) if v.is_empty() => "remove",
+            Some(_) => "***",
+        };
+        f.debug_struct("Secrets")
+            .field("password", &shown(&self.password))
+            .field("ssh_secret", &shown(&self.ssh_secret))
+            .finish()
+    }
 }
 
 /// Which secrets are stored, for the edit dialog. Never the values.
@@ -260,6 +370,16 @@ pub fn is_local_host(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validate_refuses_a_destructive_startup_script() {
+        let mut c = pg();
+        c.advanced.on_connect = "DELETE FROM sessions".into();
+        let e = c.validate().unwrap_err();
+        assert!(e.contains("DELETE"), "{e}");
+        c.advanced.on_connect = "SET search_path TO app".into();
+        assert_eq!(c.validate(), Ok(()));
+    }
 
     fn pg() -> ConnectionConfig {
         ConnectionConfig {
@@ -292,6 +412,61 @@ mod tests {
         assert!(c.validate().unwrap_err().contains("name"));
         let c = ConnectionConfig::sqlite("b".into(), "local".into(), "".into());
         assert_eq!(c.validate(), Err("Choose a database file".into()));
+    }
+
+    #[test]
+    fn secrets_never_print_their_values() {
+        let s = Secrets {
+            password: Some("hunter2".into()),
+            ssh_secret: Some("correct horse".into()),
+        };
+        let shown = format!("{s:?}");
+        assert!(
+            !shown.contains("hunter2") && !shown.contains("horse"),
+            "{shown}"
+        );
+        assert!(shown.contains("***"));
+    }
+
+    #[test]
+    fn fetch_size_is_bounded() {
+        let mut c = pg();
+        for (n, ok) in [(0, false), (1, true), (10_000, true), (10_001, false)] {
+            c.advanced.fetch_size = n;
+            assert_eq!(c.validate().is_ok(), ok, "{n}");
+        }
+    }
+
+    #[test]
+    fn ssh_values_that_ssh_would_read_as_options_are_refused() {
+        for bad_user in ["-oProxyCommand=touch /tmp/x", "-v", "a b", "a\nb", "a@b"] {
+            let mut c = pg();
+            c.ssh.enabled = true;
+            c.ssh.host = "bastion".into();
+            c.ssh.user = bad_user.into();
+            c.ssh.auth = SshAuth::Agent;
+            assert!(c.validate().is_err(), "user {bad_user:?} was accepted");
+        }
+        for bad_host in ["-oProxyCommand=x", "host name", "h;ls", "-J", "a/b"] {
+            let mut c = pg();
+            c.ssh.enabled = true;
+            c.ssh.host = bad_host.into();
+            c.ssh.user = "deploy".into();
+            c.ssh.auth = SshAuth::Agent;
+            assert!(c.validate().is_err(), "host {bad_host:?} was accepted");
+        }
+        // The database host lands in the -L forward.
+        let mut c = pg();
+        c.ssh.enabled = true;
+        c.ssh.host = "bastion".into();
+        c.ssh.user = "deploy".into();
+        c.ssh.auth = SshAuth::Agent;
+        c.host = "db host".into();
+        assert!(c.validate().is_err());
+        c.host = "db/x".into();
+        assert!(c.validate().is_err());
+        c.host = "db.internal".into();
+        assert_eq!(c.validate(), Ok(()));
     }
 
     #[test]
@@ -379,7 +554,7 @@ mod tests {
     }
 
     #[test]
-    fn only_unprotected_remote_mysql_is_flagged() {
+    fn only_unprotected_remote_servers_are_flagged() {
         assert!(mysql("db.internal").is_unprotected_remote());
         assert!(!mysql("localhost").is_unprotected_remote());
 
@@ -402,8 +577,55 @@ mod tests {
             "mode is ignored while SSL is unchecked"
         );
 
-        let mut pg = mysql("db.internal");
-        pg.driver = Driver::Postgres;
-        assert!(!pg.is_unprotected_remote(), "only MySQL is covered");
+        // Every network driver is covered, not only MySQL.
+        for driver in [Driver::Postgres, Driver::Mongodb] {
+            let mut c = mysql("db.internal");
+            c.driver = driver;
+            assert!(c.is_unprotected_remote(), "{driver:?}");
+            c.host = "localhost".into();
+            assert!(!c.is_unprotected_remote(), "{driver:?} on this machine");
+            c.host = "db.internal".into();
+            c.ssl.enabled = true;
+            c.ssl.mode = SslMode::VerifyFull;
+            assert!(!c.is_unprotected_remote(), "{driver:?} with TLS");
+        }
+        let mut lite = mysql("db.internal");
+        lite.driver = Driver::Sqlite;
+        assert!(!lite.is_unprotected_remote(), "a file has no network");
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[test]
+    fn startup_script_refuses_destructive_words() {
+        for sql in [
+            "DELETE FROM t",
+            "delete from t where a = 1",
+            "SET x = 1; DROP TABLE t",
+            "truncate t",
+            "UPDATE t SET a = 1",
+            "ALTER TABLE t ADD c int",
+            "GRANT ALL ON t TO u",
+            "/*! DROP TABLE t */",
+        ] {
+            assert!(destructive_startup_word(sql).is_some(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn startup_script_allows_settings_and_quoted_text() {
+        for sql in [
+            "",
+            "SET search_path TO app;",
+            "SET application_name = 'update the drop';",
+            "SELECT 1 -- delete later",
+            "SET @x = \"drop\";",
+            "SELECT updated_at FROM t",
+        ] {
+            assert_eq!(destructive_startup_word(sql), None, "{sql}");
+        }
     }
 }

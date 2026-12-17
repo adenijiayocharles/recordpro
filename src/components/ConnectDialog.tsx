@@ -1,3 +1,5 @@
+import { ConfirmDialog } from "./ConfirmDialog";
+import { hasRefusedStartupWord, unqualifiedTables } from "../lib/sql";
 import { useEffect, useId, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Icon, PATHS } from "./Icon";
@@ -63,6 +65,10 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
   const nameRef = useRef<HTMLInputElement>(null);
   const [cfg, setCfg] = useState<ConnectionConfig>(() => editing ?? blankConfig("postgres"));
   const [tab, setTab] = useState<TabId>("general");
+  const [askStartup, setAskStartup] = useState(false);
+  // The script the user already agreed to run without a database named.
+  const confirmedStartup = useRef<string | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const [nameEdited, setNameEdited] = useState(!!editing);
   // Secrets: undefined keeps what the Keychain holds, "" removes it.
   const [password, setPassword] = useState("");
@@ -145,7 +151,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
   // Mirrors ConnectionConfig::is_unprotected_remote in Rust, which is what enforces it.
   const local = /^(localhost|127\.\d+\.\d+\.\d+|::1|\[::1\])$/i.test(cfg.host.trim());
   const tls = cfg.ssl.enabled && cfg.ssl.mode !== "disable" && cfg.ssl.mode !== "prefer";
-  const unprotected = cfg.driver === "mysql" && !cfg.ssh.enabled && !tls && !local && cfg.host.trim() !== "";
+  const unprotected = cfg.driver !== "sqlite" && !cfg.ssh.enabled && !tls && !local && cfg.host.trim() !== "";
 
   const ready = cfg.driver === "sqlite" ? (cfg.file ?? "").trim() !== "" : cfg.host.trim() !== "" && cfg.port > 0;
 
@@ -170,9 +176,22 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
     }
   };
 
+  const startupRefused = server && hasRefusedStartupWord(cfg.advanced.on_connect);
+  const startupTables = server ? [...new Set(unqualifiedTables(cfg.advanced.on_connect))] : [];
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!ready) return;
+    if (!ready || saving) return;
+    if (startupRefused) {
+      setTab("advanced");
+      setError("“Session setup SQL” cannot hold DELETE, UPDATE, DROP, TRUNCATE, ALTER, RENAME, GRANT or REVOKE.");
+      return;
+    }
+    // A query that names no database runs against whatever the connection starts in.
+    if (startupTables.length > 0 && confirmedStartup.current !== cfg.advanced.on_connect) {
+      setAskStartup(true);
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -267,7 +286,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
 
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <form className="dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} onSubmit={submit}>
+      <form ref={formRef} className="dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} onSubmit={submit}>
         <div className="dialog-head">
           <h1 id={titleId}>{editing ? "Edit data source" : "New data source"}</h1>
           <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
@@ -414,9 +433,12 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                 {unprotected && (
                   <div className="banner warn" role="note">
                     <p>
-                      This connection is not encrypted. MySQL sends the password using a key fetched over the same open
-                      connection, so someone on the network path could intercept it. RecordPro will not connect until you
-                      turn on SSL (verify-ca or verify-full) or an SSH tunnel, or accept the risk.
+                      This connection is not encrypted.{" "}
+                      {cfg.driver === "mysql"
+                        ? "MySQL sends the password using a key fetched over the same open connection, so someone on the network path could intercept it."
+                        : "Everything sent over it, including your data, could be read by someone on the network path."}{" "}
+                      RecordPro will not connect until you turn on SSL (verify-ca or verify-full) or an SSH tunnel, or
+                      accept the risk.
                     </p>
                     <label className="check">
                       <input type="checkbox" checked={cfg.advanced.allow_insecure} onChange={(e) => patchAdv({ allow_insecure: e.target.checked })} />I accept this risk
@@ -533,7 +555,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                   {!mongo && (
                   <label className="field grow">
                     Fetch size (rows)
-                    <input type="number" className="mono" min={1} value={cfg.advanced.fetch_size} onChange={(e) => patchAdv({ fetch_size: Math.max(1, num(e.target.value, 500)) })} />
+                    <input type="number" className="mono" min={1} max={10000} value={cfg.advanced.fetch_size} onChange={(e) => patchAdv({ fetch_size: Math.min(10000, Math.max(1, num(e.target.value, 500))) })} />
                   </label>
                   )}
                 </div>
@@ -554,6 +576,10 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                   <input type="checkbox" checked={cfg.advanced.read_only} onChange={(e) => patchAdv({ read_only: e.target.checked })} />
                   {mongo ? "Read-only: refuse changes to documents and indexes" : "Read-only: refuse statements that change data"}
                 </label>
+                <label className="check">
+                  <input type="checkbox" checked={cfg.advanced.record_history} onChange={(e) => patchAdv({ record_history: e.target.checked })} />
+                  Keep a history of what I run here
+                </label>
                 {server && (
                   <>
                     <label className="check">
@@ -566,15 +592,23 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                     </label>
                     {!mongo && (
                     <label className="field">
-                      Run on connect
+                      Session setup SQL (runs on every connection, results are not shown)
                       <textarea
                         className="mono"
                         rows={3}
                         spellCheck={false}
                         value={cfg.advanced.on_connect}
-                        placeholder="SQL to run each time a connection opens, for example SET search_path TO app;"
+                        placeholder="Settings only, for example SET search_path TO app;"
                         onChange={(e) => patchAdv({ on_connect: e.target.value })}
                       />
+                      <span className="field-note">
+                        Runs silently each time a connection opens, for settings such as SET search_path. Rows it returns are discarded, and it is skipped by Test connection. To see a query's results, run it in a console.
+                      </span>
+                      {startupRefused && (
+                        <span className="field-note field-error" role="alert">
+                          DELETE, UPDATE, DROP, TRUNCATE, ALTER, RENAME, GRANT and REVOKE are not allowed here, because this runs every time a connection opens.
+                        </span>
+                      )}
                     </label>
                     )}
                   </>
@@ -606,6 +640,22 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
           </button>
         </div>
       </form>
+      {askStartup && (
+        <ConfirmDialog
+          title="No database named in the session setup SQL"
+          message={`${startupTables.map((t) => `“${t}”`).join(", ")} ${startupTables.length === 1 ? "has" : "have"} no database or schema in front, so ${startupTables.length === 1 ? "it" : "they"} will be looked up in whatever the connection starts in${cfg.database.trim() ? ` (${cfg.database.trim()})` : " (the server's default)"}, every time it opens. Save anyway?`}
+          confirmLabel="Save anyway"
+          onCancel={() => {
+            setAskStartup(false);
+            setTab("advanced");
+          }}
+          onConfirm={() => {
+            confirmedStartup.current = cfg.advanced.on_connect;
+            setAskStartup(false);
+            formRef.current?.requestSubmit();
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -143,6 +143,27 @@ pub enum Session {
 }
 
 impl Session {
+    /// The server's id for this connection, which another connection can use
+    /// to stop what it is running (`None` for SQLite, which has no server).
+    pub async fn backend_id(&mut self) -> Option<i64> {
+        use sqlx::Row;
+        match self {
+            Session::Postgres(c) => sqlx::query("SELECT pg_backend_pid()::bigint")
+                .fetch_one(&mut **c)
+                .await
+                .ok()?
+                .try_get(0)
+                .ok(),
+            Session::MySql(c) => sqlx::query("SELECT CAST(CONNECTION_ID() AS SIGNED)")
+                .fetch_one(&mut **c)
+                .await
+                .ok()?
+                .try_get(0)
+                .ok(),
+            Session::Sqlite(_) => None,
+        }
+    }
+
     #[cfg(test)]
     pub async fn run(&mut self, sql: &str, fetch_size: usize) -> QueryRun {
         self.run_from(sql, 0, fetch_size).await
@@ -223,6 +244,24 @@ impl Db {
         }
     }
 
+    /// Every row of a table in one fixed order, handed to `sink` in chunks as
+    /// they arrive, so nothing but one chunk is held in memory. One statement
+    /// is one snapshot, so rows are neither repeated nor skipped.
+    pub async fn stream_table(
+        &self,
+        schema: &str,
+        table: &str,
+        chunk: usize,
+        sink: RowSink<'_>,
+    ) -> AppResult<u64> {
+        match self {
+            Db::Sqlite(p) => sqlite::stream_table(p, schema, table, chunk, sink).await,
+            Db::Postgres(p) => postgres::stream_table(p, schema, table, chunk, sink).await,
+            Db::MySql(p) => mysql::stream_table(p, schema, table, chunk, sink).await,
+            Db::Mongo(_) => Err(not_sql()),
+        }
+    }
+
     /// Run SQL typed by the user. Failures of the statement itself come back
     /// as `QueryRun::Error`; only a broken connection is an `Err`.
     pub async fn run(&self, sql: &str, fetch_size: usize) -> QueryRun {
@@ -249,6 +288,32 @@ impl Db {
         })
     }
 
+    /// Ask the server to stop the statement a connection is running (the
+    /// connection itself stays open). Used when a query hits its time limit or
+    /// the user presses Stop; dropping the client side alone would leave the
+    /// statement running on the server.
+    pub async fn cancel(&self, backend: i64) -> AppResult<()> {
+        match self {
+            Db::Postgres(p) => {
+                sqlx::query("SELECT pg_cancel_backend($1::int4)")
+                    .bind(i32::try_from(backend).unwrap_or(0))
+                    .execute(p)
+                    .await?;
+            }
+            Db::MySql(p) => {
+                // KILL takes no bind parameter; the id is a number we read from the server.
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "KILL QUERY {}",
+                    backend.max(0)
+                )))
+                .execute(p)
+                .await?;
+            }
+            Db::Sqlite(_) | Db::Mongo(_) => {}
+        }
+        Ok(())
+    }
+
     pub async fn ping(&self) -> AppResult<()> {
         match self {
             Db::Sqlite(p) => sqlx::query("SELECT 1").execute(p).await.map(|_| ()),
@@ -269,24 +334,64 @@ impl Db {
     }
 }
 
-/// `ORDER BY` for a sort the caller asked for, checked against the table's
-/// real columns first. `quote` is the driver's identifier quoting.
+/// The most a statement's result may weigh before the rest is left out and
+/// the result is marked truncated, so the data sent to the window stays bounded.
+pub const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
+
+/// About how much a row weighs on its way to the window.
+pub fn row_bytes(row: &[serde_json::Value]) -> usize {
+    use serde_json::Value;
+    row.iter()
+        .map(|v| match v {
+            Value::String(s) => s.len() + 2,
+            Value::Null => 4,
+            other => other.to_string().len(),
+        })
+        .sum()
+}
+
+/// Where `stream_table` puts each chunk of rows. Returning an error stops the read.
+pub type RowSink<'a> = &'a mut (dyn FnMut(&[Vec<serde_json::Value>]) -> AppResult<()> + Send);
+
+/// `ORDER BY` for a table page: the sort the caller asked for (checked against
+/// the table's real columns first), then `tie_break`, so that two pages never
+/// overlap and none is skipped. `quote` is the driver's identifier quoting;
+/// `tie_break` holds already-quoted expressions (primary key columns, or a
+/// row id when there is no key). With no sort and no tie-break the order is
+/// whatever the database returns, which is the best a keyless view can do.
 pub fn order_clause(
     columns: &[ColumnInfo],
     sort: Option<&Sort>,
     quote: fn(&str) -> String,
+    tie_break: &[String],
 ) -> AppResult<String> {
-    let Some(s) = sort else {
-        return Ok(String::new());
-    };
-    if !columns.iter().any(|c| c.name == s.column) {
-        return Err(AppError::UnknownColumn(s.column.clone()));
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(s) = sort {
+        if !columns.iter().any(|c| c.name == s.column) {
+            return Err(AppError::UnknownColumn(s.column.clone()));
+        }
+        let dir = match s.dir {
+            SortDir::Asc => "ASC",
+            SortDir::Desc => "DESC",
+        };
+        parts.push(format!("{} {}", quote(&s.column), dir));
     }
-    let dir = match s.dir {
-        SortDir::Asc => "ASC",
-        SortDir::Desc => "DESC",
-    };
-    Ok(format!(" ORDER BY {} {}", quote(&s.column), dir))
+    let sorted_on = sort.map(|s| quote(&s.column));
+    for t in tie_break {
+        if sorted_on.as_ref() != Some(t) {
+            parts.push(t.clone());
+        }
+    }
+    if parts.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(format!(" ORDER BY {}", parts.join(", ")))
+    }
+}
+
+/// Every column, quoted: the last-resort tie-break for a table with no key.
+pub fn all_columns_tie_break(columns: &[ColumnInfo], quote: fn(&str) -> String) -> Vec<String> {
+    columns.iter().map(|c| quote(&c.name)).collect()
 }
 
 pub fn clamp_paging(offset: i64, limit: i64) -> (i64, i64) {
@@ -311,15 +416,44 @@ mod tests {
             column: c.into(),
             dir: SortDir::Desc,
         };
-        assert_eq!(order_clause(&cols(&["a"]), None, q).unwrap(), "");
+        assert_eq!(order_clause(&cols(&["a"]), None, q, &[]).unwrap(), "");
         assert_eq!(
-            order_clause(&cols(&["a"]), Some(&sort("a")), q).unwrap(),
+            order_clause(&cols(&["a"]), Some(&sort("a")), q, &[]).unwrap(),
             " ORDER BY \"a\" DESC"
         );
         assert!(matches!(
-            order_clause(&cols(&["a"]), Some(&sort("a\"; DROP TABLE t; --")), q),
+            order_clause(&cols(&["a"]), Some(&sort("a\"; DROP TABLE t; --")), q, &[]),
             Err(AppError::UnknownColumn(_))
         ));
+    }
+
+    #[test]
+    fn every_page_has_a_fixed_order() {
+        let q = |s: &str| format!("\"{s}\"");
+        let key = vec!["\"id\"".to_string()];
+        // No sort: the key alone decides the order.
+        assert_eq!(
+            order_clause(&cols(&["id", "a"]), None, q, &key).unwrap(),
+            " ORDER BY \"id\""
+        );
+        // A sort on another column falls back to the key for ties.
+        let by_a = Sort {
+            column: "a".into(),
+            dir: SortDir::Desc,
+        };
+        assert_eq!(
+            order_clause(&cols(&["id", "a"]), Some(&by_a), q, &key).unwrap(),
+            " ORDER BY \"a\" DESC, \"id\""
+        );
+        // Sorting on the key itself does not repeat it.
+        let by_id = Sort {
+            column: "id".into(),
+            dir: SortDir::Asc,
+        };
+        assert_eq!(
+            order_clause(&cols(&["id", "a"]), Some(&by_id), q, &key).unwrap(),
+            " ORDER BY \"id\" ASC"
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ForeignKey, PlanNode, TableInfo } from "./api";
-import { ddlHeader, edgePath, flattenPlan, formatBytes, formatMs, layoutDiagram, missingIndexHint, tokenize } from "./schemaTools";
+import { columnWidths, ddlHeader, edgePath, edgeRoute, pathThrough, routeAll, verticalSegments, flattenPlan, formatBytes, formatMs, layoutDiagram, missingIndexHint, tokenize } from "./schemaTools";
 
 const col = (name: string, pk = false, fk = false) => ({ name, data_type: "int", not_null: false, primary_key: pk, foreign_key: fk });
 const table = (name: string, cols = [col("id", true)]): TableInfo => ({ name, kind: "table", columns: cols });
@@ -154,5 +154,125 @@ describe("missingIndexHint", () => {
     expect(missingIndexHint(scan("(a = 1)", "12"))).toBeNull();
     expect(missingIndexHint(node("Index Scan", { detail: "on orders", extra: [["Filter", "(a = 1)"], ["Rows removed by filter", "99999"]] }))).toBeNull();
     expect(missingIndexHint(node("Seq Scan", { detail: "on orders" }))).toBeNull();
+  });
+});
+
+describe("diagram card width", () => {
+  const col = (name: string, data_type: string) => ({ name, data_type, not_null: false, primary_key: false, foreign_key: false });
+
+  it("grows so long names and types stay inside the box", () => {
+    const t = { name: "t", kind: "table" as const, columns: [col("a_very_long_column_name_indeed", "character varying(255)")] };
+    const w = layoutDiagram([t], []).cards[0].w;
+    const { nameW, typeW } = columnWidths(t.columns);
+    expect(w).toBeGreaterThanOrEqual(16 + nameW + typeW + 14.4); // room for the PK tag after the type
+    expect(w).toBeGreaterThan(240);
+  });
+
+  it("keeps the standard width for short names and gives a long title room", () => {
+    const short = { name: "t", kind: "table" as const, columns: [col("id", "int")] };
+    expect(layoutDiagram([short], []).cards[0].w).toBe(240);
+    const long = { name: "a_table_with_a_really_long_name_for_a_title", kind: "table" as const, columns: [col("id", "int")] };
+    expect(layoutDiagram([long], []).cards[0].w).toBeGreaterThan(240);
+  });
+
+  it("starts the next column after the widest card, so wide cards do not overlap it", () => {
+    const wide = { name: "wide", kind: "table" as const, columns: [col("x_long_column_name_here_please", "timestamp with time zone")] };
+    const child = { name: "child", kind: "table" as const, columns: [col("wide_id", "int")] };
+    const rel = [{ name: "fk", from_table: "child", from_columns: ["wide_id"], to_table: "wide", to_columns: ["x_long_column_name_here_please"] }];
+    const { cards } = layoutDiagram([wide, child], rel as never);
+    const w = cards.find((c) => c.name === "wide")!;
+    const c = cards.find((c) => c.name === "child")!;
+    expect(c.x).toBeGreaterThanOrEqual(w.x + w.w + 100);
+  });
+});
+
+describe("edge routing", () => {
+  const card = (name: string, x: number, y: number, w = 240, h = 100) => ({ name, x, y, w, h, rows: [], hidden: 0, view: false });
+
+  it("keeps the direct path when nothing is in the way", () => {
+    const a = card("a", 40, 40);
+    const b = card("b", 400, 40);
+    const r = edgeRoute(a, b, 60, 80, [a, b]);
+    expect(r.points).toHaveLength(4);
+  });
+
+  it("goes around a card that sits between the two ends", () => {
+    const a = card("a", 40, 40);
+    const wall = card("wall", 400, 20, 240, 120); // straight in the way at y = 60
+    const b = card("b", 760, 40);
+    const r = edgeRoute(a, b, 60, 80, [a, wall, b]);
+    expect(r.points!.length).toBeGreaterThan(4);
+    // No horizontal piece of the route passes through the wall.
+    const pts = r.points!;
+    for (let i = 1; i < pts.length; i++) {
+      if (pts[i].y !== pts[i - 1].y) continue;
+      const lo = Math.min(pts[i].x, pts[i - 1].x);
+      const hi = Math.max(pts[i].x, pts[i - 1].x);
+      const crosses = lo < wall.x + wall.w && hi > wall.x && pts[i].y > wall.y && pts[i].y < wall.y + wall.h;
+      expect(crosses).toBe(false);
+    }
+  });
+
+  it("hops over a line that crosses it, and not over one that does not", () => {
+    const line = [{ x: 0, y: 50 }, { x: 100, y: 50 }];
+    const hop = pathThrough(line, [{ x: 50, y1: 0, y2: 100 }]);
+    expect(hop).toContain("a5 5 0 0 1 10 0");
+    expect(pathThrough(line, [{ x: 50, y1: 60, y2: 100 }])).toBe("M0 50 H100");
+    // Leftwards, the arc turns the other way.
+    expect(pathThrough([...line].reverse(), [{ x: 50, y1: 0, y2: 100 }])).toContain("a5 5 0 0 0 -10 0");
+    // A crossing right at a corner is not hopped.
+    expect(pathThrough(line, [{ x: 2, y1: 0, y2: 100 }])).toBe("M0 50 H100");
+  });
+});
+
+describe("edge lanes", () => {
+  const card = (name: string, x: number, y: number) => ({ name, x, y, w: 240, h: 100, rows: [], hidden: 0, view: false });
+
+  it("gives lines into the same gutter different tracks", () => {
+    const parent = card("p", 400, 40);
+    const kids = [card("a", 40, 40), card("b", 40, 200), card("c", 40, 360)];
+    const edges = kids.map((k, i) => ({ from: k.name, to: "p", fromY: k.y + 20, toY: 60 + i * 5, name: `fk${i}` }));
+    const layout = { cards: [parent, ...kids], edges, width: 800, height: 600 };
+    const verticals = routeAll(layout).map((r) => verticalSegments(r.points).map((v) => v.x));
+    const innerTracks = verticals.map((v) => v[v.length - 1]);
+    expect(new Set(innerTracks).size).toBe(3);
+  });
+});
+
+
+describe("a dense schema", () => {
+  it("never routes a line through a box that is not at either end", () => {
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+    const n = 45;
+    const col = (name: string, pk = false) => ({ name: name + "x".repeat(Math.floor(rnd() * 14)), data_type: "varchar(255)", not_null: false, primary_key: pk, foreign_key: !pk });
+    const tables = Array.from({ length: n }, (_, i) => ({
+      name: `t${i}`,
+      kind: "table" as const,
+      columns: [{ ...col("id", true), name: "id" }, ...Array.from({ length: 3 + Math.floor(rnd() * 10) }, (_, j) => col(`c${j}`))],
+    }));
+    const rels = Array.from({ length: 70 }, (_, i) => {
+      const a = Math.floor(rnd() * n);
+      let b = Math.floor(rnd() * n);
+      if (b === a) b = (a + 1) % n;
+      return { name: `fk${i}`, from_table: `t${a}`, from_columns: ["c0"], to_table: `t${b}`, to_columns: ["id"] };
+    });
+    const layout = layoutDiagram(tables, rels as never);
+    let through = 0;
+    routeAll(layout).forEach((r, id) => {
+      const e = layout.edges[id];
+      const p = r.points ?? [];
+      for (let i = 1; i < p.length; i++) {
+        const [A, B] = [p[i - 1], p[i]];
+        for (const c of layout.cards) {
+          if (c.name === e.from || c.name === e.to) continue;
+          const inX = Math.min(A.x, B.x) < c.x + c.w && Math.max(A.x, B.x) > c.x;
+          const inY = Math.min(A.y, B.y) < c.y + c.h && Math.max(A.y, B.y) > c.y;
+          if (A.y === B.y && A.y > c.y && A.y < c.y + c.h && inX) through++;
+          if (A.x === B.x && A.x > c.x && A.x < c.x + c.w && inY) through++;
+        }
+      }
+    });
+    expect(through).toBe(0);
   });
 });

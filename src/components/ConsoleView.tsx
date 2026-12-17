@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ExportDialog } from "./ExportDialog";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { DataGrid } from "./DataGrid";
 import { Icon, PATHS } from "./Icon";
 import { SqlEditor, type EditorError } from "./SqlEditor";
@@ -61,11 +62,12 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
   const [exporting, setExporting] = useState(false);
   const [turning, setTurning] = useState(false);
+  const [confirm, setConfirm] = useState<{ text: string; from: number; reason: string } | null>(null);
   const doc = useRef(initialSql);
   const runs = useRef(0);
 
   const run = useCallback(
-    async (text: string, from: number) => {
+    async (text: string, from: number, confirmed = false) => {
       const id = ++runs.current;
       setTurning(false);
       setOutcome({ kind: "running" });
@@ -73,8 +75,14 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
       setSelected(null);
       let line: LogLine;
       try {
-        const r = await api.runQuery(conn.id, text, session);
+        const r = await api.runQuery(conn.id, text, session, undefined, confirmed);
         if (id !== runs.current) return;
+        if (r.status === "error" && r.error.code === "needs_confirm") {
+          // Nothing ran. Ask first, then send the same statement again.
+          setOutcome({ kind: "none" });
+          setConfirm({ text, from, reason: r.error.message });
+          return;
+        }
         const first = text.trim().split(/\s+/).slice(0, 8).join(" ");
         if (r.status === "ok") {
           const res = r.result;
@@ -298,7 +306,14 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
         ) : outcome.kind === "none" ? (
           <p className="results-empty">Press ⌘↵ to run the statement under the cursor.</p>
         ) : outcome.kind === "running" ? (
-          <p className="results-empty">Running…</p>
+          <div className="results-empty">
+            <p>Running…</p>
+            {session && (
+              <button type="button" className="btn small" onClick={() => void api.cancelQuery(conn.id, session).catch(() => undefined)}>
+                Stop
+              </button>
+            )}
+          </div>
         ) : outcome.kind === "error" ? (
           <div className="query-error" role="alert">
             <strong>{outcome.error.message}</strong>
@@ -329,6 +344,19 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
           </div>
         )}
       </section>
+      {confirm && (
+        <ConfirmDialog
+          title="Run this statement?"
+          message={`${confirm.reason} This cannot be undone unless you are inside a transaction.`}
+          confirmLabel="Run it"
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => {
+            const c = confirm;
+            setConfirm(null);
+            void run(c.text, c.from, true);
+          }}
+        />
+      )}
       {exporting && outcome.kind === "ok" && (
         <ExportDialog
           conn={conn}

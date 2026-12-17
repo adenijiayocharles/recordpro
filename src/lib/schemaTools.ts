@@ -111,6 +111,24 @@ export const CARD_W = 240;
 export const CARD_HEAD = 34;
 export const ROW_H = 22;
 const GAP_X = 120;
+/** Width of one 12px monospace character. */
+export const CH = 7.2;
+
+/** The two text columns of a card: where the data type starts, and where the key tag starts after it. */
+export function columnWidths(rows: { name: string; data_type: string }[]): { nameW: number; typeW: number } {
+  return {
+    nameW: Math.max(...rows.map((r) => r.name.length), 4) * CH + 16,
+    typeW: Math.max(...rows.map((r) => r.data_type.length), 4) * CH + 16,
+  };
+}
+
+/** A card is as wide as its longest line: title, or name + type + key tag. Never narrower than CARD_W. */
+export function cardWidth(title: string, rows: { name: string; data_type: string }[]): number {
+  const { nameW, typeW } = columnWidths(rows);
+  const body = 16 + nameW + typeW + 2 * CH + 16; // the PK / FK / UQ tag fits after the type
+  const head = 16 + title.length * 7.8 + 16; // 13px bold monospace
+  return Math.ceil(Math.max(CARD_W, body, head));
+}
 const GAP_Y = 48;
 const MAX_ROWS = 12;
 
@@ -179,20 +197,24 @@ export function layoutDiagram(tables: TableInfo[], relations: ForeignKey[], uniq
   const cards: Card[] = [];
   let width = 0;
   let height = 0;
-  columns.forEach((col, ci) => {
+  let colX = 40;
+  columns.forEach((col) => {
     if (!col) return;
     let y = 40;
+    let colW = CARD_W;
     for (const t of col) {
       const ordered = [...t.columns].sort((a, b) => Number(b.primary_key) - Number(a.primary_key) || Number(b.foreign_key) - Number(a.foreign_key));
       // Keep every column an edge attaches to, whatever the cut.
       const needed = new Set(relations.filter((r) => r.from_table === t.name).flatMap((r) => r.from_columns).concat(relations.filter((r) => r.to_table === t.name).flatMap((r) => r.to_columns)));
       const shown = ordered.filter((c, i) => i < MAX_ROWS || needed.has(c.name));
       const h = CARD_HEAD + shown.length * ROW_H + 12;
+      const w = cardWidth(t.kind === "view" ? `${t.name} (view)` : t.name, shown);
+      colW = Math.max(colW, w);
       cards.push({
         name: t.name,
-        x: 40 + ci * (CARD_W + GAP_X),
+        x: colX,
         y,
-        w: CARD_W,
+        w,
         h,
         rows: shown.map((c) => ({ ...c, unique: !!uniques[t.name]?.has(c.name) })),
         hidden: t.columns.length - shown.length,
@@ -200,7 +222,9 @@ export function layoutDiagram(tables: TableInfo[], relations: ForeignKey[], uniq
       });
       y += h + GAP_Y;
     }
-    width = Math.max(width, 40 + ci * (CARD_W + GAP_X) + CARD_W + 40);
+    // Cards in a column share its left edge; the next column starts after the widest.
+    width = Math.max(width, colX + colW + 40);
+    colX += colW + GAP_X;
     height = Math.max(height, y);
   });
 
@@ -219,11 +243,64 @@ export function layoutDiagram(tables: TableInfo[], relations: ForeignKey[], uniq
   return { cards, edges, width: Math.max(width, 480), height: Math.max(height, 320) };
 }
 
-/** An SVG path from the right or left edge of one card to the near edge of the other. */
-export function edgePath(from: Card, to: Card, fromY: number, toY: number): { d: string; lx: number; ly: number } {
+const LANE_STEP = 6;
+
+/** Hands out 0, 1, 2… per (kind, position), so lines that would share a track get neighbouring ones. */
+export class Lanes {
+  private used_ = new Map<string, number>();
+  used(kind: string, at: number): number {
+    return this.used_.get(`${kind}:${Math.round(at)}`) ?? 0;
+  }
+  next(kind: string, at: number): number {
+    const key = `${kind}:${Math.round(at)}`;
+    const n = this.used_.get(key) ?? 0;
+    this.used_.set(key, n + 1);
+    return n;
+  }
+}
+
+/** Routes for every edge, sharing one set of lanes so they spread out. */
+export function routeAll(layout: Layout): Route[] {
+  const byName = new Map(layout.cards.map((c) => [c.name, c]));
+  const lanes = new Lanes();
+  return layout.edges.map((e) => edgeRoute(byName.get(e.from)!, byName.get(e.to)!, e.fromY, e.toY, layout.cards, lanes));
+}
+
+export interface Pt {
+  x: number;
+  y: number;
+}
+
+export interface Route {
+  /** Corner points of an orthogonal line, or `null` for a self-reference (drawn from `loop`). */
+  points: Pt[] | null;
+  loop?: string;
+  lx: number;
+  ly: number;
+}
+
+/** Right edge of the widest card in this card's column: where its gutter really starts. */
+function columnRight(card: Card, cards: Card[]): number {
+  return Math.max(card.x + card.w, ...cards.filter((c) => c.x === card.x).map((c) => c.x + c.w));
+}
+
+/** Does a horizontal line at `y` between `xa` and `xb` pass through this card (with a little air)? */
+function blocks(c: Card, xa: number, xb: number, y: number): boolean {
+  const lo = Math.min(xa, xb);
+  const hi = Math.max(xa, xb);
+  return c.x - 4 < hi && c.x + c.w + 4 > lo && y > c.y - 6 && y < c.y + c.h + 6;
+}
+
+/**
+ * The corner points of a line from one card to the other. It leaves the right
+ * or left edge, turns in the gutter beside the parent, and, when the straight
+ * run would go through other cards, drops into the nearest free gap between
+ * cards and runs along that instead.
+ */
+export function edgeRoute(from: Card, to: Card, fromY: number, toY: number, cards: Card[] = [], lanes: Lanes = new Lanes()): Route {
   if (from === to) {
     const x = from.x + from.w;
-    return { d: `M${x} ${fromY} h28 v28 h-28`, lx: x + 34, ly: fromY + 14 };
+    return { points: null, loop: `M${x} ${fromY} h28 v28 h-28`, lx: x + 34, ly: fromY + 14 };
   }
   const toRight = to.x >= from.x + from.w;
   const toLeft = to.x + to.w <= from.x;
@@ -238,13 +315,88 @@ export function edgePath(from: Card, to: Card, fromY: number, toY: number): { d:
     // Same column: leave on the right and come back in on the right.
     x1 = from.x + from.w;
     x2 = to.x + to.w;
-    const bulge = Math.max(x1, x2) + 36;
-    return { d: `M${x1} ${fromY} H${bulge} V${toY} H${x2}`, lx: bulge + 6, ly: (fromY + toY) / 2 };
+    const edge = columnRight(from, cards);
+    const bulge = edge + 36 + lanes.next("bulge", edge) * LANE_STEP;
+    return { points: [{ x: x1, y: fromY }, { x: bulge, y: fromY }, { x: bulge, y: toY }, { x: x2, y: toY }], lx: bulge + 6, ly: (fromY + toY) / 2 };
   }
   // Turn in the gutter beside the parent, so a long edge does not run down the middle of other cards.
-  const gutter = toRight ? x2 - 36 : x2 + 36;
-  const mid = Math.abs(x2 - x1) <= 2 * 36 + 8 ? (x1 + x2) / 2 : gutter;
-  return { d: `M${x1} ${fromY} H${mid} V${toY} H${x2}`, lx: mid + 4, ly: (fromY + toY) / 2 - 4 };
+  // Each line gets its own track in the gutter, so lines side by side do not lie on top of each other.
+  const near = Math.abs(x2 - x1) <= 2 * 36 + 8;
+  // Beside a parent on the left, the gutter starts after the widest box of its column, not after the parent.
+  const inEdge = toRight ? x2 : columnRight(to, cards);
+  const slot = near ? 0 : lanes.next("in", inEdge);
+  const mid = near ? (x1 + x2) / 2 : toRight ? inEdge - 28 - slot * LANE_STEP : inEdge + 28 + slot * LANE_STEP;
+  const direct: Pt[] = [{ x: x1, y: fromY }, { x: mid, y: fromY }, { x: mid, y: toY }, { x: x2, y: toY }];
+  const label = { lx: mid + 4, ly: (fromY + toY) / 2 - 4 };
+
+  const others = cards.filter((c) => c !== from && c !== to);
+  if (!others.some((c) => blocks(c, x1, mid, fromY))) return { points: direct, ...label };
+
+  // Free lanes sit in the gaps between cards (and above the first). A gap only
+  // holds so many tracks 6 px apart; when one is full the line takes the next nearest.
+  const candidates = [{ y: 20, cap: 3 }, ...others.flatMap((c) => [c.y - GAP_Y / 2, c.y + c.h + GAP_Y / 2].map((y) => ({ y, cap: 7 })))]
+    // On a 6 px grid, so gaps at nearly the same height share one set of tracks.
+    .map(({ y, cap }) => ({ y: Math.round(y / 6) * 6, cap }))
+    .filter(({ y }) => y > 6 && !others.some((c) => blocks(c, x1, mid, y)))
+    .filter(({ y, cap }) => lanes.used("lane", y) < cap)
+    .sort((p, q) => Math.abs(p.y - fromY) + Math.abs(p.y - toY) - (Math.abs(q.y - fromY) + Math.abs(q.y - toY)));
+  if (!candidates.length) return { points: direct, ...label };
+  const gap = candidates[0].y;
+  // Tracks in a gap: the middle, then just below and above it in turn.
+  const k = lanes.next("lane", gap);
+  const lane = gap + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 6;
+  const outEdge = toRight ? columnRight(from, cards) : from.x;
+  const out = outEdge + (toRight ? 14 : -14) + (toRight ? 1 : -1) * lanes.next("out", outEdge) * LANE_STEP;
+  return {
+    points: [{ x: x1, y: fromY }, { x: out, y: fromY }, { x: out, y: lane }, { x: mid, y: lane }, { x: mid, y: toY }, { x: x2, y: toY }],
+    lx: mid + 4,
+    ly: (lane + toY) / 2 - 4,
+  };
+}
+
+/** The vertical pieces of a route, for other lines to hop over. */
+export function verticalSegments(points: Pt[] | null): { x: number; y1: number; y2: number }[] {
+  if (!points) return [];
+  const out: { x: number; y1: number; y2: number }[] = [];
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    if (a.x === b.x && a.y !== b.y) out.push({ x: a.x, y1: Math.min(a.y, b.y), y2: Math.max(a.y, b.y) });
+  }
+  return out;
+}
+
+const HOP = 5;
+
+/**
+ * An SVG path through the points. Where a horizontal piece crosses one of the
+ * `over` vertical pieces of another line, it makes a small arc over it, so
+ * crossing lines read as crossing and not as joined.
+ */
+export function pathThrough(points: Pt[], over: { x: number; y1: number; y2: number }[] = []): string {
+  let d = `M${points[0].x} ${points[0].y}`;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    if (a.y !== b.y) {
+      d += ` V${b.y}`;
+      continue;
+    }
+    const dir = Math.sign(b.x - a.x);
+    const crossings = over
+      .filter((v) => v.y1 < a.y && v.y2 > a.y && (v.x - a.x) * dir > HOP + 1 && (b.x - v.x) * dir > HOP + 1)
+      .map((v) => v.x)
+      .sort((p, q) => (p - q) * dir);
+    for (const x of crossings) d += ` H${x - dir * HOP} a${HOP} ${HOP} 0 0 ${dir > 0 ? 1 : 0} ${dir * 2 * HOP} 0`;
+    d += ` H${b.x}`;
+  }
+  return d;
+}
+
+/** An SVG path from the right or left edge of one card to the near edge of the other. */
+export function edgePath(from: Card, to: Card, fromY: number, toY: number, cards: Card[] = []): { d: string; lx: number; ly: number } {
+  const r = edgeRoute(from, to, fromY, toY, cards);
+  return { d: r.points ? pathThrough(r.points) : r.loop!, lx: r.lx, ly: r.ly };
 }
 
 // ---- explain plan ----

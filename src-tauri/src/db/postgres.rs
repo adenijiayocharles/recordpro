@@ -84,6 +84,10 @@ pub async fn connect(
     }
 
     let script = cfg.advanced.on_connect.clone();
+    // sqlx retries a connection whose setup failed until the pool times out, and
+    // then only says "pool timed out"; keep the real error to report instead.
+    let setup_error: std::sync::Arc<std::sync::Mutex<Option<String>>> = Default::default();
+    let setup_seen = setup_error.clone();
     let pool = PgPoolOptions::new()
         .max_connections(4)
         .acquire_timeout(Duration::from_secs(
@@ -92,6 +96,7 @@ pub async fn connect(
         .test_before_acquire(cfg.advanced.reconnect)
         .after_connect(move |conn, _meta| {
             let script = script.clone();
+            let setup_seen = setup_seen.clone();
             let settings = settings.clone();
             Box::pin(async move {
                 for (name, value) in &settings {
@@ -103,15 +108,27 @@ pub async fn connect(
                 }
                 if !script.trim().is_empty() {
                     // The user's own setup SQL for their own session.
-                    sqlx::raw_sql(AssertSqlSafe(script))
+                    if let Err(e) = sqlx::raw_sql(AssertSqlSafe(script))
                         .execute(&mut *conn)
-                        .await?;
+                        .await
+                    {
+                        let mut seen = setup_seen.lock().unwrap_or_else(|p| p.into_inner());
+                        seen.get_or_insert_with(|| e.to_string());
+                        return Err(e);
+                    }
                 }
                 Ok(())
             })
         })
         .connect_with(options)
-        .await?;
+        .await
+        .map_err(|e| {
+            let seen = setup_error.lock().unwrap_or_else(|p| p.into_inner()).take();
+            match seen {
+                Some(msg) => AppError::Invalid(format!("The \"Session setup SQL\" failed: {msg}")),
+                None => e.into(),
+            }
+        })?;
     Ok(pool)
 }
 
@@ -169,13 +186,19 @@ pub async fn schema(pool: &PgPool) -> AppResult<Schema> {
     )
     .fetch_all(pool)
     .await?;
-    let mut keys: Vec<(String, String, String, String)> = Vec::new();
+    let mut keys: std::collections::HashSet<(String, String, String, String)> =
+        std::collections::HashSet::new();
     for r in &key_rows {
-        keys.push((r.try_get(0)?, r.try_get(1)?, r.try_get(2)?, r.try_get(3)?));
+        keys.insert((r.try_get(0)?, r.try_get(1)?, r.try_get(2)?, r.try_get(3)?));
     }
+    // A set, not a scan: a big catalog has thousands of keys and columns.
     let has_key = |schema: &str, table: &str, column: &str, kind: &str| {
-        keys.iter()
-            .any(|(s, t, c, k)| s == schema && t == table && c == column && k == kind)
+        keys.contains(&(
+            schema.to_string(),
+            table.to_string(),
+            column.to_string(),
+            kind.to_string(),
+        ))
     };
 
     for r in &column_rows {
@@ -242,6 +265,46 @@ async fn table_columns(pool: &PgPool, schema: &str, table: &str) -> AppResult<Ve
         .collect()
 }
 
+/// What fixes the row order of a table: its primary key, else the physical
+/// row address. A view or foreign table has neither, so its order is left to
+/// the database (its columns can be types with no ordering, such as json).
+async fn tie_break(pool: &PgPool, schema: &str, table: &str) -> AppResult<Vec<String>> {
+    let key: Vec<String> = sqlx::query(
+        "SELECT a.attname::text FROM pg_index i \
+         JOIN pg_class c ON c.oid = i.indrelid \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) \
+         JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum \
+         WHERE n.nspname = $1 AND c.relname = $2 AND i.indisprimary \
+         ORDER BY k.ord",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(|r| r.try_get::<String, _>(0).map(|n| quote_ident(&n)))
+    .collect::<Result<_, _>>()?;
+    if !key.is_empty() {
+        return Ok(key);
+    }
+    let kind: Option<String> = sqlx::query(
+        "SELECT c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = $1 AND c.relname = $2",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_optional(pool)
+    .await?
+    .map(|r| r.try_get(0))
+    .transpose()?;
+    Ok(match kind.as_deref() {
+        Some("r") => vec!["ctid".into()],
+        Some("p") => vec!["tableoid".into(), "ctid".into()],
+        _ => Vec::new(),
+    })
+}
+
 /// See `sqlite::page` for why `AssertSqlSafe` is sound here: the table is
 /// looked up in the catalog, the sort column checked against its columns, and
 /// both are quoted. Paging numbers are integers.
@@ -254,7 +317,8 @@ pub async fn page(
     limit: i64,
 ) -> AppResult<Page> {
     let cols = table_columns(pool, schema, table).await?;
-    let order = order_clause(&cols, sort, quote_ident)?;
+    let tie_break = tie_break(pool, schema, table).await?;
+    let order = order_clause(&cols, sort, quote_ident, &tie_break)?;
     let (offset, limit) = clamp_paging(offset, limit);
     let qualified = format!("{}.{}", quote_ident(schema), quote_ident(table));
 
@@ -271,6 +335,36 @@ pub async fn page(
         rows: rows.iter().map(row_values).collect(),
         total,
     })
+}
+
+/// Every row of a table in a fixed order, chunk by chunk. See `Db::stream_table`.
+pub async fn stream_table(
+    pool: &PgPool,
+    schema: &str,
+    table: &str,
+    chunk: usize,
+    sink: super::RowSink<'_>,
+) -> AppResult<u64> {
+    let cols = table_columns(pool, schema, table).await?;
+    let tie_break = tie_break(pool, schema, table).await?;
+    let order = order_clause(&cols, None, quote_ident, &tie_break)?;
+    let qualified = format!("{}.{}", quote_ident(schema), quote_ident(table));
+    let sql = format!("SELECT * FROM {qualified}{order}");
+    let mut stream = sqlx::raw_sql(AssertSqlSafe(sql)).fetch(pool);
+    let (mut buf, mut total) = (Vec::with_capacity(chunk.min(1000)), 0u64);
+    while let Some(row) = stream.next().await {
+        buf.push(row_values(&row?));
+        if buf.len() >= chunk {
+            total += buf.len() as u64;
+            sink(&buf)?;
+            buf.clear();
+        }
+    }
+    if !buf.is_empty() {
+        total += buf.len() as u64;
+        sink(&buf)?;
+    }
+    Ok(total)
 }
 
 /// Run SQL typed by the user. The simple query protocol is used on purpose:
@@ -307,6 +401,7 @@ pub async fn run_from(
     let mut rows = Vec::new();
     let mut truncated = false;
     let mut skipped = 0;
+    let mut bytes = 0usize;
     let mut affected: Option<u64> = None;
     let mut saw_result = false;
 
@@ -324,11 +419,15 @@ pub async fn run_from(
                     skipped += 1;
                     continue;
                 }
-                if rows.len() >= fetch_size {
+                let values = row_values(&row);
+                bytes += super::row_bytes(&values);
+                // Stop at the row count, or at the byte cap (always keeping one row).
+                if rows.len() >= fetch_size || (bytes > super::MAX_RESULT_BYTES && !rows.is_empty())
+                {
                     truncated = true;
                     break;
                 }
-                rows.push(row_values(&row));
+                rows.push(values);
             }
         }
     }
@@ -521,6 +620,67 @@ mod tests {
         assert_eq!(find(&s, "rp_test", "labels").kind, TableKind::View);
         assert!(!s.version.is_empty());
         assert_eq!(s.database, live_config().unwrap().database);
+    }
+
+    #[tokio::test]
+    async fn live_a_running_statement_can_be_stopped_and_the_session_reused() {
+        let Some(pool) = live().await else { return };
+        let db = crate::db::Db::Postgres(pool);
+        let mut session = db.open_session().await.unwrap();
+        let backend = session.backend_id().await.expect("a backend pid");
+        let started = std::time::Instant::now();
+        let stopper = {
+            let db = db.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                db.cancel(backend).await.unwrap();
+            })
+        };
+        let cancelled = session.run("SELECT pg_sleep(20)", 10).await;
+        stopper.await.unwrap();
+        assert!(matches!(cancelled, crate::db::QueryRun::Error { .. }));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        // The same connection still works afterwards.
+        assert!(matches!(
+            session.run("SELECT 1", 10).await,
+            crate::db::QueryRun::Ok { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn live_unsorted_pages_follow_the_primary_key() {
+        let Some(pool) = live().await else { return };
+        for sql in [
+            "DROP TABLE IF EXISTS rp_test.keyed",
+            "DROP TABLE IF EXISTS rp_test.loose",
+            "CREATE TABLE rp_test.keyed (b int, a text, v int, PRIMARY KEY (a, b))",
+            "INSERT INTO rp_test.keyed VALUES (2, 'x', 1), (1, 'y', 2), (1, 'x', 3)",
+            "CREATE TABLE rp_test.loose (v text)",
+            "INSERT INTO rp_test.loose VALUES ('z'), ('x'), ('y')",
+        ] {
+            sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        // The key is (a, b), whatever order the columns are stored in.
+        let p = page(&pool, "rp_test", "keyed", None, 0, 10).await.unwrap();
+        let pairs: Vec<_> = p
+            .rows
+            .iter()
+            .map(|r| (r[1].clone(), r[0].clone()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                (json!("x"), json!(1)),
+                (json!("x"), json!(2)),
+                (json!("y"), json!(1))
+            ]
+        );
+        // A table with no key still pages by physical position.
+        let p = page(&pool, "rp_test", "loose", None, 0, 2).await.unwrap();
+        assert_eq!(p.rows.len(), 2);
     }
 
     #[tokio::test]

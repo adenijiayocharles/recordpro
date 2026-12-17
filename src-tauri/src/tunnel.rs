@@ -92,6 +92,8 @@ pub fn build_args(
     if !has_secret {
         a.extend(["-o", "BatchMode=yes"].map(String::from));
     }
+    // `--` ends the options, so a destination can never be read as one.
+    a.push("--".into());
     a.push(format!("{}@{}", ssh.user, ssh.host));
     a
 }
@@ -202,7 +204,9 @@ pub async fn open(
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                let mut log = log.lock().unwrap();
+                let mut log = log
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if log.len() < 8192 {
                     log.push_str(&line);
                     log.push('\n');
@@ -216,7 +220,10 @@ pub async fn open(
         if let Some(status) = child.try_wait()? {
             // Let the reader finish what ssh wrote before it exited.
             tokio::time::sleep(Duration::from_millis(150)).await;
-            let text = log.lock().unwrap().clone();
+            let text = log
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
             return Err(AppError::Tunnel(describe_failure(&text, status.code())));
         }
         if TcpStream::connect(("127.0.0.1", local_port)).await.is_ok() {
@@ -282,9 +289,20 @@ mod tests {
         assert!(has_pair(&args, "-L", "127.0.0.1:54012:db.internal:5432"));
         assert!(has_pair(&args, "-p", "2222"));
         assert_eq!(args.last().unwrap(), "deploy@bastion.example.com");
+        assert!(args.contains(&"--".to_string()));
         assert!(args.contains(&"ServerAliveInterval=45".to_string()));
         assert!(args.contains(&"StrictHostKeyChecking=accept-new".to_string()));
         assert!(args.contains(&"ExitOnForwardFailure=yes".to_string()));
+    }
+
+    #[test]
+    fn the_destination_follows_a_double_dash() {
+        let mut cfg = ssh(SshAuth::Agent);
+        cfg.user = "-oProxyCommand=x".into();
+        let args = build_args(&cfg, 1, "h", 1, false, 10);
+        let n = args.len();
+        assert_eq!(args[n - 2], "--");
+        assert_eq!(args[n - 1], "-oProxyCommand=x@bastion.example.com");
     }
 
     #[test]

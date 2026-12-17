@@ -1,0 +1,6 @@
+# Run with `cargo deny check advisories` (cargo install cargo-deny).
+[advisories]
+yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2023-0071", reason = "Marvin timing attack on RSA private-key operations. RecordPro only encrypts the MySQL password with the server's public key (sqlx-mysql, `mysql-rsa`), so no private key is used. Revisit when sqlx ships rsa 0.10 stable." },
+]

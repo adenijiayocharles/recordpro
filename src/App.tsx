@@ -1,12 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
-import { ConsoleView } from "./components/ConsoleView";
 import { ExportDialog, type ExportSource } from "./components/ExportDialog";
-import { ImportDialog } from "./components/ImportDialog";
-import { CompareView } from "./components/CompareView";
-import { CollectionView } from "./components/CollectionView";
 import { Explorer } from "./components/Explorer";
 import { Header } from "./components/Header";
 import { HistoryView } from "./components/HistoryView";
@@ -14,11 +10,17 @@ import { Icon, PATHS } from "./components/Icon";
 import { StatusBar } from "./components/StatusBar";
 import { TableView } from "./components/TableView";
 import { ToolRail } from "./components/ToolRail";
-import { DiagramView } from "./components/DiagramView";
-import { defaultSchema } from "./components/SqlEditor";
+import { defaultSchema } from "./lib/defaultSchema";
 import { Welcome } from "./components/Welcome";
 import { api, blankConfig, errorMessage, type ConnectionConfig, type HistoryEntry, type Opened, type Secrets } from "./lib/api";
 import type { Conn, Status, Tab, TableViewMode } from "./lib/types";
+
+// Screens that are not needed to start working load when they are first opened.
+const ConsoleView = lazy(() => import("./components/ConsoleView").then((m) => ({ default: m.ConsoleView })));
+const ImportDialog = lazy(() => import("./components/ImportDialog").then((m) => ({ default: m.ImportDialog })));
+const CompareView = lazy(() => import("./components/CompareView").then((m) => ({ default: m.CompareView })));
+const CollectionView = lazy(() => import("./components/CollectionView").then((m) => ({ default: m.CollectionView })));
+const DiagramView = lazy(() => import("./components/DiagramView").then((m) => ({ default: m.DiagramView })));
 
 const HISTORY_TAB: Tab = { key: "history", kind: "history", title: "History" };
 
@@ -273,6 +275,7 @@ export default function App() {
   );
 
   const importEl = importing && (
+    <Suspense fallback={null}>
     <ImportDialog
       conn={importing.conn}
       schema={importing.schema}
@@ -283,6 +286,7 @@ export default function App() {
         void refresh(importing.conn);
       }}
     />
+    </Suspense>
   );
   const exportEl = exporting && <ExportDialog conn={exporting.conn} source={exporting.source} onClose={() => setExporting(null)} />;
 
@@ -392,7 +396,7 @@ export default function App() {
             if (t.kind === "compare") {
               return (
                 <div key={t.key} className="tab-pane" hidden={!active}>
-                  <CompareView conns={sqlConns} initial={t.left} active={active} onStatus={setStatus} onOpenInEditor={(conn, sql) => openConsole(conn, sql, false)} />
+                  <Suspense fallback={null}><CompareView conns={sqlConns} initial={t.left} active={active} onStatus={setStatus} onOpenInEditor={(conn, sql) => openConsole(conn, sql, false)} /></Suspense>
                 </div>
               );
             }
@@ -401,14 +405,15 @@ export default function App() {
             if (t.kind === "collection") {
               return (
                 <div key={t.key} className="tab-pane" hidden={!active}>
-                  <CollectionView conn={conn} database={t.database} collection={t.collection} active={active} onStatus={setStatus} />
+                  <Suspense fallback={null}><CollectionView conn={conn} database={t.database} collection={t.collection} active={active} onStatus={setStatus} /></Suspense>
                 </div>
               );
             }
             if (t.kind === "console") {
               return (
                 <div key={t.key} className="tab-pane" hidden={!active}>
-                  <ConsoleView
+                  <Suspense fallback={null}>
+<ConsoleView
                     conn={conn}
                     initialSql={t.initialSql}
                     autoRun={!!t.autoRun}
@@ -420,13 +425,14 @@ export default function App() {
                     onOpenInEditor={(sql) => openConsole(conn, sql, false)}
                     registerRun={registerRun}
                   />
+</Suspense>
                 </div>
               );
             }
             if (t.kind === "diagram") {
               return (
                 <div key={t.key} className="tab-pane" hidden={!active}>
-                  <DiagramView conn={conn} schema={t.schema} focus={t.focus} active={active} onStatus={setStatus} onBackToEditor={() => openConsole(conn, "", false)} />
+                  <Suspense fallback={null}><DiagramView conn={conn} schema={t.schema} focus={t.focus} active={active} onStatus={setStatus} onBackToEditor={() => openConsole(conn, "", false)} /></Suspense>
                 </div>
               );
             }

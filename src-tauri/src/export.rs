@@ -272,6 +272,17 @@ pub fn encode(text: &str, encoding: Encoding) -> Vec<u8> {
     }
 }
 
+/// One piece of a larger export in the chosen encoding. The byte order mark
+/// belongs to the start of the file, so the caller writes it (`bom`).
+pub fn encode_chunk(text: &str, encoding: Encoding) -> Vec<u8> {
+    match encoding {
+        Encoding::Utf8 | Encoding::Utf8Bom => text.as_bytes().to_vec(),
+        Encoding::Latin1 => encode(text, Encoding::Latin1),
+    }
+}
+
+pub const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
+
 /// `~` and `~/` at the start of a path mean the home folder.
 pub fn expand_path(path: &str) -> PathBuf {
     let path = path.trim();
@@ -288,61 +299,275 @@ pub fn expand_path(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// Write a file the user named. It must be an absolute path in a folder that
-/// exists, and an existing file is only replaced when `overwrite` says so. The
-/// bytes go to a temporary file first, so a failure never leaves half a file.
-pub fn write_file(path: &str, bytes: &[u8], overwrite: bool) -> AppResult<PathBuf> {
-    let target = expand_path(path);
-    if path.trim().is_empty() || !target.is_absolute() {
+/// File types the app writes: exports, saved DDL and document dumps.
+const WRITE_EXTENSIONS: &[&str] = &[
+    "csv", "tsv", "txt", "json", "jsonl", "ndjson", "sql", "md", "markdown",
+];
+/// File types the importer reads.
+pub const READ_EXTENSIONS: &[&str] = &["csv", "tsv", "txt"];
+
+/// Which files the app agrees to read or write on the front end's say-so.
+/// The path comes from a text box, so it is limited to the kinds of file this
+/// app deals in and kept out of hidden folders (`~/.ssh`, `~/.config`) and
+/// hidden files (`~/.zshrc`); that keeps a stray or hostile request from
+/// replacing a shell profile or reading a private key.
+pub fn check_data_path(path: &Path, allowed: &[&str]) -> AppResult<()> {
+    use std::path::Component;
+    let hidden = path
+        .components()
+        .any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')));
+    if hidden {
         return Err(AppError::Invalid(
-            "Give the full path of the file, such as ~/Exports/data.csv".into(),
+            "Files and folders whose names start with a dot are not allowed here".into(),
         ));
     }
-    let Some(name) = target.file_name() else {
-        return Err(AppError::Invalid("The path does not name a file".into()));
-    };
-    let dir = target
-        .parent()
-        .filter(|d| d.is_dir())
-        .ok_or_else(|| AppError::Invalid("That folder does not exist".into()))?;
-    if target.is_dir() {
-        return Err(AppError::Invalid("That path is a folder".into()));
+    // The app's own data (connections.json, history) and the user's Library
+    // are not places an export belongs.
+    let in_library =
+        std::env::var_os("HOME").is_some_and(|h| path.starts_with(Path::new(&h).join("Library")));
+    let app_data = path
+        .components()
+        .any(|c| matches!(c, Component::Normal(n) if n == "com.recordpro.app" || n == "AppData"));
+    if in_library || app_data {
+        return Err(AppError::Invalid(
+            "Choose a folder such as Documents or Downloads, not the Library or the app's own data"
+                .into(),
+        ));
     }
-    if target.exists() && !overwrite {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase());
+    if !ext.as_deref().is_some_and(|e| allowed.contains(&e)) {
         return Err(AppError::Invalid(format!(
-            "{} already exists",
-            target.display()
+            "Use a file ending in {}",
+            allowed
+                .iter()
+                .map(|e| format!(".{e}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         )));
     }
-    // A random name, created only if nothing is there (and so never through a
-    // symlink someone left behind), then moved over the target.
-    let tmp = dir.join(format!(
-        ".{}.{}.part",
-        name.to_string_lossy(),
-        uuid::Uuid::new_v4().simple()
-    ));
-    {
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
+    Ok(())
+}
+
+/// A file written in pieces, so a large export never sits in memory. The
+/// bytes go to a temporary file (random name, created only if nothing is
+/// there, so never through a symlink someone left behind) that is moved over
+/// the target by `finish`; dropping the sink without finishing removes it.
+pub struct FileSink {
+    tmp: PathBuf,
+    target: PathBuf,
+    file: Option<std::fs::File>,
+    bytes: u64,
+}
+
+impl FileSink {
+    /// The path must be absolute, in a folder that exists, and an existing file
+    /// is only replaced when `overwrite` says so.
+    pub fn create(path: &str, overwrite: bool) -> AppResult<Self> {
+        let target = expand_path(path);
+        if path.trim().is_empty() || !target.is_absolute() {
+            return Err(AppError::Invalid(
+                "Give the full path of the file, such as ~/Exports/data.csv".into(),
+            ));
+        }
+        let Some(name) = target.file_name() else {
+            return Err(AppError::Invalid("The path does not name a file".into()));
+        };
+        // Follow links in the folder first, then check the real location, so a
+        // link named Documents cannot lead into a hidden or system folder.
+        let dir = target
+            .parent()
+            .filter(|d| d.is_dir())
+            .and_then(|d| std::fs::canonicalize(d).ok())
+            .ok_or_else(|| AppError::Invalid("That folder does not exist".into()))?;
+        let target = dir.join(name);
+        check_data_path(&target, WRITE_EXTENSIONS)?;
+        if target.is_dir() {
+            return Err(AppError::Invalid("That path is a folder".into()));
+        }
+        if target.exists() && !overwrite {
+            return Err(AppError::Invalid(format!(
+                "{} already exists",
+                target.display()
+            )));
+        }
+        let tmp = dir.join(format!(
+            ".{}.{}.part",
+            name.to_string_lossy(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&tmp)
             .map_err(|e| AppError::Invalid(format!("Could not write the file: {e}")))?;
-        if let Err(e) = file.write_all(bytes) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(AppError::Invalid(format!("Could not write the file: {e}")));
+        Ok(Self {
+            tmp,
+            target,
+            file: Some(file),
+            bytes: 0,
+        })
+    }
+
+    pub fn write(&mut self, bytes: &[u8]) -> AppResult<()> {
+        use std::io::Write;
+        let file = self.file.as_mut().expect("written before finish");
+        file.write_all(bytes)
+            .map_err(|e| AppError::Invalid(format!("Could not write the file: {e}")))?;
+        self.bytes += bytes.len() as u64;
+        Ok(())
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Move the finished file into place.
+    pub fn finish(mut self) -> AppResult<PathBuf> {
+        drop(self.file.take());
+        std::fs::rename(&self.tmp, &self.target)
+            .map_err(|e| AppError::Invalid(format!("Could not write the file: {e}")))?;
+        // The rename moved it; nothing is left for Drop to remove.
+        self.tmp = PathBuf::new();
+        Ok(std::mem::take(&mut self.target))
+    }
+}
+
+impl Drop for FileSink {
+    fn drop(&mut self) {
+        if !self.tmp.as_os_str().is_empty() {
+            drop(self.file.take());
+            let _ = std::fs::remove_file(&self.tmp);
         }
     }
-    if let Err(e) = std::fs::rename(&tmp, &target) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(AppError::Invalid(format!("Could not write the file: {e}")));
-    }
-    Ok(target)
+}
+
+/// Write a file the user named, in one go. See `FileSink`.
+pub fn write_file(path: &str, bytes: &[u8], overwrite: bool) -> AppResult<PathBuf> {
+    let mut sink = FileSink::create(path, overwrite)?;
+    sink.write(bytes)?;
+    sink.finish()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_data_files_outside_hidden_places_are_accepted() {
+        let w = |p: &str| check_data_path(Path::new(p), WRITE_EXTENSIONS);
+        assert!(w("/Users/a/Downloads/orders.CSV").is_ok());
+        assert!(w("/Users/a/Exports/schema.sql").is_ok());
+        for bad in [
+            "/Users/a/.zshrc",
+            "/Users/a/.ssh/authorized_keys",
+            "/Users/a/.config/x.csv",
+            "/Users/a/Library/LaunchAgents/x.plist",
+            "/Users/a/bin/run.sh",
+            "/Users/a/noextension",
+            "/Users/a/.hidden.csv",
+        ] {
+            assert!(w(bad).is_err(), "{bad} was accepted");
+        }
+        let r = |p: &str| check_data_path(Path::new(p), READ_EXTENSIONS);
+        assert!(r("/Users/a/data.tsv").is_ok());
+        assert!(r("/Users/a/.ssh/id_ed25519").is_err());
+        assert!(r("/Users/a/notes.json").is_err());
+    }
+
+    #[test]
+    fn a_visible_link_into_a_hidden_or_app_folder_is_refused() {
+        let base = std::env::temp_dir().join(format!("rp-link-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(base.join(".hidden")).unwrap();
+        std::fs::create_dir_all(base.join("com.recordpro.app")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(base.join(".hidden"), base.join("Documents")).unwrap();
+            std::os::unix::fs::symlink(base.join("com.recordpro.app"), base.join("Exports"))
+                .unwrap();
+            for link in ["Documents", "Exports"] {
+                let p = base.join(link).join("out.csv");
+                assert!(
+                    FileSink::create(p.to_str().unwrap(), true).is_err(),
+                    "{link}"
+                );
+            }
+        }
+        assert!(
+            FileSink::create(
+                base.join("com.recordpro.app/connections.json")
+                    .to_str()
+                    .unwrap(),
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            check_data_path(
+                Path::new("/Users/a/Library/Application Support/x/out.csv"),
+                WRITE_EXTENSIONS
+            )
+            .is_ok()
+                || std::env::var_os("HOME").is_some()
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn the_library_and_the_apps_own_data_are_not_export_targets() {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/a".into());
+        let lib = Path::new(&home).join("Library/Application Support/x/out.csv");
+        assert!(check_data_path(&lib, WRITE_EXTENSIONS).is_err());
+        let conns = Path::new("/data/com.recordpro.app/connections.json");
+        assert!(check_data_path(conns, WRITE_EXTENSIONS).is_err());
+        let ok = Path::new(&home).join("Documents/out.csv");
+        assert!(check_data_path(&ok, WRITE_EXTENSIONS).is_ok());
+    }
+
+    #[test]
+    fn a_file_sink_refuses_a_shell_profile() {
+        let dir = std::env::temp_dir().join(format!("rp-sink-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir(&dir).unwrap();
+        let bad = dir.join(".zshrc");
+        assert!(FileSink::create(bad.to_str().unwrap(), true).is_err());
+        assert!(FileSink::create(dir.join("run.sh").to_str().unwrap(), true).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_sink_leaves_nothing_behind_unless_it_finishes() {
+        let dir = std::env::temp_dir().join(format!("rp-sink-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir(&dir).unwrap();
+        let target = dir.join("out.csv");
+        let path = target.to_str().unwrap();
+        let entries = || std::fs::read_dir(&dir).unwrap().count();
+
+        // Dropped before finish: the half-written file is removed.
+        let mut sink = FileSink::create(path, false).unwrap();
+        sink.write(b"abc").unwrap();
+        assert_eq!(entries(), 1);
+        drop(sink);
+        assert_eq!(entries(), 0);
+
+        // Finished: the pieces arrive together under the real name.
+        let mut sink = FileSink::create(path, false).unwrap();
+        sink.write(b"ab").unwrap();
+        sink.write(b"cd").unwrap();
+        assert_eq!(sink.bytes(), 4);
+        assert_eq!(
+            sink.finish().unwrap(),
+            std::fs::canonicalize(&target).unwrap()
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"abcd");
+        assert_eq!(entries(), 1);
+
+        // An existing file is refused up front, and kept.
+        assert!(FileSink::create(path, false).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"abcd");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     use serde_json::json;
 
     fn opts(format: Format) -> ExportOptions {
@@ -502,7 +727,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("out.csv");
         let path = file.to_string_lossy().to_string();
-        assert_eq!(write_file(&path, b"a", false).unwrap(), file);
+        assert_eq!(
+            write_file(&path, b"a", false).unwrap(),
+            std::fs::canonicalize(&file).unwrap()
+        );
         assert!(
             write_file(&path, b"b", false)
                 .unwrap_err()

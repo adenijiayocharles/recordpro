@@ -211,6 +211,125 @@ impl Db {
     }
 }
 
+/// Why a statement deserves a second look before it runs, or `None`. It reads
+/// each `;`-separated piece: DROP and TRUNCATE remove data for good, and a
+/// DELETE or UPDATE with no WHERE touches every row. It reads words, not
+/// quotes, so it errs towards asking.
+pub fn destructive_reason(sql: &str) -> Option<&'static str> {
+    for piece in sql.split(';') {
+        let first = leading_keyword(piece);
+        let has_where = piece
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|w| w.eq_ignore_ascii_case("WHERE"));
+        match first.as_str() {
+            "DROP" => return Some("DROP removes the object and everything in it for good."),
+            "TRUNCATE" => return Some("TRUNCATE empties the table for good."),
+            "DELETE" if !has_where => {
+                return Some("This DELETE has no WHERE, so it removes every row.");
+            }
+            "UPDATE" if !has_where => {
+                return Some("This UPDATE has no WHERE, so it changes every row.");
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Why a statement may not run on a read-only source, or `None` if it may.
+///
+/// The database's own read-only setting is only a session default that a
+/// console can undo (`SET ...`, `BEGIN READ WRITE`), so the app refuses
+/// anything that is not plainly a read: one statement, starting with SELECT,
+/// VALUES, TABLE, SHOW, DESCRIBE or EXPLAIN (not EXPLAIN ANALYZE, which runs
+/// the statement), or WITH that holds no write keyword. `INTO` is refused
+/// because `SELECT ... INTO` creates a table or, in MySQL, writes a file.
+/// It reads words, not quotes, so a write word inside a string also refuses.
+pub fn read_only_violation(sql: &str) -> Option<&'static str> {
+    if !is_single_statement(sql) {
+        return Some("A read-only data source runs one statement at a time");
+    }
+    // Databases disagree about block comments (MySQL runs the inside of
+    // `/*! ... */`, PostgreSQL nests them), so none are accepted here; `--`
+    // comments are read the same by a statement's first word either way.
+    if sql.contains("/*") {
+        return Some("A read-only data source does not accept /* */ comments; use -- instead");
+    }
+    // U&"..." can spell a function name with escapes that the word check cannot read.
+    if sql.to_ascii_uppercase().contains("U&") {
+        return Some("A read-only data source does not accept Unicode-escaped names");
+    }
+    let first = leading_keyword(sql);
+    let words: Vec<String> = sql
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_ascii_uppercase())
+        .collect();
+    let has = |names: &[&str]| words.iter().any(|w| names.contains(&w.as_str()));
+    const WRITES: &[&str] = &[
+        "INSERT", "UPDATE", "DELETE", "MERGE", "UPSERT", "CREATE", "ALTER", "DROP", "TRUNCATE",
+        "GRANT", "REVOKE", "CALL", "COPY", "DO", "LOCK", "VACUUM", "REINDEX", "SET",
+    ];
+    // Functions that act on the server or the session rather than on tables,
+    // by name and by family. The READ ONLY transaction every statement runs in
+    // is the real barrier; a database role without write rights is the firm one.
+    const EXACT: &[&str] = &[
+        "SET_CONFIG",
+        "LOAD_FILE",
+        "QUERY_TO_XML",
+        "QUERY_TO_XMLSCHEMA",
+        "QUERY_TO_XML_AND_XMLSCHEMA",
+        "CURSOR_TO_XML",
+        "CURSOR_TO_XMLSCHEMA",
+    ];
+    const FAMILIES: &[&str] = &[
+        "DBLINK",
+        "LO_",
+        "PG_READ_",
+        "PG_LS_",
+        "PG_TERMINATE",
+        "PG_CANCEL",
+        "PG_RELOAD",
+        "PG_ROTATE",
+        "PG_DROP_",
+        "PG_CREATE_",
+        "PG_PROMOTE",
+        "PG_WAL_",
+        "PG_SWITCH_",
+        "PG_START_",
+        "PG_STOP_",
+        "PG_LOGICAL_",
+        "PG_REPLICATION_",
+    ];
+    if words
+        .iter()
+        .any(|w| EXACT.contains(&w.as_str()) || FAMILIES.iter().any(|f| w.starts_with(f)))
+    {
+        return Some(
+            "A read-only data source cannot call a function that changes the server or the session",
+        );
+    }
+    match first.as_str() {
+        "SELECT" | "VALUES" | "TABLE" | "SHOW" | "DESCRIBE" | "DESC" => {
+            has(&["INTO"]).then_some("A read-only data source cannot run SELECT ... INTO")
+        }
+        "EXPLAIN" => has(&["ANALYZE", "ANALYSE"])
+            .then_some(
+                "A read-only data source cannot run EXPLAIN ANALYZE, which runs the statement",
+            )
+            .or_else(|| {
+                has(WRITES).then_some(
+                    "A read-only data source cannot explain a statement that changes data",
+                )
+            }),
+        "WITH" => (has(WRITES) || has(&["INTO"]))
+            .then_some("A read-only data source cannot run a WITH query that changes data"),
+        _ => Some(
+            "A read-only data source only runs SELECT, SHOW, DESCRIBE, EXPLAIN, VALUES, TABLE and WITH queries",
+        ),
+    }
+}
+
 /// Whether a later page of this statement's rows may be fetched by running it
 /// again: the same plain read that is safe to run for timing.
 pub fn can_page(sql: &str) -> bool {
@@ -242,6 +361,95 @@ mod tests {
             "SELECT 1 /* /* */ ' */ ; COMMIT; DELETE FROM t; --'",
         ] {
             assert!(!is_single_statement(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn destructive_statements_are_noticed() {
+        for sql in [
+            "DROP TABLE t",
+            "  drop schema s cascade",
+            "TRUNCATE t",
+            "DELETE FROM t",
+            "update t set a = 1",
+            "SELECT 1; DELETE FROM t",
+            "-- tidy\nDROP INDEX i",
+        ] {
+            assert!(destructive_reason(sql).is_some(), "{sql}");
+        }
+        for sql in [
+            "SELECT * FROM t",
+            "DELETE FROM t WHERE id = 1",
+            "update t set a = 1 where b = 2",
+            "INSERT INTO t VALUES (1)",
+            "CREATE TABLE t (a int)",
+            "ALTER TABLE t ADD COLUMN b int",
+            "",
+        ] {
+            assert_eq!(destructive_reason(sql), None, "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_read_only_source_runs_only_reads() {
+        for ok in [
+            "SELECT * FROM t",
+            "select 1;",
+            "(SELECT 1) UNION (SELECT 2)",
+            "VALUES (1)",
+            "TABLE t",
+            "SHOW TABLES",
+            "DESCRIBE t",
+            "EXPLAIN SELECT 1",
+            "WITH a AS (SELECT 1) SELECT * FROM a",
+            "-- note\nSELECT 1",
+        ] {
+            assert_eq!(read_only_violation(ok), None, "{ok}");
+        }
+        for bad in [
+            // The ways a console can switch writes back on.
+            "SET default_transaction_read_only = off",
+            "SET SESSION TRANSACTION READ WRITE",
+            "BEGIN READ WRITE",
+            "START TRANSACTION READ WRITE",
+            "SET TRANSACTION READ WRITE",
+            "RESET default_transaction_read_only",
+            // Writes and things that look like reads.
+            "INSERT INTO t VALUES (1)",
+            "UPDATE t SET a = 1",
+            "DELETE FROM t",
+            "DROP TABLE t",
+            "TRUNCATE t",
+            "CALL p()",
+            "COPY t TO '/tmp/x'",
+            "SELECT * INTO newt FROM t",
+            "SELECT 1 INTO OUTFILE '/tmp/x'",
+            "EXPLAIN ANALYZE SELECT 1",
+            "EXPLAIN (ANALYZE) DELETE FROM t",
+            "EXPLAIN DELETE FROM t",
+            "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
+            // Comment tricks that the two databases read differently.
+            "/*!50000 DROP TABLE t */",
+            "/*!50000 SELECT 1 */ ; DROP TABLE t",
+            "/* /* */ DROP TABLE t */ SELECT 1",
+            "/* hi */ SELECT 1",
+            // Functions that reach outside the tables.
+            "SELECT set_config('default_transaction_read_only', 'off', false)",
+            "SELECT \"set_config\"('x', 'y', false)",
+            "SELECT U&\"set\\005fconfig\"('x', 'y', false)",
+            "SELECT dblink_exec('host=x', 'DROP TABLE t')",
+            "SELECT pg_terminate_backend(1)",
+            "SELECT LOAD_FILE('/etc/passwd')",
+            "SELECT pg_read_file('/etc/passwd')",
+            "SELECT lo_import('/etc/passwd')",
+            "SELECT dblink_connect('x')",
+            "SELECT query_to_xml('DELETE FROM t', true, false, '')",
+            "SELECT pg_create_logical_replication_slot('a', 'b')",
+            "SELECT 1; DROP TABLE t",
+            "SELECT 1; SET default_transaction_read_only = off",
+            "",
+        ] {
+            assert!(read_only_violation(bad).is_some(), "{bad:?} was allowed");
         }
     }
 

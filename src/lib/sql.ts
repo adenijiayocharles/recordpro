@@ -103,3 +103,28 @@ export function selectDistinct(driver: Driver, schema: string, table: string, co
   const col = quoteIdent(driver, column);
   return `SELECT DISTINCT ${col}\nFROM ${qualifiedName(driver, schema, table)}\nORDER BY ${col}\nLIMIT ${rows};`;
 }
+
+/** Words that Rust (`destructive_startup_word`) refuses in "Session setup SQL"; this mirror only lets the dialog say so before it asks anything else. */
+const STARTUP_REFUSED = /\b(delete|drop|truncate|update|alter|rename|grant|revoke)\b/i;
+
+function withoutQuotedText(sql: string): string {
+  return sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|--[^\n]*|#[^\n]*/g, " ");
+}
+
+/** Does this startup script hold a statement the backend refuses? */
+export function hasRefusedStartupWord(sql: string): boolean {
+  return STARTUP_REFUSED.test(withoutQuotedText(sql));
+}
+
+/**
+ * Tables named without a database or schema in front (`FROM orders`, not
+ * `FROM shop.orders`), in the order they appear. Table functions and
+ * subqueries are skipped.
+ */
+export function unqualifiedTables(sql: string): string[] {
+  const clean = withoutQuotedText(sql.replace(/\/\*[\s\S]*?\*\//g, " "));
+  const out: string[] = [];
+  const re = /\b(?:from|join|into)\s+([A-Za-z_][\w$]*)(?![\w$]|\s*[.(])/gi;
+  for (const m of clean.matchAll(re)) out.push(m[1]);
+  return out;
+}

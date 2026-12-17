@@ -402,6 +402,7 @@ pub async fn run_query(
     sql: String,
     console: Option<String>,
     skip: Option<u64>,
+    confirmed: Option<bool>,
     state: State<'_, AppState>,
 ) -> AppResult<QueryRun> {
     let conn = state.conns.get(&id).await?;
@@ -410,6 +411,36 @@ pub async fn run_query(
             error: QueryError::plain("There is nothing to run"),
         });
     }
+
+    // DROP, TRUNCATE and a DELETE or UPDATE with no WHERE wait for a yes. The
+    // front end asks and sends the statement again with `confirmed`.
+    if !confirmed.unwrap_or(false)
+        && let Some(why) = crate::db::detail::destructive_reason(&sql)
+    {
+        return Ok(QueryRun::Error {
+            error: QueryError {
+                code: Some("needs_confirm".into()),
+                ..QueryError::plain(why)
+            },
+        });
+    }
+    // The database's read-only setting can be undone from a console, so a
+    // read-only source only runs plain reads, inside a read-only transaction.
+    let read_only = conn.config.advanced.read_only
+        && matches!(conn.config.driver, Driver::Postgres | Driver::Mysql);
+    if read_only && let Some(why) = crate::db::detail::read_only_violation(&sql) {
+        return Ok(QueryRun::Error {
+            error: QueryError::plain(why),
+        });
+    }
+    // Each statement runs inside a READ ONLY transaction that the app opens
+    // and always rolls back. A statement cannot undo that (PostgreSQL and
+    // MySQL both refuse READ WRITE inside it), whatever the earlier session
+    // settings were, so the checks above are a second line, not the only one.
+    let (begin, end) = match conn.config.driver {
+        Driver::Postgres => ("BEGIN READ ONLY", "ROLLBACK"),
+        _ => ("START TRANSACTION READ ONLY", "ROLLBACK"),
+    };
 
     let skip = skip.unwrap_or(0);
     // A later page runs the statement again, which must never repeat a change.
@@ -433,26 +464,58 @@ pub async fn run_query(
         None => None,
     };
     let work = async {
-        match &session {
-            Some(s) => s.lock().await.run_from(&sql, skip, fetch_size).await,
-            None => conn.db.run(&sql, fetch_size).await,
+        match (&session, read_only) {
+            (Some(s), true) => {
+                let mut s = s.lock().await;
+                let _ = s.run_from(end, 0, 1).await;
+                // Fail closed: without the read-only transaction nothing runs.
+                if let err @ QueryRun::Error { .. } = s.run_from(begin, 0, 1).await {
+                    return err;
+                }
+                let run = s.run_from(&sql, skip, fetch_size).await;
+                let _ = s.run_from(end, 0, 1).await;
+                run
+            }
+            (Some(s), false) => s.lock().await.run_from(&sql, skip, fetch_size).await,
+            (None, true) => match conn.db.open_session().await {
+                Ok(mut s) => {
+                    if let err @ QueryRun::Error { .. } = s.run_from(begin, 0, 1).await {
+                        return err;
+                    }
+                    let run = s.run_from(&sql, 0, fetch_size).await;
+                    let _ = s.run_from(end, 0, 1).await;
+                    run
+                }
+                Err(e) => QueryRun::Error {
+                    error: QueryError::plain(e.to_string()),
+                },
+            },
+            (None, false) => conn.db.run(&sql, fetch_size).await,
         }
     };
     let mut run = match tokio::time::timeout(limit, work).await {
         Ok(run) => run,
-        Err(_) => QueryRun::Error {
-            error: QueryError::plain(format!(
-                "The query was stopped after the {} s time limit",
-                limit.as_secs()
-            )),
-        },
+        Err(_) => {
+            // Dropping our side does not stop the statement on the server, so
+            // ask the server to stop it, which also frees the connection.
+            if let Some(c) = &console {
+                let _ = state.conns.cancel(&id, c).await;
+            }
+            QueryRun::Error {
+                error: QueryError::plain(format!(
+                    "The query was stopped after the {} s time limit",
+                    limit.as_secs()
+                )),
+            }
+        }
     };
     let elapsed = started.elapsed().as_millis() as u64;
     if let QueryRun::Ok { result } = &mut run {
         result.pageable = pageable;
     }
-    // Turning a page is not a new query, so it is not logged again.
-    if skip > 0 {
+    // Turning a page is not a new query, so it is not logged again, and a data
+    // source can opt out of history altogether.
+    if skip > 0 || !conn.config.advanced.record_history {
         return Ok(run);
     }
 
@@ -483,6 +546,17 @@ pub async fn run_query(
         })
         .await;
     Ok(run)
+}
+
+/// Stop the statement a console is running. The console stays open; the run
+/// that was waiting comes back with the server's "cancelled" error.
+#[tauri::command]
+pub async fn cancel_query(
+    id: String,
+    console: String,
+    state: State<'_, AppState>,
+) -> AppResult<bool> {
+    state.conns.cancel(&id, &console).await
 }
 
 /// Close a console's pinned connection. Anything left open in it is rolled back.
@@ -525,7 +599,6 @@ pub struct ExportOutcome {
     pub text: Option<String>,
 }
 
-const MAX_EXPORT_BYTES: usize = 256 * 1024 * 1024;
 const MAX_CLIPBOARD_BYTES: usize = 16 * 1024 * 1024;
 
 fn deliver(
@@ -561,7 +634,8 @@ fn deliver(
     }
 }
 
-/// Export a whole table, read a page at a time.
+/// Export a whole table. The rows stream from one ordered statement straight
+/// into the file, a chunk at a time, so memory stays flat however big the table is.
 #[tauri::command]
 pub async fn export_table(
     id: String,
@@ -581,31 +655,55 @@ pub async fn export_table(
         driver,
         crate::db::change::qualified(driver, &schema, &table),
     )?;
-    let mut text = exporter.begin();
-    let (mut offset, mut count) = (0i64, 0u64);
-    loop {
-        let page = conn
-            .db
-            .page(&schema, &table, None, offset, crate::db::MAX_PAGE_SIZE)
-            .await?;
-        if page.rows.is_empty() {
-            break;
+    const CHUNK: usize = 1000;
+    match &to {
+        Destination::File { path, overwrite } => {
+            // Checked before any row is read, so a bad path fails at once.
+            let mut sink = export::FileSink::create(path, *overwrite)?;
+            let enc = options.encoding;
+            if enc == export::Encoding::Utf8Bom {
+                sink.write(&export::UTF8_BOM)?;
+            }
+            sink.write(&export::encode_chunk(&exporter.begin(), enc))?;
+            let rows = conn
+                .db
+                .stream_table(&schema, &table, CHUNK, &mut |rows| {
+                    sink.write(&export::encode_chunk(&exporter.rows(rows), enc))
+                })
+                .await?;
+            sink.write(&export::encode_chunk(&exporter.end(), enc))?;
+            let bytes = sink.bytes();
+            let written = sink.finish()?;
+            Ok(ExportOutcome {
+                rows,
+                bytes,
+                path: Some(written.display().to_string()),
+                text: None,
+            })
         }
-        count += page.rows.len() as u64;
-        text.push_str(&exporter.rows(&page.rows));
-        if text.len() > MAX_EXPORT_BYTES {
-            return Err(AppError::Invalid(
-                "The export is larger than 256 MB. Export part of the table from a query instead."
-                    .into(),
-            ));
-        }
-        offset += page.rows.len() as i64;
-        if offset >= page.total {
-            break;
+        Destination::Clipboard => {
+            let mut text = exporter.begin();
+            let rows = conn
+                .db
+                .stream_table(&schema, &table, CHUNK, &mut |rows| {
+                    text.push_str(&exporter.rows(rows));
+                    if text.len() > MAX_CLIPBOARD_BYTES {
+                        return Err(AppError::Invalid(
+                            "That is too much to copy. Save it to a file instead.".into(),
+                        ));
+                    }
+                    Ok(())
+                })
+                .await?;
+            text.push_str(&exporter.end());
+            Ok(ExportOutcome {
+                rows,
+                bytes: text.len() as u64,
+                path: None,
+                text: Some(text),
+            })
         }
     }
-    text.push_str(&exporter.end());
-    deliver(text, count, &options, &to)
 }
 
 /// Export rows the front end already has, such as a query result.
