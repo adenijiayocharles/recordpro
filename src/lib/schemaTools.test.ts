@@ -239,3 +239,40 @@ describe("edge lanes", () => {
   });
 });
 
+
+describe("a dense schema", () => {
+  it("never routes a line through a box that is not at either end", () => {
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+    const n = 45;
+    const col = (name: string, pk = false) => ({ name, data_type: "varchar(255)", not_null: false, primary_key: pk, foreign_key: !pk });
+    const tables = Array.from({ length: n }, (_, i) => ({
+      name: `t${i}`,
+      kind: "table" as const,
+      columns: [col("id", true), ...Array.from({ length: 3 + Math.floor(rnd() * 10) }, (_, j) => col(`c${j}`))],
+    }));
+    const rels = Array.from({ length: 70 }, (_, i) => {
+      const a = Math.floor(rnd() * n);
+      let b = Math.floor(rnd() * n);
+      if (b === a) b = (a + 1) % n;
+      return { name: `fk${i}`, from_table: `t${a}`, from_columns: ["c0"], to_table: `t${b}`, to_columns: ["id"] };
+    });
+    const layout = layoutDiagram(tables, rels as never);
+    let through = 0;
+    routeAll(layout).forEach((r, id) => {
+      const e = layout.edges[id];
+      const p = r.points ?? [];
+      for (let i = 1; i < p.length; i++) {
+        const [A, B] = [p[i - 1], p[i]];
+        for (const c of layout.cards) {
+          if (c.name === e.from || c.name === e.to) continue;
+          const inX = Math.min(A.x, B.x) < c.x + c.w && Math.max(A.x, B.x) > c.x;
+          const inY = Math.min(A.y, B.y) < c.y + c.h && Math.max(A.y, B.y) > c.y;
+          if (A.y === B.y && A.y > c.y && A.y < c.y + c.h && inX) through++;
+          if (A.x === B.x && A.x > c.x && A.x < c.x + c.w && inY) through++;
+        }
+      }
+    });
+    expect(through).toBe(0);
+  });
+});

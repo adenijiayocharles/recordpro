@@ -247,11 +247,14 @@ const LANE_STEP = 6;
 
 /** Hands out 0, 1, 2… per (kind, position), so lines that would share a track get neighbouring ones. */
 export class Lanes {
-  private used = new Map<string, number>();
+  private used_ = new Map<string, number>();
+  used(kind: string, at: number): number {
+    return this.used_.get(`${kind}:${Math.round(at)}`) ?? 0;
+  }
   next(kind: string, at: number): number {
     const key = `${kind}:${Math.round(at)}`;
-    const n = this.used.get(key) ?? 0;
-    this.used.set(key, n + 1);
+    const n = this.used_.get(key) ?? 0;
+    this.used_.set(key, n + 1);
     return n;
   }
 }
@@ -327,11 +330,17 @@ export function edgeRoute(from: Card, to: Card, fromY: number, toY: number, card
   const others = cards.filter((c) => c !== from && c !== to);
   if (!others.some((c) => blocks(c, x1, mid, fromY))) return { points: direct, ...label };
 
-  // Free lanes sit in the gaps between cards (and above the first); take the one nearest the two ends.
-  const lanes_ = [20, ...others.flatMap((c) => [c.y - GAP_Y / 2, c.y + c.h + GAP_Y / 2])].filter((y) => y > 6 && !others.some((c) => blocks(c, x1, mid, y)));
-  if (!lanes_.length) return { points: direct, ...label };
-  const gap = lanes_.reduce((best, y) => (Math.abs(y - fromY) + Math.abs(y - toY) < Math.abs(best - fromY) + Math.abs(best - toY) ? y : best));
-  // Lines sharing a gap sit a few pixels apart: the gap, then just below and above it in turn.
+  // Free lanes sit in the gaps between cards (and above the first). A gap only
+  // holds so many tracks 6 px apart; when one is full the line takes the next nearest.
+  const candidates = [{ y: 20, cap: 3 }, ...others.flatMap((c) => [c.y - GAP_Y / 2, c.y + c.h + GAP_Y / 2].map((y) => ({ y, cap: 7 })))]
+    // On a 6 px grid, so gaps at nearly the same height share one set of tracks.
+    .map(({ y, cap }) => ({ y: Math.round(y / 6) * 6, cap }))
+    .filter(({ y }) => y > 6 && !others.some((c) => blocks(c, x1, mid, y)))
+    .filter(({ y, cap }) => lanes.used("lane", y) < cap)
+    .sort((p, q) => Math.abs(p.y - fromY) + Math.abs(p.y - toY) - (Math.abs(q.y - fromY) + Math.abs(q.y - toY)));
+  if (!candidates.length) return { points: direct, ...label };
+  const gap = candidates[0].y;
+  // Tracks in a gap: the middle, then just below and above it in turn.
   const k = lanes.next("lane", gap);
   const lane = gap + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 6;
   const outEdge = toRight ? columnRight(from, cards) : from.x;
