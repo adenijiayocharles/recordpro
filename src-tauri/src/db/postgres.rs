@@ -314,6 +314,36 @@ pub async fn page(
     })
 }
 
+/// Every row of a table in a fixed order, chunk by chunk. See `Db::stream_table`.
+pub async fn stream_table(
+    pool: &PgPool,
+    schema: &str,
+    table: &str,
+    chunk: usize,
+    sink: super::RowSink<'_>,
+) -> AppResult<u64> {
+    let cols = table_columns(pool, schema, table).await?;
+    let tie_break = tie_break(pool, schema, table).await?;
+    let order = order_clause(&cols, None, quote_ident, &tie_break)?;
+    let qualified = format!("{}.{}", quote_ident(schema), quote_ident(table));
+    let sql = format!("SELECT * FROM {qualified}{order}");
+    let mut stream = sqlx::raw_sql(AssertSqlSafe(sql)).fetch(pool);
+    let (mut buf, mut total) = (Vec::with_capacity(chunk.min(1000)), 0u64);
+    while let Some(row) = stream.next().await {
+        buf.push(row_values(&row?));
+        if buf.len() >= chunk {
+            total += buf.len() as u64;
+            sink(&buf)?;
+            buf.clear();
+        }
+    }
+    if !buf.is_empty() {
+        total += buf.len() as u64;
+        sink(&buf)?;
+    }
+    Ok(total)
+}
+
 /// Run SQL typed by the user. The simple query protocol is used on purpose:
 /// every value then arrives as text, which one decoder shows for every type.
 pub async fn run(pool: &PgPool, sql: &str, fetch_size: usize) -> Result<QueryResult, QueryError> {

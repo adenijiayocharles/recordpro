@@ -525,7 +525,6 @@ pub struct ExportOutcome {
     pub text: Option<String>,
 }
 
-const MAX_EXPORT_BYTES: usize = 256 * 1024 * 1024;
 const MAX_CLIPBOARD_BYTES: usize = 16 * 1024 * 1024;
 
 fn deliver(
@@ -561,7 +560,8 @@ fn deliver(
     }
 }
 
-/// Export a whole table, read a page at a time.
+/// Export a whole table. The rows stream from one ordered statement straight
+/// into the file, a chunk at a time, so memory stays flat however big the table is.
 #[tauri::command]
 pub async fn export_table(
     id: String,
@@ -581,31 +581,55 @@ pub async fn export_table(
         driver,
         crate::db::change::qualified(driver, &schema, &table),
     )?;
-    let mut text = exporter.begin();
-    let (mut offset, mut count) = (0i64, 0u64);
-    loop {
-        let page = conn
-            .db
-            .page(&schema, &table, None, offset, crate::db::MAX_PAGE_SIZE)
-            .await?;
-        if page.rows.is_empty() {
-            break;
+    const CHUNK: usize = 1000;
+    match &to {
+        Destination::File { path, overwrite } => {
+            // Checked before any row is read, so a bad path fails at once.
+            let mut sink = export::FileSink::create(path, *overwrite)?;
+            let enc = options.encoding;
+            if enc == export::Encoding::Utf8Bom {
+                sink.write(&export::UTF8_BOM)?;
+            }
+            sink.write(&export::encode_chunk(&exporter.begin(), enc))?;
+            let rows = conn
+                .db
+                .stream_table(&schema, &table, CHUNK, &mut |rows| {
+                    sink.write(&export::encode_chunk(&exporter.rows(rows), enc))
+                })
+                .await?;
+            sink.write(&export::encode_chunk(&exporter.end(), enc))?;
+            let bytes = sink.bytes();
+            let written = sink.finish()?;
+            Ok(ExportOutcome {
+                rows,
+                bytes,
+                path: Some(written.display().to_string()),
+                text: None,
+            })
         }
-        count += page.rows.len() as u64;
-        text.push_str(&exporter.rows(&page.rows));
-        if text.len() > MAX_EXPORT_BYTES {
-            return Err(AppError::Invalid(
-                "The export is larger than 256 MB. Export part of the table from a query instead."
-                    .into(),
-            ));
-        }
-        offset += page.rows.len() as i64;
-        if offset >= page.total {
-            break;
+        Destination::Clipboard => {
+            let mut text = exporter.begin();
+            let rows = conn
+                .db
+                .stream_table(&schema, &table, CHUNK, &mut |rows| {
+                    text.push_str(&exporter.rows(rows));
+                    if text.len() > MAX_CLIPBOARD_BYTES {
+                        return Err(AppError::Invalid(
+                            "That is too much to copy. Save it to a file instead.".into(),
+                        ));
+                    }
+                    Ok(())
+                })
+                .await?;
+            text.push_str(&exporter.end());
+            Ok(ExportOutcome {
+                rows,
+                bytes: text.len() as u64,
+                path: None,
+                text: Some(text),
+            })
         }
     }
-    text.push_str(&exporter.end());
-    deliver(text, count, &options, &to)
 }
 
 /// Export rows the front end already has, such as a query result.

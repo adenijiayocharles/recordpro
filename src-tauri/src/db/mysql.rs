@@ -303,6 +303,36 @@ pub async fn page(
     })
 }
 
+/// Every row of a table in a fixed order, chunk by chunk. See `Db::stream_table`.
+pub async fn stream_table(
+    pool: &MySqlPool,
+    schema: &str,
+    table: &str,
+    chunk: usize,
+    sink: super::RowSink<'_>,
+) -> AppResult<u64> {
+    let cols = table_columns(pool, schema, table).await?;
+    let tie_break = tie_break(pool, schema, table, &cols).await?;
+    let order = order_clause(&cols, None, quote_ident, &tie_break)?;
+    let qualified = format!("{}.{}", quote_ident(schema), quote_ident(table));
+    let sql = format!("SELECT * FROM {qualified}{order}");
+    let mut stream = sqlx::raw_sql(AssertSqlSafe(sql)).fetch(pool);
+    let (mut buf, mut total) = (Vec::with_capacity(chunk.min(1000)), 0u64);
+    while let Some(row) = stream.next().await {
+        buf.push(row_values(&row?));
+        if buf.len() >= chunk {
+            total += buf.len() as u64;
+            sink(&buf)?;
+            buf.clear();
+        }
+    }
+    if !buf.is_empty() {
+        total += buf.len() as u64;
+        sink(&buf)?;
+    }
+    Ok(total)
+}
+
 /// Run SQL typed by the user, over the text protocol so that every value
 /// arrives as text.
 pub async fn run(
@@ -562,6 +592,20 @@ mod tests {
             TableKind::View
         );
         assert!(!s.version.is_empty());
+    }
+
+    #[tokio::test]
+    async fn live_streams_a_table_in_key_order() {
+        let Some(pool) = live().await else { return };
+        let mut ids = Vec::new();
+        let n = stream_table(&pool, "rp_test", "parent", 2, &mut |rows| {
+            ids.extend(rows.iter().map(|r| r[0].clone()));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(ids, [json!("1"), json!("2"), json!("9007199254740993")]);
     }
 
     #[tokio::test]

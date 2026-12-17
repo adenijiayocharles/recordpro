@@ -177,6 +177,35 @@ async fn tie_break(pool: &SqlitePool, table: &str, cols: &[ColumnInfo]) -> AppRe
     })
 }
 
+/// Every row of a table in a fixed order, chunk by chunk. See `Db::stream_table`.
+pub async fn stream_table(
+    pool: &SqlitePool,
+    _schema: &str,
+    table: &str,
+    chunk: usize,
+    sink: super::RowSink<'_>,
+) -> AppResult<u64> {
+    let cols = table_columns(pool, table).await?;
+    let tie_break = tie_break(pool, table, &cols).await?;
+    let order = order_clause(&cols, None, quote_ident, &tie_break)?;
+    let sql = format!("SELECT * FROM {}{order}", quote_ident(table));
+    let mut stream = sqlx::query(AssertSqlSafe(sql)).fetch(pool);
+    let (mut buf, mut total) = (Vec::with_capacity(chunk.min(1000)), 0u64);
+    while let Some(row) = stream.next().await {
+        buf.push(row_values(&row?));
+        if buf.len() >= chunk {
+            total += buf.len() as u64;
+            sink(&buf)?;
+            buf.clear();
+        }
+    }
+    if !buf.is_empty() {
+        total += buf.len() as u64;
+        sink(&buf)?;
+    }
+    Ok(total)
+}
+
 /// One page of a table or view. The table is looked up in the database and the
 /// sort column is checked against its real columns before either is quoted into
 /// the statement; that check plus `quote_ident` is what makes `AssertSqlSafe`
@@ -504,6 +533,44 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(keys(&p), [json!("c"), json!("a"), json!("b")]);
+    }
+
+    #[tokio::test]
+    async fn streams_every_row_once_in_key_order_in_chunks() {
+        let pool = fixture().await;
+        sqlx::query("CREATE TABLE many (k INTEGER PRIMARY KEY, s TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2500) \
+             INSERT INTO many SELECT 2501 - i, 'v' || i FROM n",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut sizes = Vec::new();
+        let mut keys = Vec::new();
+        let total = stream_table(&pool, "main", "many", 1000, &mut |rows| {
+            sizes.push(rows.len());
+            keys.extend(rows.iter().map(|r| r[0].as_i64().unwrap()));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(total, 2500);
+        assert_eq!(sizes, [1000, 1000, 500]);
+        assert_eq!(keys, (1..=2500).collect::<Vec<_>>());
+        // A sink that fails stops the read and reports why.
+        let err = stream_table(&pool, "main", "many", 10, &mut |_| {
+            Err(AppError::Invalid("stop".into()))
+        })
+        .await;
+        assert!(matches!(err, Err(AppError::Invalid(m)) if m == "stop"));
+        assert!(matches!(
+            stream_table(&pool, "main", "nope", 10, &mut |_| Ok(())).await,
+            Err(AppError::UnknownTable(_))
+        ));
     }
 
     #[tokio::test]

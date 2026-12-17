@@ -223,6 +223,24 @@ impl Db {
         }
     }
 
+    /// Every row of a table in one fixed order, handed to `sink` in chunks as
+    /// they arrive, so nothing but one chunk is held in memory. One statement
+    /// is one snapshot, so rows are neither repeated nor skipped.
+    pub async fn stream_table(
+        &self,
+        schema: &str,
+        table: &str,
+        chunk: usize,
+        sink: RowSink<'_>,
+    ) -> AppResult<u64> {
+        match self {
+            Db::Sqlite(p) => sqlite::stream_table(p, schema, table, chunk, sink).await,
+            Db::Postgres(p) => postgres::stream_table(p, schema, table, chunk, sink).await,
+            Db::MySql(p) => mysql::stream_table(p, schema, table, chunk, sink).await,
+            Db::Mongo(_) => Err(not_sql()),
+        }
+    }
+
     /// Run SQL typed by the user. Failures of the statement itself come back
     /// as `QueryRun::Error`; only a broken connection is an `Err`.
     pub async fn run(&self, sql: &str, fetch_size: usize) -> QueryRun {
@@ -268,6 +286,9 @@ impl Db {
         }
     }
 }
+
+/// Where `stream_table` puts each chunk of rows. Returning an error stops the read.
+pub type RowSink<'a> = &'a mut (dyn FnMut(&[Vec<serde_json::Value>]) -> AppResult<()> + Send);
 
 /// `ORDER BY` for a table page: the sort the caller asked for (checked against
 /// the table's real columns first), then `tie_break`, so that two pages never
