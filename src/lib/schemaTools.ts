@@ -243,6 +243,26 @@ export function layoutDiagram(tables: TableInfo[], relations: ForeignKey[], uniq
   return { cards, edges, width: Math.max(width, 480), height: Math.max(height, 320) };
 }
 
+const LANE_STEP = 6;
+
+/** Hands out 0, 1, 2… per (kind, position), so lines that would share a track get neighbouring ones. */
+export class Lanes {
+  private used = new Map<string, number>();
+  next(kind: string, at: number): number {
+    const key = `${kind}:${Math.round(at)}`;
+    const n = this.used.get(key) ?? 0;
+    this.used.set(key, n + 1);
+    return n;
+  }
+}
+
+/** Routes for every edge, sharing one set of lanes so they spread out. */
+export function routeAll(layout: Layout): Route[] {
+  const byName = new Map(layout.cards.map((c) => [c.name, c]));
+  const lanes = new Lanes();
+  return layout.edges.map((e) => edgeRoute(byName.get(e.from)!, byName.get(e.to)!, e.fromY, e.toY, layout.cards, lanes));
+}
+
 export interface Pt {
   x: number;
   y: number;
@@ -254,6 +274,11 @@ export interface Route {
   loop?: string;
   lx: number;
   ly: number;
+}
+
+/** Right edge of the widest card in this card's column: where its gutter really starts. */
+function columnRight(card: Card, cards: Card[]): number {
+  return Math.max(card.x + card.w, ...cards.filter((c) => c.x === card.x).map((c) => c.x + c.w));
 }
 
 /** Does a horizontal line at `y` between `xa` and `xb` pass through this card (with a little air)? */
@@ -269,7 +294,7 @@ function blocks(c: Card, xa: number, xb: number, y: number): boolean {
  * run would go through other cards, drops into the nearest free gap between
  * cards and runs along that instead.
  */
-export function edgeRoute(from: Card, to: Card, fromY: number, toY: number, cards: Card[] = []): Route {
+export function edgeRoute(from: Card, to: Card, fromY: number, toY: number, cards: Card[] = [], lanes: Lanes = new Lanes()): Route {
   if (from === to) {
     const x = from.x + from.w;
     return { points: null, loop: `M${x} ${fromY} h28 v28 h-28`, lx: x + 34, ly: fromY + 14 };
@@ -287,12 +312,15 @@ export function edgeRoute(from: Card, to: Card, fromY: number, toY: number, card
     // Same column: leave on the right and come back in on the right.
     x1 = from.x + from.w;
     x2 = to.x + to.w;
-    const bulge = Math.max(x1, x2) + 36;
+    const edge = columnRight(from, cards);
+    const bulge = edge + 36 + lanes.next("bulge", edge) * LANE_STEP;
     return { points: [{ x: x1, y: fromY }, { x: bulge, y: fromY }, { x: bulge, y: toY }, { x: x2, y: toY }], lx: bulge + 6, ly: (fromY + toY) / 2 };
   }
   // Turn in the gutter beside the parent, so a long edge does not run down the middle of other cards.
-  const gutter = toRight ? x2 - 36 : x2 + 36;
-  const mid = Math.abs(x2 - x1) <= 2 * 36 + 8 ? (x1 + x2) / 2 : gutter;
+  // Each line gets its own track in the gutter, so lines side by side do not lie on top of each other.
+  const near = Math.abs(x2 - x1) <= 2 * 36 + 8;
+  const slot = near ? 0 : lanes.next("in", x2);
+  const mid = near ? (x1 + x2) / 2 : toRight ? x2 - 28 - slot * LANE_STEP : x2 + 28 + slot * LANE_STEP;
   const direct: Pt[] = [{ x: x1, y: fromY }, { x: mid, y: fromY }, { x: mid, y: toY }, { x: x2, y: toY }];
   const label = { lx: mid + 4, ly: (fromY + toY) / 2 - 4 };
 
@@ -300,10 +328,14 @@ export function edgeRoute(from: Card, to: Card, fromY: number, toY: number, card
   if (!others.some((c) => blocks(c, x1, mid, fromY))) return { points: direct, ...label };
 
   // Free lanes sit in the gaps between cards (and above the first); take the one nearest the two ends.
-  const lanes = [20, ...others.flatMap((c) => [c.y - GAP_Y / 2, c.y + c.h + GAP_Y / 2])].filter((y) => y > 6 && !others.some((c) => blocks(c, x1, mid, y)));
-  if (!lanes.length) return { points: direct, ...label };
-  const lane = lanes.reduce((best, y) => (Math.abs(y - fromY) + Math.abs(y - toY) < Math.abs(best - fromY) + Math.abs(best - toY) ? y : best));
-  const out = x1 + (toRight ? 18 : -18);
+  const lanes_ = [20, ...others.flatMap((c) => [c.y - GAP_Y / 2, c.y + c.h + GAP_Y / 2])].filter((y) => y > 6 && !others.some((c) => blocks(c, x1, mid, y)));
+  if (!lanes_.length) return { points: direct, ...label };
+  const gap = lanes_.reduce((best, y) => (Math.abs(y - fromY) + Math.abs(y - toY) < Math.abs(best - fromY) + Math.abs(best - toY) ? y : best));
+  // Lines sharing a gap sit a few pixels apart: the gap, then just below and above it in turn.
+  const k = lanes.next("lane", gap);
+  const lane = gap + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 6;
+  const outEdge = toRight ? columnRight(from, cards) : from.x;
+  const out = outEdge + (toRight ? 14 : -14) + (toRight ? 1 : -1) * lanes.next("out", outEdge) * LANE_STEP;
   return {
     points: [{ x: x1, y: fromY }, { x: out, y: fromY }, { x: out, y: lane }, { x: mid, y: lane }, { x: mid, y: toY }, { x: x2, y: toY }],
     lx: mid + 4,

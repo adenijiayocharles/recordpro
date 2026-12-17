@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, errorMessage, type ForeignKey } from "../lib/api";
-import { CARD_HEAD, ROW_H, columnWidths, edgeRoute, layoutDiagram, pathThrough, verticalSegments } from "../lib/schemaTools";
+import { CARD_HEAD, ROW_H, columnWidths, layoutDiagram, pathThrough, routeAll, verticalSegments } from "../lib/schemaTools";
 import type { Conn, Status } from "../lib/types";
 
 interface Props {
@@ -78,9 +78,9 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
   }
   if (!layout) return <p className="results-empty">Reading relations…</p>;
 
-  const byName = new Map(layout.cards.map((c) => [c.name, c]));
   // Route every line first, so each can hop over the vertical pieces of the others.
-  const routed = layout.edges.map((e) => ({ e, route: edgeRoute(byName.get(e.from)!, byName.get(e.to)!, e.fromY, e.toY, layout.cards) }));
+  const allRoutes = routeAll(layout);
+  const routed = layout.edges.map((e, i) => ({ e, route: allRoutes[i] }));
   const routes = routed.map(({ e, route }, i) => ({
     e,
     route,

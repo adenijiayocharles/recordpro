@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ForeignKey, PlanNode, TableInfo } from "./api";
-import { columnWidths, ddlHeader, edgePath, edgeRoute, pathThrough, flattenPlan, formatBytes, formatMs, layoutDiagram, missingIndexHint, tokenize } from "./schemaTools";
+import { columnWidths, ddlHeader, edgePath, edgeRoute, pathThrough, routeAll, verticalSegments, flattenPlan, formatBytes, formatMs, layoutDiagram, missingIndexHint, tokenize } from "./schemaTools";
 
 const col = (name: string, pk = false, fk = false) => ({ name, data_type: "int", not_null: false, primary_key: pk, foreign_key: fk });
 const table = (name: string, cols = [col("id", true)]): TableInfo => ({ name, kind: "table", columns: cols });
@@ -224,3 +224,18 @@ describe("edge routing", () => {
     expect(pathThrough(line, [{ x: 2, y1: 0, y2: 100 }])).toBe("M0 50 H100");
   });
 });
+
+describe("edge lanes", () => {
+  const card = (name: string, x: number, y: number) => ({ name, x, y, w: 240, h: 100, rows: [], hidden: 0, view: false });
+
+  it("gives lines into the same gutter different tracks", () => {
+    const parent = card("p", 400, 40);
+    const kids = [card("a", 40, 40), card("b", 40, 200), card("c", 40, 360)];
+    const edges = kids.map((k, i) => ({ from: k.name, to: "p", fromY: k.y + 20, toY: 60 + i * 5, name: `fk${i}` }));
+    const layout = { cards: [parent, ...kids], edges, width: 800, height: 600 };
+    const verticals = routeAll(layout).map((r) => verticalSegments(r.points).map((v) => v.x));
+    const innerTracks = verticals.map((v) => v[v.length - 1]);
+    expect(new Set(innerTracks).size).toBe(3);
+  });
+});
+
