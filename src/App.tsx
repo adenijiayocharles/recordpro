@@ -2,6 +2,9 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
+import { SettingsDialog } from "./components/SettingsDialog";
+import { getSettings, useSettings } from "./lib/settings";
+import { bindingFor, matches } from "./lib/keymap";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
 import { ExportDialog, type ExportSource } from "./components/ExportDialog";
 import { Explorer } from "./components/Explorer";
@@ -33,6 +36,33 @@ export default function App() {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ editing: ConnectionConfig | null } | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  /** Consoles with a manual transaction open, and a close waiting for a yes. */
+  const openTxns = useRef(new Set<string>());
+  const [pendingClose, setPendingClose] = useState<{ keys: string[]; keep?: string } | null>(null);
+  const { historyDays } = useSettings();
+
+  // Trim old history to the chosen length at start and whenever the choice changes.
+  useEffect(() => {
+    void api.historyKeep(historyDays).catch(() => {});
+  }, [historyDays]);
+
+  // Shortcuts that work anywhere. They read the latest openHistory through a ref, because that function is made fresh each render.
+  const historyRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const keys = getSettings().keys;
+      if (matches(e, bindingFor("settings", keys))) {
+        e.preventDefault();
+        setSettingsOpen(true);
+      } else if (matches(e, bindingFor("history", keys))) {
+        e.preventDefault();
+        historyRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const [removing, setRemoving] = useState<ConnectionConfig | null>(null);
   const [importing, setImporting] = useState<{ conn: Conn; schema: string; table: string } | null>(null);
   const [importTick, setImportTick] = useState(0);
@@ -194,11 +224,20 @@ export default function App() {
   };
 
   const openHistory = () => openTab(HISTORY_TAB);
+  historyRef.current = openHistory;
 
   /** Close several tabs at once. If the open tab goes, `keep` (or the nearest one left) takes its place. */
   const closeTabs = (keys: string[], keep?: string) => {
+    if (keys.some((k) => openTxns.current.has(k))) {
+      setPendingClose({ keys, keep });
+      return;
+    }
+    closeNow(keys, keep);
+  };
+  const closeNow = (keys: string[], keep?: string) => {
     const gone = new Set(keys);
     if (gone.size === 0) return;
+    gone.forEach((k) => openTxns.current.delete(k));
     for (const t of tabs) {
       // Closing a console closes its pinned connection, rolling back anything left open.
       if (gone.has(t.key) && t.kind === "console") void api.endSession(t.connId, t.key).catch(() => undefined);
@@ -289,6 +328,21 @@ export default function App() {
     if (conn) openConsole(conn, entry.sql, run);
   };
 
+  const closeEl = pendingClose && (
+    <ConfirmDialog
+      title="Close with an open transaction?"
+      message="A console has changes that are not committed. Closing it rolls them back."
+      confirmLabel="Roll back and close"
+      onCancel={() => setPendingClose(null)}
+      onConfirm={() => {
+        const p = pendingClose;
+        setPendingClose(null);
+        p.keys.forEach((k) => openTxns.current.delete(k));
+        closeNow(p.keys, p.keep);
+      }}
+    />
+  );
+  const settingsEl = settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />;
   const dialogEl = dialog && (
     <ConnectDialog
       editing={dialog.editing}
@@ -335,7 +389,9 @@ export default function App() {
           onOpenSample={openSample}
           onOpenSaved={openSaved}
           onRemove={setRemoving}
+          onSettings={() => setSettingsOpen(true)}
         />
+        {settingsEl}
         {dialogEl}
         {confirmEl}
 {exportEl}
@@ -348,7 +404,9 @@ export default function App() {
 
   return (
     <div className="app">
-      <Header conn={activeConn} onRun={activeTab?.kind === "console" && canRun ? () => runRef.current?.() : null} />
+      <Header conn={activeConn} onRun={activeTab?.kind === "console" && canRun ? () => runRef.current?.() : null} onSettings={() => setSettingsOpen(true)} />
+      {settingsEl}
+      {closeEl}
       <div className="workspace">
         <ToolRail
           historyActive={activeTab?.kind === "history"}
@@ -471,6 +529,7 @@ export default function App() {
                     onStatus={setStatus}
                     onOpenHistory={openHistory}
                     session={t.key}
+                    onTxn={(open) => (open ? openTxns.current.add(t.key) : openTxns.current.delete(t.key))}
                     onOpenInEditor={(sql) => openConsole(conn, sql, false)}
                     registerRun={registerRun}
                   />

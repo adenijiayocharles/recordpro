@@ -4,14 +4,14 @@ export const REDIS_KINDS: RedisKind[] = ["string", "hash", "list", "set", "zset"
 
 /** Badge colours from the design's Redis screen. */
 export const KIND_COLOR: Record<string, string> = {
-  string: "#9ECE6A",
-  hash: "#7AA2F7",
-  list: "#FF9E64",
-  set: "#BB9AF7",
-  zset: "#E0AF68",
+  string: "var(--k-9ece6a)",
+  hash: "var(--k-7aa2f7)",
+  list: "var(--k-ff9e64)",
+  set: "var(--k-bb9af7)",
+  zset: "var(--k-e0af68)",
 };
 
-export const kindColor = (kind: string) => KIND_COLOR[kind] ?? "#9AA1AD";
+export const kindColor = (kind: string) => KIND_COLOR[kind] ?? "var(--k-9aa1ad)";
 
 /** The short badge text: STR, HASH, LIST, SET, ZSET. */
 export const kindLabel = (kind: string) => (kind === "string" ? "STR" : kind.toUpperCase().slice(0, 6));

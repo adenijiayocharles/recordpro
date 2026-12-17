@@ -15,6 +15,8 @@ import type { RowAction } from "./StructureView";
 import { save } from "@tauri-apps/plugin-dialog";
 import type { Conn, Status, TableViewMode } from "../lib/types";
 import { Button, TextInput } from "./ui";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { getSettings } from "../lib/settings";
 
 export const PAGE_SIZE = 500;
 
@@ -52,6 +54,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   // Pending row edits, from the data grid.
   const [rowEdits, setRowEdits] = useState<RowEdit[]>([]);
   const [pickedRow, setPickedRow] = useState<number | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [edit, setEdit] = useState<{ mode: "rename" | "type"; column: string } | null>(null);
   const queue = (c: Change) => setPending((p) => [...p, c]);
   const onRowAction = (a: RowAction) => {
@@ -168,8 +171,13 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
     }
   };
 
-  const deleteRow = () => {
+  const deleteRow = (confirmed = false) => {
     if (pickedRow === null) return;
+    // A saved row asks first (when the setting is on); the delete itself is only staged until Review.
+    if (getSettings().confirmDelete && !confirmed && pickedRow < loaded.length && !rowEdits.some((e) => e.kind === "delete" && keyOf(e.key) === keyOf(keyAt(pickedRow)))) {
+      setConfirmingDelete(true);
+      return;
+    }
     if (pickedRow >= loaded.length) setRowEdits((e) => removeInsert(e, pickedRow - loaded.length));
     else setRowEdits((e) => toggleDelete(e, keyAt(pickedRow)));
     setPickedRow(null);
@@ -280,7 +288,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
             <Button type="button" disabled={!canEditRows} title={whyNotEditable ?? "Add a row at the end of the grid"} onClick={() => setRowEdits((e) => addInsert(e))}>
               <Icon d={PATHS.plus} size={13} width={2.5} /> Add row
             </Button>
-            <Button type="button" disabled={!canEditRows || pickedRow === null} title={whyNotEditable ?? (pickedRow === null ? "Select a row by its number first" : undefined)} onClick={deleteRow}>
+            <Button type="button" disabled={!canEditRows || pickedRow === null} title={whyNotEditable ?? (pickedRow === null ? "Select a row by its number first" : undefined)} onClick={() => deleteRow()}>
               Delete row
             </Button>
             <Button type="button" className="primary-lite" disabled={rowEdits.length === 0} title={rowEdits.length === 0 ? (whyNotEditable ?? "Double-click a cell to edit it") : undefined} onClick={() => setDialog("review-rows")}>
@@ -411,6 +419,18 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
           currentType={detail.columns.find((c) => c.name === edit.column)?.data_type ?? ""}
           onCancel={() => setEdit(null)}
           onAdd={(c) => (queue(c), setEdit(null))}
+        />
+      )}
+      {confirmingDelete && (
+        <ConfirmDialog
+          title="Delete this row?"
+          message="The row is marked for deletion. Nothing is removed from the database until you review and apply the changes."
+          confirmLabel="Mark for deletion"
+          onCancel={() => setConfirmingDelete(false)}
+          onConfirm={() => {
+            setConfirmingDelete(false);
+            deleteRow(true);
+          }}
         />
       )}
       {dialog === "review" && (

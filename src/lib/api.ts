@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getSettings } from "./settings";
 
 export interface ColumnInfo {
   name: string;
@@ -477,8 +478,10 @@ export const api = {
   runQuery: (id: string, sql: string, console?: string, skip?: number, confirmed?: boolean) =>
     invoke<QueryRun>("run_query", { id, sql, console: console ?? null, skip: skip ?? null, confirmed: confirmed ?? false }),
   endSession: (id: string, console: string) => invoke<void>("end_session", { id, console }),
+  consoleTxn: (id: string, console: string, action: "begin" | "commit" | "rollback", isolation: string) => invoke<void>("console_txn", { id, console, action, isolation }),
   historyList: (search: string | null, limit: number) => invoke<HistoryEntry[]>("history_list", { search, limit }),
   historyClear: () => invoke<void>("history_clear"),
+  historyKeep: (days: number) => invoke<void>("history_keep", { days }),
 };
 
 // ---- Redis ----
@@ -613,10 +616,10 @@ export function blankConfig(driver: Driver): ConnectionConfig {
     ssh: { enabled: false, host: "", port: 22, user: "", auth: "key", key_file: null, keepalive_secs: 30 },
     advanced: {
       connect_timeout_secs: 10,
-      query_timeout_secs: 300,
-      fetch_size: 500,
+      query_timeout_secs: getSettings().newTimeout,
+      fetch_size: getSettings().newFetch,
       time_zone: null,
-      read_only: false,
+      read_only: getSettings().newReadOnly,
       reconnect: true,
       keep_alive: false,
       on_connect: "",

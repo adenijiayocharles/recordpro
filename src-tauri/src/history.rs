@@ -114,7 +114,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history (
     message TEXT
 )";
 
-fn now_ms() -> i64 {
+pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
@@ -158,7 +158,12 @@ impl History {
 
     /// Delete entries older than the retention period, as of `now`.
     pub async fn purge(&self, now: i64) -> AppResult<u64> {
-        let cutoff = now - RETENTION_DAYS * 24 * 60 * 60 * 1000;
+        self.purge_days(now, RETENTION_DAYS).await
+    }
+
+    /// Delete entries older than `days` (1 to 365, so a bad value can never wipe everything).
+    pub async fn purge_days(&self, now: i64, days: i64) -> AppResult<u64> {
+        let cutoff = now - days.clamp(1, 365) * 24 * 60 * 60 * 1000;
         Ok(sqlx::query("DELETE FROM history WHERE ts_ms < ?1")
             .bind(cutoff)
             .execute(&self.pool)
@@ -385,6 +390,19 @@ mod tests {
             .map(|e| e.sql)
             .collect();
         assert_eq!(kept, ["new", "edge"]);
+    }
+
+    #[tokio::test]
+    async fn a_shorter_period_purges_more_and_zero_is_one_day() {
+        let h = History::open_memory().await.unwrap();
+        let now = now_ms();
+        let day = 24 * 60 * 60 * 1000;
+        h.add_at(entry("a", true), now - 10 * day).await.unwrap();
+        h.add_at(entry("b", true), now - 2 * day).await.unwrap();
+        h.add_at(entry("c", true), now - day / 2).await.unwrap();
+        assert_eq!(h.purge_days(now, 7).await.unwrap(), 1);
+        assert_eq!(h.purge_days(now, 0).await.unwrap(), 1);
+        assert_eq!(h.list(None, 50).await.unwrap().len(), 1);
     }
 
     #[tokio::test]
