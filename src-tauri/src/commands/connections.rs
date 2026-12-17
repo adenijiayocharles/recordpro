@@ -191,6 +191,8 @@ pub async fn get_schema(id: String, state: State<'_, AppState>) -> AppResult<Sch
     state.conns.get(&id).await?.db.schema().await
 }
 
+// Tauri passes each argument by name, so the command cannot take a struct instead.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn table_page(
     id: String,

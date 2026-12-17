@@ -575,6 +575,12 @@ p {
   padding-left: 24px;
   color: var(--text-2);
 }
+/* A schema with thousands of tables: the browser skips layout and paint for the
+   ones scrolled out of view, so only what is on screen costs anything. */
+.tree-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 29px;
+}
 .table-row {
   padding: 0 8px 0 36px;
 }

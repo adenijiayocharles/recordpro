@@ -237,7 +237,7 @@ export function Explorer(props: Props) {
               const tOpen = !mongo && isOpen(tKey, false);
               const active = activeTable?.connId === conn.id && activeTable.schema === schema.name && activeTable.table === t.name;
               return (
-                <div key={t.name} role="none">
+                <div key={t.name} role="none" className="tree-item">
                   <div
                     className={"row table-row" + (active ? " active" : "")}
                     role="treeitem"

@@ -232,4 +232,22 @@ mod zeroizing_tests {
         );
         assert!(!shown.contains("hunter2"));
     }
+
+    /// Talks to the real macOS Keychain, which may show a permission prompt, so it only
+    /// runs on request: `cargo test keychain_round_trip -- --ignored`.
+    #[test]
+    #[ignore = "uses the real Keychain and may prompt"]
+    fn keychain_round_trip() {
+        let account = format!("test-{}:db", uuid::Uuid::new_v4());
+        let store = Keychain;
+        assert!(store.get(&account).unwrap().is_none());
+        store.set(&account, "first").unwrap();
+        assert_eq!(exposed(&store.get(&account).unwrap()), Some("first"));
+        store.set(&account, "second").unwrap();
+        assert_eq!(exposed(&store.get(&account).unwrap()), Some("second"));
+        store.delete(&account).unwrap();
+        assert!(store.get(&account).unwrap().is_none());
+        // Removing what is already gone is not an error.
+        store.delete(&account).unwrap();
+    }
 }
