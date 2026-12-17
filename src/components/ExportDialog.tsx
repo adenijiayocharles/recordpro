@@ -84,7 +84,7 @@ export function ExportDialog({ conn, source, onClose }: Props) {
     return () => {
       live = false;
     };
-  }, [conn.id, source, sample, options]);
+  }, [conn.id, conn.config.driver, source, sample, options]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose();

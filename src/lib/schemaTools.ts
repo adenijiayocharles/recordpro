@@ -7,6 +7,8 @@ import type { ColumnInfo, ForeignKey, PlanNode, TableInfo } from "./api";
  * Every control and line-separator character becomes a space.
  */
 export function ddlHeader(schema: string, table: string, clock: string): string {
+  // Control characters are exactly what this strips, so the pattern names them on purpose.
+  // eslint-disable-next-line no-control-regex
   const safe = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ");
   return `-- ${safe(schema)}.${safe(table)} · generated today ${clock}`;
 }

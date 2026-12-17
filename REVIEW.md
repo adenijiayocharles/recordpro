@@ -282,14 +282,12 @@ Not measured: time to first rows in the app, memory while scrolling and startup 
 |---|---|
 | S-3 full grants | Would remove typed paths from Export/Import (visible change); the extension, hidden-folder and Library rules cover the stated risk |
 | S-5 production tag | Needs a design (a header badge and rules) |
-| S-8 zeroize | Needs a new dependency and touches every secret path; Debug leak is fixed |
 | S-11 SSH fingerprint prompt | Optional; a UI flow |
 | P-1 cache count/columns | Needs invalidation after every edit; measured cost is 13–20 ms per page on 1M rows |
 | P-5 rest | Lazy column loading and a virtualized explorer change the explorer's behaviour |
 | P-7 grid memoization | Not measured, so not changed |
 | C-3, Q-2 | One shared `literal`/quoting trait is a refactor across five files |
 | Q-1 | Splitting `commands.rs` and `change.rs` is a large mechanical change |
-| Q-4 | ESLint needs new dev dependencies (you said to flag that first) |
 | Q-6 rest | `commands.rs` input handling now has tests (delimiter, refused file types, the blocking wrapper). Still none for the real Keychain (needs a prompt) or React components (needs a DOM test library, a new dev dependency) |
 | Q-7 rest | Grid cell keyboard navigation unverified without the running app |
 | PostgreSQL live tests | No server here; new SQL (key lookup, `BEGIN READ ONLY`, `pg_cancel_backend`) is untested against a real PostgreSQL |
@@ -301,3 +299,5 @@ Not measured: time to first rows in the app, memory while scrolling and startup 
 | P-8 | Every Keychain call (`secret_status`, save, remove, test, tunnel test, connect) and CSV reading and parsing now run through `blocking`, a `spawn_blocking` wrapper, so a slow Keychain or a 64 MB file no longer ties up a runtime thread. |
 | Q-3 | Audited all indexing sites in `compare.rs`, `change.rs` and `mysql.rs`. Each index comes from a `position`, a length guard, or a vector built next to the one it indexes (`project` builds rows exactly as wide as the shared columns, and the diff is built on the Rust side, never taken from the front end), so none can panic on database or front-end data. No code change was needed. |
 | Q-6 (part) | Tests for the CSV delimiter rules, refusal of non-data files, and the blocking wrapper (including a panic inside it). |
+| S-8 | Passwords and SSH passphrases are `Zeroizing<String>` (`secrets::Secret`) from the Keychain read and the dialog input to the driver call, so they are overwritten when dropped. Copies inside sqlx, the keyring crate and the IPC buffers are outside our control. |
+| Q-4 | ESLint added (`pnpm lint`, typescript-eslint + React hooks rules), clean. `set-state-in-effect` and `incompatible-library` are off on purpose: every screen loads data in an effect with a loading flag, and TanStack Table trips the compiler rule. One real fix: `ExportDialog` was missing a dependency; `SqlEditor` wrote refs during render. |

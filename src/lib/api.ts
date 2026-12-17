@@ -109,7 +109,7 @@ export interface SecretStatus {
 
 // ---- running SQL ----
 
-export interface ResultColumn extends ColumnInfo {}
+export type ResultColumn = ColumnInfo;
 
 export interface QueryResult {
   columns: ColumnInfo[];

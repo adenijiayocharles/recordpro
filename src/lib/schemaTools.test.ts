@@ -49,6 +49,7 @@ describe("ddlHeader", () => {
     expect(ddlHeader("public", "customers", "09:05")).toBe("-- public.customers · generated today 09:05");
     for (const evil of ["a\nDROP TABLE x;--", "a\r\nDROP", "a\u2028DROP", "a\u0085DROP", "a\u0000b"]) {
       const h = ddlHeader("s", evil, "09:05");
+      // eslint-disable-next-line no-control-regex -- the point of the test is that none of these survive
       expect(/[\n\r\u2028\u2029\u0085\u0000]/.test(h)).toBe(false);
       expect(h.startsWith("-- ")).toBe(true);
     }

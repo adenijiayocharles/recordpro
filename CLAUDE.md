@@ -13,6 +13,7 @@ Package manager is pnpm. Run from the repo root unless noted.
 - `pnpm install`, then `pnpm tauri dev` runs the desktop app (Vite on port 1420 plus the Rust backend).
 - `pnpm build` type-checks (`tsc`) and builds the front end. `pnpm exec tsc --noEmit` is the type check alone.
 - In `src-tauri/`: `cargo test` runs the database-layer tests, `cargo test pages_and_counts` runs one test by name (a substring matches), `cargo clippy --all-targets` lints.
+- `pnpm lint` runs ESLint (typescript-eslint and the React hooks rules). Two hook rules are off on purpose, see `eslint.config.js`.
 - `pnpm test` runs the front-end unit tests (vitest, SQL statement splitting and generation in `src/lib/sql.test.ts`).
 - A live MongoDB test runs when `RECORDPRO_TEST_MONGO_HOST` (+ `_PORT`, `_USER`, `_PASSWORD`) is set; it creates and drops the `rp_test` database. A local `mongod --dbpath <scratch>` works.
 - A live Redis test runs when `RECORDPRO_TEST_REDIS_HOST` (+ `_PORT`, `_PASSWORD`) is set; it empties database 9, so use a scratch server (`redis-server --port 56379 --save ""`).
