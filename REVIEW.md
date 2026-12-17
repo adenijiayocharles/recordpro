@@ -287,11 +287,17 @@ Not measured: time to first rows in the app, memory while scrolling and startup 
 | P-1 cache count/columns | Needs invalidation after every edit; measured cost is 13–20 ms per page on 1M rows |
 | P-5 rest | Lazy column loading and a virtualized explorer change the explorer's behaviour |
 | P-7 grid memoization | Not measured, so not changed |
-| P-8 `spawn_blocking` | Keychain and import file reads still run on runtime threads |
 | C-3, Q-2 | One shared `literal`/quoting trait is a refactor across five files |
 | Q-1 | Splitting `commands.rs` and `change.rs` is a large mechanical change |
-| Q-3 | The 20 indexing sites in `compare.rs`, `change.rs`, `mysql.rs` are unproven either way |
 | Q-4 | ESLint needs new dev dependencies (you said to flag that first) |
-| Q-6 | No tests were added for `commands.rs` input handling, the real Keychain or React components beyond the new ones |
+| Q-6 rest | `commands.rs` input handling now has tests (delimiter, refused file types, the blocking wrapper). Still none for the real Keychain (needs a prompt) or React components (needs a DOM test library, a new dev dependency) |
 | Q-7 rest | Grid cell keyboard navigation unverified without the running app |
 | PostgreSQL live tests | No server here; new SQL (key lookup, `BEGIN READ ONLY`, `pg_cancel_backend`) is untested against a real PostgreSQL |
+
+## Follow-up: items closed later
+
+| ID | What was done |
+|---|---|
+| P-8 | Every Keychain call (`secret_status`, save, remove, test, tunnel test, connect) and CSV reading and parsing now run through `blocking`, a `spawn_blocking` wrapper, so a slow Keychain or a 64 MB file no longer ties up a runtime thread. |
+| Q-3 | Audited all indexing sites in `compare.rs`, `change.rs` and `mysql.rs`. Each index comes from a `position`, a length guard, or a vector built next to the one it indexes (`project` builds rows exactly as wide as the shared columns, and the diff is built on the Rust side, never taken from the front end), so none can panic on database or front-end data. No code change was needed. |
+| Q-6 (part) | Tests for the CSV delimiter rules, refusal of non-data files, and the blocking wrapper (including a panic inside it). |

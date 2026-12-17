@@ -42,6 +42,16 @@ pub struct TunnelResult {
     pub description: String,
 }
 
+/// Run work that waits on the disk, the Keychain or a lot of CPU off the async
+/// threads, so a slow Keychain prompt or a large file cannot stall other commands.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| AppError::Invalid(format!("A background task failed: {e}")))?
+}
+
 // ---- saved data sources ----
 
 #[tauri::command]
@@ -51,7 +61,8 @@ pub async fn list_connections(state: State<'_, AppState>) -> AppResult<Vec<Conne
 
 #[tauri::command]
 pub async fn secret_status(id: String, state: State<'_, AppState>) -> AppResult<SecretStatus> {
-    secrets::status(state.secrets.as_ref(), &id)
+    let store = state.secrets.clone();
+    blocking(move || secrets::status(store.as_ref(), &id)).await
 }
 
 /// Save a data source and its secrets. A blank `id` means a new data source.
@@ -66,7 +77,9 @@ pub async fn save_connection(
     if config.id.trim().is_empty() {
         config.id = uuid::Uuid::new_v4().to_string();
     }
-    secrets::save(state.secrets.as_ref(), &config.id, &secrets)?;
+    let store = state.secrets.clone();
+    let account = config.id.clone();
+    blocking(move || secrets::save(store.as_ref(), &account, &secrets)).await?;
     state.store.upsert(config.clone())?;
     Ok(config)
 }
@@ -90,7 +103,9 @@ pub async fn add_sqlite_file(
 #[tauri::command]
 pub async fn remove_connection(id: String, state: State<'_, AppState>) -> AppResult<()> {
     state.conns.remove(&id).await;
-    secrets::remove_all(state.secrets.as_ref(), &id)?;
+    let store = state.secrets.clone();
+    let account = id.clone();
+    blocking(move || secrets::remove_all(store.as_ref(), &account)).await?;
     state.store.remove(&id)
 }
 
@@ -102,7 +117,11 @@ pub async fn test_connection(
     secrets: Secrets,
     state: State<'_, AppState>,
 ) -> AppResult<TestResult> {
-    let (password, ssh) = secrets::resolve(state.secrets.as_ref(), &config.id, &secrets)?;
+    let (password, ssh) = {
+        let store = state.secrets.clone();
+        let (account, given) = (config.id.clone(), secrets);
+        blocking(move || secrets::resolve(store.as_ref(), &account, &given)).await?
+    };
     let outcome = state::test(&config, password.as_deref(), ssh.as_deref(), &state.dir).await?;
     Ok(TestResult {
         version: outcome.version,
@@ -125,7 +144,11 @@ pub async fn test_tunnel(
             "Fill in the host and port on the General tab first".into(),
         ));
     }
-    let (_, ssh) = secrets::resolve(state.secrets.as_ref(), &config.id, &secrets)?;
+    let (_, ssh) = {
+        let store = state.secrets.clone();
+        let (account, given) = (config.id.clone(), secrets);
+        blocking(move || secrets::resolve(store.as_ref(), &account, &given)).await?
+    };
     let t = tunnel::open(
         &config.ssh,
         &config.host,
@@ -148,7 +171,11 @@ pub async fn test_tunnel(
 #[tauri::command]
 pub async fn connect(id: String, state: State<'_, AppState>) -> AppResult<Opened> {
     let config = state.store.get(&id)?;
-    let (password, ssh) = secrets::resolve(state.secrets.as_ref(), &id, &Secrets::default())?;
+    let (password, ssh) = {
+        let store = state.secrets.clone();
+        let account = id.clone();
+        blocking(move || secrets::resolve(store.as_ref(), &account, &Secrets::default())).await?
+    };
     let conn = state::open(&config, password.as_deref(), ssh.as_deref(), &state.dir).await?;
     let schema = match conn.db.schema().await {
         Ok(schema) => schema,
@@ -806,7 +833,12 @@ pub struct FileInfo {
     pub guesses: Vec<Guess>,
 }
 
-fn read_csv(path: &str, delimiter: Option<&str>) -> AppResult<import::Parsed> {
+/// Read and parse a CSV on a blocking thread: a 64 MB file is a lot of disk and CPU.
+async fn read_csv(path: String, delimiter: Option<String>) -> AppResult<import::Parsed> {
+    blocking(move || read_csv_now(&path, delimiter.as_deref())).await
+}
+
+fn read_csv_now(path: &str, delimiter: Option<&str>) -> AppResult<import::Parsed> {
     let delimiter = match delimiter.filter(|d| !d.is_empty()) {
         None => None,
         Some("\\t") => Some('\t'),
@@ -831,7 +863,7 @@ fn read_csv(path: &str, delimiter: Option<&str>) -> AppResult<import::Parsed> {
 /// Look at a file before importing it: its columns, a few rows, the delimiter.
 #[tauri::command]
 pub async fn import_inspect(path: String, delimiter: Option<String>) -> AppResult<FileInfo> {
-    let parsed = read_csv(&path, delimiter.as_deref())?;
+    let parsed = read_csv(path, delimiter).await?;
     let guesses = (0..parsed.headers.len())
         .map(|i| {
             let values: Vec<&str> = parsed
@@ -880,7 +912,7 @@ async fn plan_import(
     if mappings.iter().all(|m| m.column.is_none()) {
         return Err(AppError::Invalid("Match at least one column".into()));
     }
-    let parsed = read_csv(path, delimiter)?;
+    let parsed = read_csv(path.to_string(), delimiter.map(str::to_string)).await?;
     let existing = conn.db.table_detail(schema, table).await?;
     let (mut edits, problems) = import::to_inserts(&parsed, mappings, options);
     let rows = parsed.rows.len();
@@ -1356,4 +1388,64 @@ pub async fn mongo_export(
             .map_err(|e| AppError::Invalid(e.to_string()))?;
     options.encoding = encoding;
     deliver(text, documents.len() as u64, &options, &to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file in a fresh folder whose name does not start with a dot, which the readers refuse.
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn csv_file(name: &str, bytes: &[u8]) -> (Scratch, String) {
+        let dir = std::env::temp_dir().join(format!("rp-cmd-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        (Scratch(dir), path.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn a_delimiter_must_be_one_character_and_a_backslash_t_means_tab() {
+        let (_d, path) = csv_file("a.csv", b"x\ty\n1\t2\n");
+        let tab = read_csv_now(&path, Some("\\t")).unwrap();
+        assert_eq!(tab.delimiter, '\t');
+        assert_eq!(tab.headers, ["x", "y"]);
+        // Blank means "work it out from the file".
+        assert_eq!(read_csv_now(&path, Some("")).unwrap().delimiter, '\t');
+        assert_eq!(read_csv_now(&path, None).unwrap().delimiter, '\t');
+        assert!(read_csv_now(&path, Some(";;")).is_err());
+        assert!(read_csv_now(&path, Some("é")).is_err());
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_data_file_is_refused_before_it_is_read() {
+        let (_d, path) = csv_file("key.pem", b"-----BEGIN PRIVATE KEY-----");
+        assert!(read_csv_now(&path, None).is_err());
+        assert!(read_csv_now("/definitely/not/here.csv", None).is_err());
+    }
+
+    #[tokio::test]
+    async fn blocking_runs_work_off_the_async_threads_and_passes_errors_on() {
+        let thread = blocking(|| Ok(std::thread::current().id())).await.unwrap();
+        assert_ne!(thread, std::thread::current().id());
+        let err = blocking::<()>(|| Err(AppError::Invalid("nope".into())))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("nope"));
+        let panicked = blocking::<()>(|| panic!("boom")).await;
+        assert!(panicked.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_csv_reader_runs_through_the_async_wrapper() {
+        let (_d, path) = csv_file("b.csv", "name\ncaf\u{e9}\n".as_bytes());
+        let parsed = read_csv(path, None).await.unwrap();
+        assert_eq!(parsed.rows, [["café"]]);
+    }
 }
