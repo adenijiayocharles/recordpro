@@ -204,7 +204,9 @@ pub async fn open(
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                let mut log = log.lock().unwrap();
+                let mut log = log
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if log.len() < 8192 {
                     log.push_str(&line);
                     log.push('\n');
@@ -218,7 +220,10 @@ pub async fn open(
         if let Some(status) = child.try_wait()? {
             // Let the reader finish what ssh wrote before it exited.
             tokio::time::sleep(Duration::from_millis(150)).await;
-            let text = log.lock().unwrap().clone();
+            let text = log
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
             return Err(AppError::Tunnel(describe_failure(&text, status.code())));
         }
         if TcpStream::connect(("127.0.0.1", local_port)).await.is_ok() {

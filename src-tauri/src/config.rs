@@ -278,10 +278,26 @@ pub fn valid_time_zone(tz: &str) -> bool {
 
 /// Secrets that go to the Keychain. `None` means "leave what is stored alone";
 /// an empty string means "remove it".
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct Secrets {
     pub password: Option<String>,
     pub ssh_secret: Option<String>,
+}
+
+/// Prints whether a secret is present, never what it is, so a stray `{:?}`
+/// cannot put a password in a log or an error.
+impl std::fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let shown = |s: &Option<String>| match s {
+            None => "unchanged",
+            Some(v) if v.is_empty() => "remove",
+            Some(_) => "***",
+        };
+        f.debug_struct("Secrets")
+            .field("password", &shown(&self.password))
+            .field("ssh_secret", &shown(&self.ssh_secret))
+            .finish()
+    }
 }
 
 /// Which secrets are stored, for the edit dialog. Never the values.
@@ -339,6 +355,20 @@ mod tests {
         assert!(c.validate().unwrap_err().contains("name"));
         let c = ConnectionConfig::sqlite("b".into(), "local".into(), "".into());
         assert_eq!(c.validate(), Err("Choose a database file".into()));
+    }
+
+    #[test]
+    fn secrets_never_print_their_values() {
+        let s = Secrets {
+            password: Some("hunter2".into()),
+            ssh_secret: Some("correct horse".into()),
+        };
+        let shown = format!("{s:?}");
+        assert!(
+            !shown.contains("hunter2") && !shown.contains("horse"),
+            "{shown}"
+        );
+        assert!(shown.contains("***"));
     }
 
     #[test]
