@@ -111,6 +111,24 @@ export const CARD_W = 240;
 export const CARD_HEAD = 34;
 export const ROW_H = 22;
 const GAP_X = 120;
+/** Width of one 12px monospace character. */
+export const CH = 7.2;
+
+/** The two text columns of a card: where the data type starts, and where the key tag starts after it. */
+export function columnWidths(rows: { name: string; data_type: string }[]): { nameW: number; typeW: number } {
+  return {
+    nameW: Math.max(...rows.map((r) => r.name.length), 4) * CH + 16,
+    typeW: Math.max(...rows.map((r) => r.data_type.length), 4) * CH + 16,
+  };
+}
+
+/** A card is as wide as its longest line: title, or name + type + key tag. Never narrower than CARD_W. */
+export function cardWidth(title: string, rows: { name: string; data_type: string }[]): number {
+  const { nameW, typeW } = columnWidths(rows);
+  const body = 16 + nameW + typeW + 2 * CH + 16; // the PK / FK / UQ tag fits after the type
+  const head = 16 + title.length * 7.8 + 16; // 13px bold monospace
+  return Math.ceil(Math.max(CARD_W, body, head));
+}
 const GAP_Y = 48;
 const MAX_ROWS = 12;
 
@@ -179,20 +197,24 @@ export function layoutDiagram(tables: TableInfo[], relations: ForeignKey[], uniq
   const cards: Card[] = [];
   let width = 0;
   let height = 0;
-  columns.forEach((col, ci) => {
+  let colX = 40;
+  columns.forEach((col) => {
     if (!col) return;
     let y = 40;
+    let colW = CARD_W;
     for (const t of col) {
       const ordered = [...t.columns].sort((a, b) => Number(b.primary_key) - Number(a.primary_key) || Number(b.foreign_key) - Number(a.foreign_key));
       // Keep every column an edge attaches to, whatever the cut.
       const needed = new Set(relations.filter((r) => r.from_table === t.name).flatMap((r) => r.from_columns).concat(relations.filter((r) => r.to_table === t.name).flatMap((r) => r.to_columns)));
       const shown = ordered.filter((c, i) => i < MAX_ROWS || needed.has(c.name));
       const h = CARD_HEAD + shown.length * ROW_H + 12;
+      const w = cardWidth(t.kind === "view" ? `${t.name} (view)` : t.name, shown);
+      colW = Math.max(colW, w);
       cards.push({
         name: t.name,
-        x: 40 + ci * (CARD_W + GAP_X),
+        x: colX,
         y,
-        w: CARD_W,
+        w,
         h,
         rows: shown.map((c) => ({ ...c, unique: !!uniques[t.name]?.has(c.name) })),
         hidden: t.columns.length - shown.length,
@@ -200,7 +222,9 @@ export function layoutDiagram(tables: TableInfo[], relations: ForeignKey[], uniq
       });
       y += h + GAP_Y;
     }
-    width = Math.max(width, 40 + ci * (CARD_W + GAP_X) + CARD_W + 40);
+    // Cards in a column share its left edge; the next column starts after the widest.
+    width = Math.max(width, colX + colW + 40);
+    colX += colW + GAP_X;
     height = Math.max(height, y);
   });
 

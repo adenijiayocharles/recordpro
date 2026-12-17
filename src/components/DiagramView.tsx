@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, errorMessage, type ForeignKey } from "../lib/api";
-import { CARD_HEAD, ROW_H, edgePath, layoutDiagram } from "../lib/schemaTools";
+import { CARD_HEAD, ROW_H, columnWidths, edgePath, layoutDiagram } from "../lib/schemaTools";
 import type { Conn, Status } from "../lib/types";
 
 interface Props {
@@ -14,7 +14,6 @@ interface Props {
 }
 
 const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5];
-const CH = 7.2; // width of one 12px monospace character
 const MONO = "JetBrains Mono, monospace";
 
 export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEditor }: Props) {
@@ -122,8 +121,7 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
               const isSel = c.name === selected;
               const dim = selected && !isSel && !related.has(c.name);
               // Columns line up inside a card: name, then type, then key tag.
-              const nameW = Math.max(...c.rows.map((r) => r.name.length), 4) * CH + 16;
-              const typeW = Math.max(...c.rows.map((r) => r.data_type.length), 4) * CH + 16;
+              const { nameW, typeW } = columnWidths(c.rows);
               const toggle = () => setSelected(isSel ? null : c.name);
               return (
                 <g

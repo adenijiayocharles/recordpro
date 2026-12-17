@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ForeignKey, PlanNode, TableInfo } from "./api";
-import { ddlHeader, edgePath, flattenPlan, formatBytes, formatMs, layoutDiagram, missingIndexHint, tokenize } from "./schemaTools";
+import { columnWidths, ddlHeader, edgePath, flattenPlan, formatBytes, formatMs, layoutDiagram, missingIndexHint, tokenize } from "./schemaTools";
 
 const col = (name: string, pk = false, fk = false) => ({ name, data_type: "int", not_null: false, primary_key: pk, foreign_key: fk });
 const table = (name: string, cols = [col("id", true)]): TableInfo => ({ name, kind: "table", columns: cols });
@@ -156,3 +156,33 @@ describe("missingIndexHint", () => {
     expect(missingIndexHint(node("Seq Scan", { detail: "on orders" }))).toBeNull();
   });
 });
+
+describe("diagram card width", () => {
+  const col = (name: string, data_type: string) => ({ name, data_type, not_null: false, primary_key: false, foreign_key: false });
+
+  it("grows so long names and types stay inside the box", () => {
+    const t = { name: "t", kind: "table" as const, columns: [col("a_very_long_column_name_indeed", "character varying(255)")] };
+    const w = layoutDiagram([t], []).cards[0].w;
+    const { nameW, typeW } = columnWidths(t.columns);
+    expect(w).toBeGreaterThanOrEqual(16 + nameW + typeW + 14.4); // room for the PK tag after the type
+    expect(w).toBeGreaterThan(240);
+  });
+
+  it("keeps the standard width for short names and gives a long title room", () => {
+    const short = { name: "t", kind: "table" as const, columns: [col("id", "int")] };
+    expect(layoutDiagram([short], []).cards[0].w).toBe(240);
+    const long = { name: "a_table_with_a_really_long_name_for_a_title", kind: "table" as const, columns: [col("id", "int")] };
+    expect(layoutDiagram([long], []).cards[0].w).toBeGreaterThan(240);
+  });
+
+  it("starts the next column after the widest card, so wide cards do not overlap it", () => {
+    const wide = { name: "wide", kind: "table" as const, columns: [col("x_long_column_name_here_please", "timestamp with time zone")] };
+    const child = { name: "child", kind: "table" as const, columns: [col("wide_id", "int")] };
+    const rel = [{ name: "fk", from_table: "child", from_columns: ["wide_id"], to_table: "wide", to_columns: ["x_long_column_name_here_please"] }];
+    const { cards } = layoutDiagram([wide, child], rel as never);
+    const w = cards.find((c) => c.name === "wide")!;
+    const c = cards.find((c) => c.name === "child")!;
+    expect(c.x).toBeGreaterThanOrEqual(w.x + w.w + 100);
+  });
+});
+
