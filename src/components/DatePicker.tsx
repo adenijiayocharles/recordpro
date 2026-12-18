@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useLayoutEffect, useState } from "react";
+import { forwardRef, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { dateText, monthGrid, splitPicked, type PickerKind } from "../lib/datePick";
 
@@ -31,27 +31,25 @@ export const DatePicker = forwardRef<HTMLDivElement, Props>(function DatePicker(
   const [view, setView] = useState({ y: Number(shown.slice(0, 4)), m: Number(shown.slice(5, 7)) - 1 });
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
 
+  // Sits under the cell and follows it when the grid scrolls (focusing the cell can itself
+  // scroll the grid, so closing on scroll would shut the picker the moment it opened).
   useLayoutEffect(() => {
     if (!anchor) return;
-    const r = anchor.getBoundingClientRect();
     const height = kind === "time" ? 120 : kind === "date" ? 290 : 330;
-    const top = r.bottom + 4 + height > window.innerHeight ? Math.max(4, r.top - height - 4) : r.bottom + 4;
-    setPos({ top, left: Math.max(4, Math.min(r.left, window.innerWidth - WIDTH - 4)) });
-  }, [anchor, kind]);
-
-  // Scrolling the grid moves the cell away from the picker, so it closes.
-  useEffect(() => {
-    const close = (e: Event) => {
-      if (e.target instanceof Node && typeof ref !== "function" && ref?.current?.contains(e.target)) return;
-      onClose();
+    const place = () => {
+      if (!anchor.isConnected) return onClose();
+      const r = anchor.getBoundingClientRect();
+      const top = r.bottom + 4 + height > window.innerHeight ? Math.max(4, r.top - height - 4) : r.bottom + 4;
+      setPos({ top, left: Math.max(4, Math.min(r.left, window.innerWidth - WIDTH - 4)) });
     };
-    window.addEventListener("scroll", close, true);
-    window.addEventListener("resize", onClose);
+    place();
+    window.addEventListener("scroll", place, true);
+    window.addEventListener("resize", place);
     return () => {
-      window.removeEventListener("scroll", close, true);
-      window.removeEventListener("resize", onClose);
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("resize", place);
     };
-  }, [onClose, ref]);
+  }, [anchor, kind, onClose]);
 
   const [hh, mm, ss] = time.split(":");
   const setTime = (h: string, m: string, s: string) => onChange(kind === "time" ? `${h}:${m}:${s}` : `${date || shown}T${h}:${m}:${s}`);
