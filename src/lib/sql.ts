@@ -1,4 +1,4 @@
-import type { Driver } from "./api";
+import type { Driver } from "@/lib/api";
 
 /** Splitting editor text into statements, so ⌘↵ runs the one under the caret. */
 

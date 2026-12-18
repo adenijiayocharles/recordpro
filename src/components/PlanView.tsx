@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
-import type { Plan } from "../lib/api";
-import { flattenPlan, formatMs, missingIndexHint } from "../lib/schemaTools";
-import { Icon } from "./Icon";
-import { Button } from "./ui";
+import type { Plan } from "@/lib/api";
+import { flattenPlan, formatMs, missingIndexHint } from "@/lib/schemaTools";
+import { Icon } from "@/components/Icon";
+import { Button } from "@/components/ui";
 
 const fmt = (n: number | null) => (n == null ? "—" : Math.round(n).toLocaleString("en-US"));
 const WARN = "M12 3 2 21h20zM12 10v5M12 18h.01";

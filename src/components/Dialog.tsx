@@ -1,6 +1,6 @@
 import { useId, type FormEvent, type ReactNode, type Ref } from "react";
-import { Icon, PATHS } from "./Icon";
-import { useEscape } from "../lib/useEscape";
+import { Icon, PATHS } from "@/components/Icon";
+import { useEscape } from "@/lib/useEscape";
 
 interface Props {
   /** The heading. Shown in the header and used as the dialog's accessible name. */

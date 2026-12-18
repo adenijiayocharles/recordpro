@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
-import { fromPickerValue, pickerKind, toPickerValue } from "../lib/datePick";
-import { DatePicker } from "./DatePicker";
+import { fromPickerValue, pickerKind, toPickerValue } from "@/lib/datePick";
+import { DatePicker } from "@/components/DatePicker";
 
 /** One cell's text box. Enter or leaving it keeps the value, Escape drops it. */
 export function CellEditor({ initial, dataType, typed, onCommit, onCancel }: { initial: string; dataType: string; typed?: string; onCommit: (text: string | null) => void; onCancel: () => void }) {

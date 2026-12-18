@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasNext, rangeText } from "./paging";
+import { hasNext, rangeText } from "@/lib/paging";
 
 const page = { skip: 0, count: 25, limit: 25, matched: 60, truncated: false };
 

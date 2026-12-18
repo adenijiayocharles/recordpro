@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
-import { Dialog } from "./Dialog";
-import { Button } from "./ui";
+import { Dialog } from "@/components/Dialog";
+import { Button } from "@/components/ui";
 
 interface Props {
   title: string;

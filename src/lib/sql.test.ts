@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasRefusedStartupWord, qualifiedName, quoteIdent, selectDistinct, selectTop, splitStatements, statementAt, unqualifiedTables } from "./sql";
+import { hasRefusedStartupWord, qualifiedName, quoteIdent, selectDistinct, selectTop, splitStatements, statementAt, unqualifiedTables } from "@/lib/sql";
 
 const texts = (sql: string) => splitStatements(sql).map((s) => sql.slice(s.from, s.to));
 

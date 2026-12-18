@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Dialog } from "./Dialog";
-import { ACTIONS, FIXED, bindingFor, bindingFromEvent, conflict, show, type ActionId } from "../lib/keymap";
-import { ACCENTS, DEFAULTS, getSettings, saveSettings, type Settings } from "../lib/settings";
-import { Button, Select, TextInput } from "./ui";
+import { Dialog } from "@/components/Dialog";
+import { ACTIONS, FIXED, bindingFor, bindingFromEvent, conflict, show, type ActionId } from "@/lib/keymap";
+import { ACCENTS, DEFAULTS, getSettings, saveSettings, type Settings } from "@/lib/settings";
+import { Button, Select, TextInput } from "@/components/ui";
 
 type Section = "appearance" | "editor" | "data" | "keymap" | "queries" | "drivers";
 const SECTIONS: { id: Section; label: string }[] = [

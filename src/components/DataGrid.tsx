@@ -1,12 +1,12 @@
-import { CellEditor } from "./CellEditor";
-import { cellColor, cellText } from "../lib/cellDisplay";
+import { CellEditor } from "@/components/CellEditor";
+import { cellColor, cellText } from "@/lib/cellDisplay";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { columnSizingFeature, createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Icon, PATHS } from "./Icon";
-import { useSettings } from "../lib/settings";
-import { KINDS, MIN_COLUMN_WIDTH, columnWidth, kindOf, type Kind } from "../lib/columnKind";
-import type { Cell, ColumnInfo, Sort } from "../lib/api";
+import { Icon, PATHS } from "@/components/Icon";
+import { useSettings } from "@/lib/settings";
+import { KINDS, MIN_COLUMN_WIDTH, columnWidth, kindOf, type Kind } from "@/lib/columnKind";
+import type { Cell, ColumnInfo, Sort } from "@/lib/api";
 
 const ROW_HEIGHTS = { compact: 24, normal: 29, tall: 36 } as const;
 const NUM_WIDTH = 64;

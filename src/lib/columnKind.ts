@@ -1,4 +1,4 @@
-import type { Cell } from "./api";
+import type { Cell } from "@/lib/api";
 
 export type Kind = "int" | "money" | "text" | "enum" | "email" | "geo" | "time";
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { RowEdit, Value } from "./api";
-import { addInsert, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, setDeleted, toggleDelete } from "./edits";
+import type { RowEdit, Value } from "@/lib/api";
+import { addInsert, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, setDeleted, toggleDelete } from "@/lib/edits";
 
 const key = (id: string): Value[] => [{ column: "id", value: id }];
 

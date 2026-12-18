@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
-import { api } from "./api";
-import { afterClose, afterDrop, tabConnId } from "./tabs";
-import type { Conn, Tab, TableViewMode } from "./types";
+import { api } from "@/lib/api";
+import { afterClose, afterDrop, tabConnId } from "@/lib/tabs";
+import type { Conn, Tab, TableViewMode } from "@/lib/types";
 
 const HISTORY_TAB: Tab = { key: "history", kind: "history", title: "History" };
 

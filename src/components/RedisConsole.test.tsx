@@ -2,14 +2,14 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Conn } from "../lib/types";
+import type { Conn } from "@/lib/types";
 
 const redisCommand = vi.fn();
-vi.mock("../lib/api", async () => {
-  const actual = await vi.importActual<typeof import("../lib/api")>("../lib/api");
+vi.mock("@/lib/api", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/api")>("@/lib/api");
   return { ...actual, api: { redisCommand: (...a: unknown[]) => redisCommand(...a) } };
 });
-import { RedisConsole } from "./RedisConsole";
+import { RedisConsole } from "@/components/RedisConsole";
 
 const conn = { id: "r1", config: { host: "localhost", port: 6379 } } as unknown as Conn;
 beforeEach(() => {

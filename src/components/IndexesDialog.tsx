@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { Dialog } from "./Dialog";
-import { api, errorMessage, type IndexInfo } from "../lib/api";
-import { describe } from "../lib/ejson";
-import { ConfirmDialog } from "./ConfirmDialog";
-import type { Conn } from "../lib/types";
-import { Button, TextInput } from "./ui";
+import { Dialog } from "@/components/Dialog";
+import { api, errorMessage, type IndexInfo } from "@/lib/api";
+import { describe } from "@/lib/ejson";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import type { Conn } from "@/lib/types";
+import { Button, TextInput } from "@/components/ui";
 
 interface Props {
   conn: Conn;

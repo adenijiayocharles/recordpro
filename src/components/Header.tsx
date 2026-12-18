@@ -1,8 +1,8 @@
-import { Icon, PATHS } from "./Icon";
-import { connDetail, type Conn } from "../lib/types";
-import { Button } from "./ui";
-import { bindingFor, show } from "../lib/keymap";
-import { useSettings } from "../lib/settings";
+import { Icon, PATHS } from "@/components/Icon";
+import { connDetail, type Conn } from "@/lib/types";
+import { Button } from "@/components/ui";
+import { bindingFor, show } from "@/lib/keymap";
+import { useSettings } from "@/lib/settings";
 
 export function Logo() {
   return (

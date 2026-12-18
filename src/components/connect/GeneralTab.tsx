@@ -1,6 +1,6 @@
-import type { ConnectionConfig } from "../../lib/api";
-import { Button, TextInput } from "../ui";
-import { SecretField, browseFile, num, type SecretState } from "./fields";
+import type { ConnectionConfig } from "@/lib/api";
+import { Button, TextInput } from "@/components/ui";
+import { SecretField, browseFile, num, type SecretState } from "@/components/connect/fields";
 
 function urlPreview(c: ConnectionConfig): string {
   if (c.driver === "sqlite") return `sqlite://${c.file ?? ""}`;

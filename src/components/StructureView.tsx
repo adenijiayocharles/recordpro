@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
-import { formatCount } from "../lib/format";
-import type { Change, ForeignKey, TableDetail } from "../lib/api";
-import { KINDS, kindOf } from "../lib/columnKind";
-import { formatBytes, tokenize } from "../lib/schemaTools";
-import { Icon, PATHS } from "./Icon";
-import { SqlPreview } from "./SqlPreview";
+import { formatCount } from "@/lib/format";
+import type { Change, ForeignKey, TableDetail } from "@/lib/api";
+import { KINDS, kindOf } from "@/lib/columnKind";
+import { formatBytes, tokenize } from "@/lib/schemaTools";
+import { Icon, PATHS } from "@/components/Icon";
+import { SqlPreview } from "@/components/SqlPreview";
 
 interface Props {
   table: string;

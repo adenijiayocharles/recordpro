@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { copyText } from "./clipboard";
-import { useFlash } from "./useFlash";
+import { copyText } from "@/lib/clipboard";
+import { useFlash } from "@/lib/useFlash";
 
 // Only the timeout is faked, so React's own scheduling keeps running.
 beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));

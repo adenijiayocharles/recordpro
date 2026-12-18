@@ -4,8 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
-vi.mock("../lib/api", async () => {
-  const actual = await vi.importActual<typeof import("../lib/api")>("../lib/api");
+vi.mock("@/lib/api", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/api")>("@/lib/api");
   return {
     ...actual,
     api: {
@@ -15,8 +15,8 @@ vi.mock("../lib/api", async () => {
     },
   };
 });
-import { ConnectDialog } from "./ConnectDialog";
-import { blankConfig } from "../lib/api";
+import { ConnectDialog } from "@/components/ConnectDialog";
+import { blankConfig } from "@/lib/api";
 
 afterEach(cleanup);
 

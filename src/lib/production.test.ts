@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { CANCELLED, guard, markProduction, setProductionAsker } from "./production";
+import { CANCELLED, guard, markProduction, setProductionAsker } from "@/lib/production";
 
 afterEach(() => {
   setProductionAsker(null);

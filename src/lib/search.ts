@@ -1,5 +1,5 @@
-import type { ConnectionConfig } from "./api";
-import type { Conn } from "./types";
+import type { ConnectionConfig } from "@/lib/api";
+import type { Conn } from "@/lib/types";
 
 export type SearchTab = "all" | "tables" | "columns" | "files" | "actions";
 export type SearchGroup = Exclude<SearchTab, "all">;

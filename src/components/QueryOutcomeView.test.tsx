@@ -2,12 +2,12 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ColumnInfo, QueryResult } from "../lib/api";
-import type { Outcome } from "../lib/queryOutcome";
-import { QueryOutcomeView } from "./QueryOutcomeView";
+import type { ColumnInfo, QueryResult } from "@/lib/api";
+import type { Outcome } from "@/lib/queryOutcome";
+import { QueryOutcomeView } from "@/components/QueryOutcomeView";
 
 // The grid is virtualized and measures its box, which jsdom cannot; it has its own tests.
-vi.mock("./DataGrid", () => ({ DataGrid: ({ rows }: { rows: unknown[] }) => <div data-testid="grid">{rows.length} rows</div> }));
+vi.mock("@/components/DataGrid", () => ({ DataGrid: ({ rows }: { rows: unknown[] }) => <div data-testid="grid">{rows.length} rows</div> }));
 
 afterEach(cleanup);
 

@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { Dialog } from "./Dialog";
-import { Button, TextInput } from "./ui";
-import type { FormField } from "../lib/redisEdits";
+import { Dialog } from "@/components/Dialog";
+import { Button, TextInput } from "@/components/ui";
+import type { FormField } from "@/lib/redisEdits";
 
 interface Props {
   title: string;

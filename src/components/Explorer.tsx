@@ -1,12 +1,12 @@
 import { useCallback, useMemo, useState } from "react";
-import { ContextMenu, type MenuItem } from "./ContextMenu";
-import { Icon, PATHS } from "./Icon";
-import { KINDS, kindOf } from "../lib/columnKind";
-import type { ColumnInfo, ConnectionConfig, SchemaInfo, TableInfo } from "../lib/api";
-import { qualifiedName, quoteIdent, selectDistinct, selectTop } from "../lib/sql";
-import { DRIVER_LABEL, connDetail, type Conn, type TableViewMode } from "../lib/types";
-import { TextInput } from "./ui";
-import { copyText } from "../lib/clipboard";
+import { ContextMenu, type MenuItem } from "@/components/ContextMenu";
+import { Icon, PATHS } from "@/components/Icon";
+import { KINDS, kindOf } from "@/lib/columnKind";
+import type { ColumnInfo, ConnectionConfig, SchemaInfo, TableInfo } from "@/lib/api";
+import { qualifiedName, quoteIdent, selectDistinct, selectTop } from "@/lib/sql";
+import { DRIVER_LABEL, connDetail, type Conn, type TableViewMode } from "@/lib/types";
+import { TextInput } from "@/components/ui";
+import { copyText } from "@/lib/clipboard";
 
 export interface ExplorerActions {
   onOpenTable: (conn: Conn, schema: string, table: string, view?: TableViewMode) => void;

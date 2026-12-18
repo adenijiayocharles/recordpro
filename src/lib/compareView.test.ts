@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ColumnInfo } from "./api";
-import { changeText, defaultKey, sharedColumns } from "./compareView";
+import type { ColumnInfo } from "@/lib/api";
+import { changeText, defaultKey, sharedColumns } from "@/lib/compareView";
 
 const col = (name: string, primary_key = false): ColumnInfo => ({ name, data_type: "text", not_null: false, primary_key, foreign_key: false });
 

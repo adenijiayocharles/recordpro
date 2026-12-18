@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { errorMessage } from "./api";
+import { errorMessage } from "@/lib/api";
 
 /**
  * Anything that fails outside a component's own handling (a promise nobody caught, an error in an

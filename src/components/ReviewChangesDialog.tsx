@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Dialog } from "./Dialog";
-import { errorMessage, type ApplyReport, type CurrentRow, type Planned } from "../lib/api";
-import { Icon } from "./Icon";
-import { SqlPreview } from "./SqlPreview";
-import type { Conn } from "../lib/types";
-import { Button } from "./ui";
+import { Dialog } from "@/components/Dialog";
+import { errorMessage, type ApplyReport, type CurrentRow, type Planned } from "@/lib/api";
+import { Icon } from "@/components/Icon";
+import { SqlPreview } from "@/components/SqlPreview";
+import type { Conn } from "@/lib/types";
+import { Button } from "@/components/ui";
 
 export interface Badge {
   text: string;

@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, errorMessage, type RedisEdit, type RedisKey, type RedisKeyDetail, type RedisKind } from "../lib/api";
-import { REDIS_KINDS, formatLength, formatTtl, kindColor, kindLabel, prettyText } from "../lib/redis";
-import { formatBytes } from "../lib/schemaTools";
-import { ConfirmDialog } from "./ConfirmDialog";
-import { Icon, PATHS } from "./Icon";
-import { RedisFormDialog } from "./RedisFormDialog";
-import { RedisConsole } from "./RedisConsole";
-import { entryEdit, entryFields, removeEdit } from "../lib/redisEdits";
-import type { Conn, Status } from "../lib/types";
-import { Button, TextInput } from "./ui";
+import { api, errorMessage, type RedisEdit, type RedisKey, type RedisKeyDetail, type RedisKind } from "@/lib/api";
+import { REDIS_KINDS, formatLength, formatTtl, kindColor, kindLabel, prettyText } from "@/lib/redis";
+import { formatBytes } from "@/lib/schemaTools";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { Icon, PATHS } from "@/components/Icon";
+import { RedisFormDialog } from "@/components/RedisFormDialog";
+import { RedisConsole } from "@/components/RedisConsole";
+import { entryEdit, entryFields, removeEdit } from "@/lib/redisEdits";
+import type { Conn, Status } from "@/lib/types";
+import { Button, TextInput } from "@/components/ui";
 
 interface Props {
   conn: Conn;

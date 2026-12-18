@@ -1,4 +1,4 @@
-import { formatCount } from "./format";
+import { formatCount } from "@/lib/format";
 // Page arithmetic for MongoDB finds and console results. A page can come back shorter than asked
 // for (large documents are cut off), so the next page starts after what really
 // arrived, and earlier starts are remembered for going back.

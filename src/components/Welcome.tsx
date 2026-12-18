@@ -1,8 +1,8 @@
-import { Icon, PATHS } from "./Icon";
-import { Logo } from "./Header";
-import type { ConnectionConfig } from "../lib/api";
-import { DRIVER_LABEL, connDetail } from "../lib/types";
-import { Button } from "./ui";
+import { Icon, PATHS } from "@/components/Icon";
+import { Logo } from "@/components/Header";
+import type { ConnectionConfig } from "@/lib/api";
+import { DRIVER_LABEL, connDetail } from "@/lib/types";
+import { Button } from "@/components/ui";
 
 interface Props {
   saved: ConnectionConfig[];

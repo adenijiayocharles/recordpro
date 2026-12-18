@@ -1,6 +1,6 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { Icon, PATHS } from "../Icon";
-import { Button, TextInput } from "../ui";
+import { Icon, PATHS } from "@/components/Icon";
+import { Button, TextInput } from "@/components/ui";
 
 export type Test = { state: "idle" } | { state: "running" } | { state: "ok"; text: string } | { state: "fail"; text: string };
 

@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { Dialog } from "./Dialog";
-import type { Change } from "../lib/api";
-import { Button, TextInput } from "./ui";
+import { Dialog } from "@/components/Dialog";
+import type { Change } from "@/lib/api";
+import { Button, TextInput } from "@/components/ui";
 
 interface Props {
   mode: "rename" | "type";

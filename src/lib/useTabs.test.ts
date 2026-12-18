@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Conn } from "./types";
+import type { Conn } from "@/lib/types";
 
 const endSession = vi.fn(() => Promise.resolve());
-vi.mock("./api", () => ({ api: { endSession: (...a: unknown[]) => (endSession as (...x: unknown[]) => Promise<void>)(...a) } }));
-import { useTabs } from "./useTabs";
+vi.mock("@/lib/api", () => ({ api: { endSession: (...a: unknown[]) => (endSession as (...x: unknown[]) => Promise<void>)(...a) } }));
+import { useTabs } from "@/lib/useTabs";
 
 const conn = { id: "c1" } as Conn;
 beforeEach(() => endSession.mockClear());

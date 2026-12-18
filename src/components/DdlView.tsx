@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { useLoad } from "../lib/useLoad";
-import { api, type DdlOptions } from "../lib/api";
-import { ddlHeader, tokenize } from "../lib/schemaTools";
-import type { Conn } from "../lib/types";
-import { Select } from "./ui";
+import { useLoad } from "@/lib/useLoad";
+import { api, type DdlOptions } from "@/lib/api";
+import { ddlHeader, tokenize } from "@/lib/schemaTools";
+import type { Conn } from "@/lib/types";
+import { Select } from "@/components/ui";
 
 interface Props {
   conn: Conn;

@@ -1,4 +1,4 @@
-import type { ColumnInfo, ForeignKey, PlanNode, TableInfo } from "./api";
+import type { ColumnInfo, ForeignKey, PlanNode, TableInfo } from "@/lib/api";
 
 /**
  * The `-- schema.table · generated today HH:MM` line. Names are database

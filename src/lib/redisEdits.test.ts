@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { entryEdit, entryFields, removeEdit } from "./redisEdits";
+import { entryEdit, entryFields, removeEdit } from "@/lib/redisEdits";
 
 describe("entryEdit", () => {
   it("turns each kind's form into the change the backend takes", () => {

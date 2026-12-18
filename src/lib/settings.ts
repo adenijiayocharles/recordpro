@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { ACTIONS, normalize, validBinding, type ActionId } from "./keymap";
+import { ACTIONS, normalize, validBinding, type ActionId } from "@/lib/keymap";
 
 /** Preferences that change how the app looks and behaves. Nothing secret lives here. */
 export interface Settings {

@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { copyText } from "../lib/clipboard";
-import { DocumentFields } from "./DocumentFields";
-import { api, errorMessage, type AggregateResult, type FindResult } from "../lib/api";
-import { describe, documentKey, fieldNames, idText, pretty, shellTokens, summary } from "../lib/ejson";
-import { hasNext, rangeText, type PageInfo } from "../lib/paging";
-import { CollectionExportDialog } from "./CollectionExportDialog";
-import { ConfirmDialog } from "./ConfirmDialog";
-import { DocumentDialog } from "./DocumentDialog";
-import { Icon, PATHS } from "./Icon";
-import { IndexesDialog } from "./IndexesDialog";
-import type { Conn, Status } from "../lib/types";
-import { Button, TextInput } from "./ui";
+import { copyText } from "@/lib/clipboard";
+import { DocumentFields } from "@/components/DocumentFields";
+import { api, errorMessage, type AggregateResult, type FindResult } from "@/lib/api";
+import { describe, documentKey, fieldNames, idText, pretty, shellTokens, summary } from "@/lib/ejson";
+import { hasNext, rangeText, type PageInfo } from "@/lib/paging";
+import { CollectionExportDialog } from "@/components/CollectionExportDialog";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { DocumentDialog } from "@/components/DocumentDialog";
+import { Icon, PATHS } from "@/components/Icon";
+import { IndexesDialog } from "@/components/IndexesDialog";
+import type { Conn, Status } from "@/lib/types";
+import { Button, TextInput } from "@/components/ui";
 
 type View = "tree" | "table" | "json";
 

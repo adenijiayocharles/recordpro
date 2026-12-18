@@ -1,4 +1,4 @@
-import type { Conn, Status } from "../lib/types";
+import type { Conn, Status } from "@/lib/types";
 
 export function StatusBar({ conn, status }: { conn: Conn | null; status: Status }) {
   return (

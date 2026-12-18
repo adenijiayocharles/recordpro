@@ -1,6 +1,6 @@
 import { forwardRef, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { dateText, monthGrid, splitPicked, type PickerKind } from "../lib/datePick";
+import { dateText, monthGrid, splitPicked, type PickerKind } from "@/lib/datePick";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];

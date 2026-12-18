@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { api, errorMessage } from "../lib/api";
-import type { Conn } from "../lib/types";
-import { ConfirmDialog } from "./ConfirmDialog";
+import { api, errorMessage } from "@/lib/api";
+import type { Conn } from "@/lib/types";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 
 const MAX_LINES = 200;
 

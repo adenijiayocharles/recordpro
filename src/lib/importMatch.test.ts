@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ColumnInfo, FileInfo } from "./api";
-import { autoMatch, normalize, statusOf } from "./importMatch";
+import type { ColumnInfo, FileInfo } from "@/lib/api";
+import { autoMatch, normalize, statusOf } from "@/lib/importMatch";
 
 const col = (name: string, data_type: string): ColumnInfo => ({ name, data_type, primary_key: false, foreign_key: false }) as ColumnInfo;
 const info = (headers: string[], guesses: FileInfo["guesses"]): FileInfo => ({ headers, sample: [], total_rows: 1, delimiter: ",", encoding: "UTF-8", guesses });

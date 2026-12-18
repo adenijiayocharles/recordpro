@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { useLoad } from "../lib/useLoad";
-import { formatCount } from "../lib/format";
-import { api, } from "../lib/api";
-import { CARD_HEAD, ROW_H, columnWidths, layoutDiagram, pathThrough, routeAll, verticalSegments } from "../lib/schemaTools";
-import type { Conn, Status } from "../lib/types";
-import { Button } from "./ui";
+import { useLoad } from "@/lib/useLoad";
+import { formatCount } from "@/lib/format";
+import { api, } from "@/lib/api";
+import { CARD_HEAD, ROW_H, columnWidths, layoutDiagram, pathThrough, routeAll, verticalSegments } from "@/lib/schemaTools";
+import type { Conn, Status } from "@/lib/types";
+import { Button } from "@/components/ui";
 
 interface Props {
   conn: Conn;

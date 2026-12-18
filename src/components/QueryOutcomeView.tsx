@@ -1,9 +1,9 @@
-import type { ColumnInfo } from "../lib/api";
-import { formatCount } from "../lib/format";
-import type { Outcome } from "../lib/queryOutcome";
-import { DataGrid } from "./DataGrid";
-import { Icon, PATHS } from "./Icon";
-import { Button } from "./ui";
+import type { ColumnInfo } from "@/lib/api";
+import { formatCount } from "@/lib/format";
+import type { Outcome } from "@/lib/queryOutcome";
+import { DataGrid } from "@/components/DataGrid";
+import { Icon, PATHS } from "@/components/Icon";
+import { Button } from "@/components/ui";
 
 interface Props {
   outcome: Outcome;

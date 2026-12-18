@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ForeignKey, PlanNode, TableInfo } from "./api";
-import { columnWidths, ddlHeader, edgePath, edgeRoute, pathThrough, routeAll, verticalSegments, flattenPlan, formatBytes, formatMs, layoutDiagram, missingIndexHint, tokenize } from "./schemaTools";
+import type { ForeignKey, PlanNode, TableInfo } from "@/lib/api";
+import { columnWidths, ddlHeader, edgePath, edgeRoute, pathThrough, routeAll, verticalSegments, flattenPlan, formatBytes, formatMs, layoutDiagram, missingIndexHint, tokenize } from "@/lib/schemaTools";
 
 const col = (name: string, pk = false, fk = false) => ({ name, data_type: "int", not_null: false, primary_key: pk, foreign_key: fk });
 const table = (name: string, cols = [col("id", true)]): TableInfo => ({ name, kind: "table", columns: cols });

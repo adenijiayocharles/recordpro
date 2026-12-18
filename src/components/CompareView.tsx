@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { formatCount } from "../lib/format";
-import { api, errorMessage, type ColumnInfo, type CompareResult } from "../lib/api";
-import { changeText, defaultKey, sharedColumns } from "../lib/compareView";
-import type { Conn, Status } from "../lib/types";
-import { Icon, PATHS } from "./Icon";
-import { Button, Select } from "./ui";
-import { copyText } from "../lib/clipboard";
-import { useFlash } from "../lib/useFlash";
+import { formatCount } from "@/lib/format";
+import { api, errorMessage, type ColumnInfo, type CompareResult } from "@/lib/api";
+import { changeText, defaultKey, sharedColumns } from "@/lib/compareView";
+import type { Conn, Status } from "@/lib/types";
+import { Icon, PATHS } from "@/components/Icon";
+import { Button, Select } from "@/components/ui";
+import { copyText } from "@/lib/clipboard";
+import { useFlash } from "@/lib/useFlash";
 
 interface Props {
   conns: Conn[];

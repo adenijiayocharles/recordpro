@@ -1,6 +1,6 @@
-import type { ConnectionConfig } from "../../lib/api";
-import { TextInput } from "../ui";
-import { num } from "./fields";
+import type { ConnectionConfig } from "@/lib/api";
+import { TextInput } from "@/components/ui";
+import { num } from "@/components/connect/fields";
 
 interface Props {
   cfg: ConnectionConfig;

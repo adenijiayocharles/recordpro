@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nextTabIndex } from "./modalFocus";
+import { nextTabIndex } from "@/lib/modalFocus";
 
 describe("nextTabIndex", () => {
   it("wraps forwards and backwards", () => {

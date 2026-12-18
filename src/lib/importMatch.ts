@@ -1,4 +1,4 @@
-import type { ColumnInfo, DateFormat, FileInfo } from "./api";
+import type { ColumnInfo, DateFormat, FileInfo } from "@/lib/api";
 
 /** `Country Code`, `country_code` and `COUNTRY-CODE` are the same name. */
 export const normalize = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]/g, "");

@@ -1,8 +1,8 @@
-import { ConfirmDialog } from "./ConfirmDialog";
-import { Dialog } from "./Dialog";
-import { hasRefusedStartupWord, unqualifiedTables } from "../lib/sql";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { Dialog } from "@/components/Dialog";
+import { hasRefusedStartupWord, unqualifiedTables } from "@/lib/sql";
 import { useEffect, useRef, useState } from "react";
-import { Icon, PATHS } from "./Icon";
+import { Icon, PATHS } from "@/components/Icon";
 import {
   api,
   blankConfig,
@@ -10,14 +10,14 @@ import {
   type ConnectionConfig,
   type Driver,
   type Secrets,
-} from "../lib/api";
-import { DRIVER_LABEL } from "../lib/types";
-import { Button } from "./ui";
-import { AdvancedTab } from "./connect/AdvancedTab";
-import { GeneralTab } from "./connect/GeneralTab";
-import { SshTab } from "./connect/SshTab";
-import { SslTab } from "./connect/SslTab";
-import { TestResult, type Test } from "./connect/fields";
+} from "@/lib/api";
+import { DRIVER_LABEL } from "@/lib/types";
+import { Button } from "@/components/ui";
+import { AdvancedTab } from "@/components/connect/AdvancedTab";
+import { GeneralTab } from "@/components/connect/GeneralTab";
+import { SshTab } from "@/components/connect/SshTab";
+import { SslTab } from "@/components/connect/SslTab";
+import { TestResult, type Test } from "@/components/connect/fields";
 
 const DRIVERS = [
   { id: "postgres", name: "PostgreSQL", sub: "Relational", path: PATHS.table, color: "var(--k-7aa2f7)" },

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { Dialog } from "./Dialog";
-import { api, errorMessage, type AddIndex, type Change } from "../lib/api";
-import { INDEX_METHODS, columnsAfter, defaultIndexName } from "../lib/changes";
-import { SqlPreview } from "./SqlPreview";
-import type { Conn } from "../lib/types";
-import { Button, Select, TextInput } from "./ui";
+import { Dialog } from "@/components/Dialog";
+import { api, errorMessage, type AddIndex, type Change } from "@/lib/api";
+import { INDEX_METHODS, columnsAfter, defaultIndexName } from "@/lib/changes";
+import { SqlPreview } from "@/components/SqlPreview";
+import type { Conn } from "@/lib/types";
+import { Button, Select, TextInput } from "@/components/ui";
 
 interface Props {
   conn: Conn;

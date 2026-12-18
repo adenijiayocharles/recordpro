@@ -1,4 +1,4 @@
-import type { RedisKind } from "./api";
+import type { RedisKind } from "@/lib/api";
 
 export const REDIS_KINDS: RedisKind[] = ["string", "hash", "list", "set", "zset"];
 

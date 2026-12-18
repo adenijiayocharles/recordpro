@@ -1,5 +1,5 @@
 import { describe as suite, expect, it } from "vitest";
-import { describe, documentKey, documentProblem, fieldNames, idText, pretty, shellTokens, summary } from "./ejson";
+import { describe, documentKey, documentProblem, fieldNames, idText, pretty, shellTokens, summary } from "@/lib/ejson";
 
 const doc = {
   _id: { $oid: "6571a3c9e1b2f4a8d9c01a21" },

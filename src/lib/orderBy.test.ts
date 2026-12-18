@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatOrderBy, parseOrderBy } from "./orderBy";
+import { formatOrderBy, parseOrderBy } from "@/lib/orderBy";
 
 const cols = ["id", "Name", "order date"];
 

@@ -1,4 +1,4 @@
-import type { ColumnInfo, QueryError, QueryResult } from "./api";
+import type { ColumnInfo, QueryError, QueryResult } from "@/lib/api";
 
 /** What the results pane shows: nothing yet, a run in progress, rows or a message, or an error. */
 export type Outcome =

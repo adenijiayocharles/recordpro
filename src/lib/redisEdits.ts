@@ -1,4 +1,4 @@
-import type { RedisEdit } from "./api";
+import type { RedisEdit } from "@/lib/api";
 
 /** A field of the add/change form. */
 export interface FormField {

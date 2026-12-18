@@ -1,7 +1,7 @@
-import type { Cell, ColumnInfo } from "./api";
-import { convertZone, cutText, formatBinary, formatBool, formatDateTime, formatNumber } from "./format";
-import type { Kind } from "./columnKind";
-import type { Settings } from "./settings";
+import type { Cell, ColumnInfo } from "@/lib/api";
+import { convertZone, cutText, formatBinary, formatBool, formatDateTime, formatNumber } from "@/lib/format";
+import type { Kind } from "@/lib/columnKind";
+import type { Settings } from "@/lib/settings";
 
 /** The text a cell shows. Only display changes: edits, exports and the tooltip use the real value. */
 export function cellText(value: Cell, kind: Kind, info: ColumnInfo, s: Settings): string {

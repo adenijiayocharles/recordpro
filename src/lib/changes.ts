@@ -1,4 +1,4 @@
-import type { Change, Driver } from "./api";
+import type { Change, Driver } from "@/lib/api";
 
 export const TYPE_SUGGESTIONS: Record<Driver, string[]> = {
   postgres: ["timestamptz", "text", "varchar(255)", "bigint", "integer", "numeric(10,2)", "boolean", "uuid", "jsonb"],

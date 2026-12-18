@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { formatCount } from "../lib/format";
-import { api, errorMessage, type HistoryEntry } from "../lib/api";
-import type { Conn } from "../lib/types";
-import { Button, TextInput } from "./ui";
+import { formatCount } from "@/lib/format";
+import { api, errorMessage, type HistoryEntry } from "@/lib/api";
+import type { Conn } from "@/lib/types";
+import { Button, TextInput } from "@/components/ui";
 
 interface Props {
   conns: Conn[];

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { autocompletion, completionKeymap, type Completion, type CompletionContext } from "@codemirror/autocomplete";
 import { EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap, placeholder as placeholderExt } from "@codemirror/view";
-import type { ColumnInfo } from "../lib/api";
+import type { ColumnInfo } from "@/lib/api";
 
 const WORDS = ["AND", "OR", "NOT", "IN", "LIKE", "ILIKE", "BETWEEN", "IS NULL", "IS NOT NULL", "TRUE", "FALSE", "NULL", "EXISTS", "CASE", "WHEN", "THEN", "ELSE", "END", "LOWER(", "UPPER(", "LENGTH(", "COALESCE(", "ABS(", "COUNT("];
 

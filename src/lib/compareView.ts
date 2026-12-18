@@ -1,4 +1,4 @@
-import type { ColumnInfo } from "./api";
+import type { ColumnInfo } from "@/lib/api";
 
 /** Column names in both tables, in the first table's order, matched without regard to case. */
 export function sharedColumns(left: ColumnInfo[], right: ColumnInfo[]): ColumnInfo[] {

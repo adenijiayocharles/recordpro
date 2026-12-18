@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { cellColor, cellText } from "./cellDisplay";
-import { DEFAULTS } from "./settings";
-import type { ColumnInfo } from "./api";
+import { cellColor, cellText } from "@/lib/cellDisplay";
+import { DEFAULTS } from "@/lib/settings";
+import type { ColumnInfo } from "@/lib/api";
 
 const col = (over: Partial<ColumnInfo>): ColumnInfo => ({ name: "c", data_type: "TEXT", nullable: true, primary_key: false, ...over }) as ColumnInfo;
 

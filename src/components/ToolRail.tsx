@@ -1,4 +1,4 @@
-import { Icon, PATHS } from "./Icon";
+import { Icon, PATHS } from "@/components/Icon";
 
 interface Props {
   historyActive: boolean;

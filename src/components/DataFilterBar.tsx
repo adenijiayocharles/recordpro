@@ -1,7 +1,7 @@
-import type { ColumnInfo } from "../lib/api";
-import { formatCount } from "../lib/format";
-import { ConditionInput } from "./ConditionInput";
-import { Button } from "./ui";
+import type { ColumnInfo } from "@/lib/api";
+import { formatCount } from "@/lib/format";
+import { ConditionInput } from "@/components/ConditionInput";
+import { Button } from "@/components/ui";
 
 interface Props {
   columns: ColumnInfo[];

@@ -1,6 +1,6 @@
-import type { ConnectionConfig, SslMode } from "../../lib/api";
-import { Select } from "../ui";
-import { FileField } from "./fields";
+import type { ConnectionConfig, SslMode } from "@/lib/api";
+import { Select } from "@/components/ui";
+import { FileField } from "@/components/connect/fields";
 
 const SSL_MODES: { id: SslMode; label: string }[] = [
   { id: "verify-full", label: "verify-full (check the certificate and host name)" },

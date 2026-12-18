@@ -1,16 +1,16 @@
 import { lazy, Suspense, type ReactNode } from "react";
-import { ErrorBoundary } from "./ErrorBoundary";
-import { HistoryView } from "./HistoryView";
-import { TableView } from "./TableView";
-import type { HistoryEntry } from "../lib/api";
-import type { Conn, Status, Tab, TableViewMode } from "../lib/types";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { HistoryView } from "@/components/HistoryView";
+import { TableView } from "@/components/TableView";
+import type { HistoryEntry } from "@/lib/api";
+import type { Conn, Status, Tab, TableViewMode } from "@/lib/types";
 
 // Screens that are not needed to start working load when they are first opened.
-const ConsoleView = lazy(() => import("./ConsoleView").then((m) => ({ default: m.ConsoleView })));
-const CompareView = lazy(() => import("./CompareView").then((m) => ({ default: m.CompareView })));
-const RedisView = lazy(() => import("./RedisView").then((m) => ({ default: m.RedisView })));
-const CollectionView = lazy(() => import("./CollectionView").then((m) => ({ default: m.CollectionView })));
-const DiagramView = lazy(() => import("./DiagramView").then((m) => ({ default: m.DiagramView })));
+const ConsoleView = lazy(() => import("@/components/ConsoleView").then((m) => ({ default: m.ConsoleView })));
+const CompareView = lazy(() => import("@/components/CompareView").then((m) => ({ default: m.CompareView })));
+const RedisView = lazy(() => import("@/components/RedisView").then((m) => ({ default: m.RedisView })));
+const CollectionView = lazy(() => import("@/components/CollectionView").then((m) => ({ default: m.CollectionView })));
+const DiagramView = lazy(() => import("@/components/DiagramView").then((m) => ({ default: m.DiagramView })));
 
 const noop = () => undefined;
 

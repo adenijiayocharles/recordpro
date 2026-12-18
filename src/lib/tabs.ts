@@ -1,4 +1,4 @@
-import type { Tab } from "./types";
+import type { Tab } from "@/lib/types";
 
 /** The data source a tab belongs to. History and compare tabs belong to none. */
 export function tabConnId(tab: Tab | null | undefined): string | null {

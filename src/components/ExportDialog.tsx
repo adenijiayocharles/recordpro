@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { formatCount } from "../lib/format";
-import { Dialog } from "./Dialog";
+import { formatCount } from "@/lib/format";
+import { Dialog } from "@/components/Dialog";
 import { save } from "@tauri-apps/plugin-dialog";
-import { api, errorMessage, type Cell, type Destination, type ExportFormat, type ExportOptions, type ExportOutcome } from "../lib/api";
-import type { Conn } from "../lib/types";
-import { Button, Select, TextInput } from "./ui";
+import { api, errorMessage, type Cell, type Destination, type ExportFormat, type ExportOptions, type ExportOutcome } from "@/lib/api";
+import type { Conn } from "@/lib/types";
+import { Button, Select, TextInput } from "@/components/ui";
 
 export type ExportSource =
   | { kind: "table"; schema: string; table: string; columns: string[] }

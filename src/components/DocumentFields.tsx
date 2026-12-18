@@ -1,5 +1,5 @@
-import { describe } from "../lib/ejson";
-import { Icon, PATHS } from "./Icon";
+import { describe } from "@/lib/ejson";
+import { Icon, PATHS } from "@/components/Icon";
 
 /** The fields of one document as a tree: nested objects and arrays open and close, and each value is coloured by its type. */
 export function DocumentFields({ value, depth, path, open, onToggle }: { value: unknown; depth: number; path: string; open: Set<string>; onToggle: (path: string) => void }) {

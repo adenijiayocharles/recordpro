@@ -1,4 +1,4 @@
-import { tokenize } from "../lib/schemaTools";
+import { tokenize } from "@/lib/schemaTools";
 
 interface Props {
   statements: string[];

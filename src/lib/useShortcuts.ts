@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { getSettings } from "./settings";
-import { bindingFor, matches } from "./keymap";
+import { getSettings } from "@/lib/settings";
+import { bindingFor, matches } from "@/lib/keymap";
 
 export interface ShortcutActions {
   search: () => void;

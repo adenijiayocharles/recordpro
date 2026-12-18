@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bindingFromEvent, bindingFor, conflict, matches, normalize, show, validBinding } from "./keymap";
+import { bindingFromEvent, bindingFor, conflict, matches, normalize, show, validBinding } from "@/lib/keymap";
 
 const ev = (key: string, o: Partial<KeyboardEvent> = {}) => ({ key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...o });
 

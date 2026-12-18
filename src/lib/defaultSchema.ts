@@ -1,4 +1,4 @@
-import type { Schema, SchemaInfo } from "./api";
+import type { Schema, SchemaInfo } from "@/lib/api";
 
 /** The schema unqualified names resolve to: the database itself (MySQL), then public, then main. */
 export function defaultSchema(schema: Schema): SchemaInfo | undefined {

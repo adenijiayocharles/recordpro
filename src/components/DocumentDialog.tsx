@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Dialog } from "./Dialog";
-import { errorMessage } from "../lib/api";
-import { documentProblem } from "../lib/ejson";
-import { Button } from "./ui";
+import { Dialog } from "@/components/Dialog";
+import { errorMessage } from "@/lib/api";
+import { documentProblem } from "@/lib/ejson";
+import { Button } from "@/components/ui";
 
 interface Props {
   title: string;

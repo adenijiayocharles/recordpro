@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULTS, sanitize } from "./settings";
+import { DEFAULTS, sanitize } from "@/lib/settings";
 
 describe("sanitize", () => {
   it("gives the defaults for nothing or nonsense", () => {

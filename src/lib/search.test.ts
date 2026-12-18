@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { ConnectionConfig } from "./api";
-import { buildIndex, matchItem, pieces, search, type Item } from "./search";
-import type { Conn } from "./types";
+import type { ConnectionConfig } from "@/lib/api";
+import { buildIndex, matchItem, pieces, search, type Item } from "@/lib/search";
+import type { Conn } from "@/lib/types";
 
 const col = (name: string, data_type = "int") => ({ name, data_type, not_null: false, primary_key: false, foreign_key: false, default_value: null });
 const config = { id: "c1", name: "shop", driver: "sqlite", file: "/data/shop.db" } as unknown as ConnectionConfig;

@@ -1,9 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Icon, PATHS } from "./Icon";
-import { KINDS, kindOf } from "../lib/columnKind";
-import { SEARCH_TABS, buildIndex, pieces, search, type Hit, type SearchGroup, type SearchTab, type Target } from "../lib/search";
-import type { ConnectionConfig } from "../lib/api";
-import type { Conn } from "../lib/types";
+import { Icon, PATHS } from "@/components/Icon";
+import { KINDS, kindOf } from "@/lib/columnKind";
+import { SEARCH_TABS, buildIndex, pieces, search, type Hit, type SearchGroup, type SearchTab, type Target } from "@/lib/search";
+import type { ConnectionConfig } from "@/lib/api";
+import type { Conn } from "@/lib/types";
 
 interface Props {
   conns: Conn[];

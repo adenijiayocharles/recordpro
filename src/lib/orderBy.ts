@@ -1,4 +1,4 @@
-import type { Sort } from "./api";
+import type { Sort } from "@/lib/api";
 
 export type OrderParse = { ok: true; sort: Sort | null } | { ok: false; error: string };
 

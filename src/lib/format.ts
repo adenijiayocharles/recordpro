@@ -1,5 +1,5 @@
-import type { Cell } from "./api";
-import type { Settings } from "./settings";
+import type { Cell } from "@/lib/api";
+import type { Settings } from "@/lib/settings";
 
 const PLAIN_NUMBER = /^(-?)(\d+)(?:\.(\d+))?$/;
 

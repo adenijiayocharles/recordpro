@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { convertZone, cutText, formatCount, formatBinary, formatBool, formatDateTime, formatNumber } from "./format";
+import { convertZone, cutText, formatCount, formatBinary, formatBool, formatDateTime, formatNumber } from "@/lib/format";
 
 describe("formatNumber", () => {
   it("groups in each style", () => {

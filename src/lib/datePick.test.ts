@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fromPickerValue, monthGrid, pickerKind, splitPicked, toPickerValue } from "./datePick";
+import { fromPickerValue, monthGrid, pickerKind, splitPicked, toPickerValue } from "@/lib/datePick";
 
 describe("datePick", () => {
   it("chooses a picker from the declared type", () => {

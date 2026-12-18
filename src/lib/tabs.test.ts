@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { afterClose, afterDrop, neighbours, tabConnId } from "./tabs";
-import type { Tab } from "./types";
+import { afterClose, afterDrop, neighbours, tabConnId } from "@/lib/tabs";
+import type { Tab } from "@/lib/types";
 
 const table = (key: string, connId = "a"): Tab => ({ key, kind: "table", connId, schema: "main", table: key, title: key, view: "data" });
 const history: Tab = { key: "history", kind: "history", title: "History" };

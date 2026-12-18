@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { errorMessage } from "./api";
+import { errorMessage } from "@/lib/api";
 
 export interface Loaded<T> {
   /** The last result. It stays while the next one loads, so a screen does not flash empty. */

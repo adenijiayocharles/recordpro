@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { formatCount } from "../lib/format";
-import { Dialog } from "./Dialog";
+import { formatCount } from "@/lib/format";
+import { Dialog } from "@/components/Dialog";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, errorMessage, type ColumnMapping, type DateFormat, type FileInfo, type ImportSample } from "../lib/api";
-import { autoMatch, statusOf, type Row } from "../lib/importMatch";
-import { SqlPreview } from "./SqlPreview";
-import type { Conn } from "../lib/types";
-import { Button, Select, TextInput } from "./ui";
+import { api, errorMessage, type ColumnMapping, type DateFormat, type FileInfo, type ImportSample } from "@/lib/api";
+import { autoMatch, statusOf, type Row } from "@/lib/importMatch";
+import { SqlPreview } from "@/components/SqlPreview";
+import type { Conn } from "@/lib/types";
+import { Button, Select, TextInput } from "@/components/ui";
 
 interface Props {
   conn: Conn;

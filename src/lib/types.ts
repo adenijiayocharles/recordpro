@@ -1,4 +1,4 @@
-import type { ConnectionConfig, Schema } from "./api";
+import type { ConnectionConfig, Schema } from "@/lib/api";
 
 /** A connected data source. `id` is the handle the Rust side knows it by. */
 export interface Conn {

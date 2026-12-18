@@ -2,7 +2,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DocumentFields } from "./DocumentFields";
+import { DocumentFields } from "@/components/DocumentFields";
 
 afterEach(cleanup);
 

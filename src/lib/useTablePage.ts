@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, errorMessage, type Page, type Sort, type TableInfo } from "./api";
-import { formatOrderBy, parseOrderBy } from "./orderBy";
-import type { Conn, TableViewMode } from "./types";
+import { api, errorMessage, type Page, type Sort, type TableInfo } from "@/lib/api";
+import { formatOrderBy, parseOrderBy } from "@/lib/orderBy";
+import type { Conn, TableViewMode } from "@/lib/types";
 
 export const PAGE_SIZE = 500;
 

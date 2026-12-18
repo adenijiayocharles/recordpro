@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatLength, formatTtl, kindLabel, prettyText } from "./redis";
+import { formatLength, formatTtl, kindLabel, prettyText } from "@/lib/redis";
 
 describe("redis helpers", () => {
   it("writes a time to live", () => {

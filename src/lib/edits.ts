@@ -1,4 +1,4 @@
-import type { Cell, RowEdit, Value } from "./api";
+import type { Cell, RowEdit, Value } from "@/lib/api";
 
 type Update = Extract<RowEdit, { kind: "update" }>;
 type Insert = Extract<RowEdit, { kind: "insert" }>;

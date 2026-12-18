@@ -1,6 +1,6 @@
-import type { ConnectionConfig, SshAuth } from "../../lib/api";
-import { Button, TextInput } from "../ui";
-import { FileField, SecretField, TestResult, num, type SecretState, type Test } from "./fields";
+import type { ConnectionConfig, SshAuth } from "@/lib/api";
+import { Button, TextInput } from "@/components/ui";
+import { FileField, SecretField, TestResult, num, type SecretState, type Test } from "@/components/connect/fields";
 
 interface Props {
   cfg: ConnectionConfig;

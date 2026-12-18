@@ -16,11 +16,11 @@ import {
   placeholder,
 } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
-import type { Driver, Schema } from "../lib/api";
-import { defaultSchema } from "../lib/defaultSchema";
-import { statementAt } from "../lib/sql";
-import { useSettings, type Settings } from "../lib/settings";
-import { bindingFor, show } from "../lib/keymap";
+import type { Driver, Schema } from "@/lib/api";
+import { defaultSchema } from "@/lib/defaultSchema";
+import { statementAt } from "@/lib/sql";
+import { useSettings, type Settings } from "@/lib/settings";
+import { bindingFor, show } from "@/lib/keymap";
 
 /** An error to underline: where it starts is relative to the statement that ran. */
 export interface EditorError {

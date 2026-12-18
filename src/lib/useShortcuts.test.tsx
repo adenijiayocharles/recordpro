@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useShortcuts } from "./useShortcuts";
+import { useShortcuts } from "@/lib/useShortcuts";
 
 afterEach(() => {
   cleanup();

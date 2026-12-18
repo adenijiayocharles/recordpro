@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { ContextMenu, type MenuItem } from "./ContextMenu";
-import { Icon, PATHS } from "./Icon";
-import { neighbours } from "../lib/tabs";
-import type { Tab } from "../lib/types";
+import { ContextMenu, type MenuItem } from "@/components/ContextMenu";
+import { Icon, PATHS } from "@/components/Icon";
+import { neighbours } from "@/lib/tabs";
+import type { Tab } from "@/lib/types";
 
 const ICONS: Record<Tab["kind"], string> = {
   table: PATHS.table,
