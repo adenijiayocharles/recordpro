@@ -1,17 +1,7 @@
 import { useState } from "react";
 import { Dialog } from "./Dialog";
 import { Button, TextInput } from "./ui";
-
-export interface FormField {
-  name: string;
-  label: string;
-  value: string;
-  multiline?: boolean;
-  /** Shown but not editable, for the part of an entry that identifies it. */
-  fixed?: boolean;
-  note?: string;
-  placeholder?: string;
-}
+import type { FormField } from "../lib/redisEdits";
 
 interface Props {
   title: string;
