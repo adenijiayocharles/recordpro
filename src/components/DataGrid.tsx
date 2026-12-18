@@ -400,6 +400,8 @@ function CellEditor({ initial, dataType, onCommit, onCancel }: { initial: string
         value={text}
         onFocus={(e) => e.currentTarget.select()}
         onChange={(e) => setText(e.target.value)}
+        // Clicking the box again brings the calendar back if it was closed.
+        onClick={() => kind && setOpen(true)}
         // Clicking inside the calendar moves focus there; that is not the end of the edit.
         onBlur={(e) => !pickerRef.current?.contains(e.relatedTarget as Node | null) && finish(text)}
         onKeyDown={(e) => {
@@ -411,11 +413,6 @@ function CellEditor({ initial, dataType, onCommit, onCancel }: { initial: string
           if (e.key === "ArrowDown" && kind) setOpen(true);
         }}
       />
-      {kind && (
-        <button type="button" className="cell-null" title="Pick a date" aria-label="Pick a date" onMouseDown={(e) => (e.preventDefault(), setOpen((o) => !o))}>
-          ▾
-        </button>
-      )}
       <button type="button" className="cell-null" title="Set to NULL" onMouseDown={(e) => (e.preventDefault(), finish(null))}>
         NULL
       </button>
