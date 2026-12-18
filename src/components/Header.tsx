@@ -18,10 +18,10 @@ interface Props {
   /** Set while a console is showing: runs the statement under its caret. */
   onRun: (() => void) | null;
   onSettings: () => void;
+  onSearch: () => void;
 }
 
-/** Search everywhere arrives in a later step, so that box is inert for now. */
-export function Header({ conn, onRun, onSettings }: Props) {
+export function Header({ conn, onRun, onSettings, onSearch }: Props) {
   const keys = useSettings().keys;
   const runKey = show(bindingFor("run", keys));
   const detail = conn ? connDetail(conn.config, conn.sample) : "";
@@ -48,7 +48,7 @@ export function Header({ conn, onRun, onSettings }: Props) {
           <kbd>{runKey}</kbd>
         </Button>
       )}
-      <button type="button" className="search" disabled title="Search everywhere arrives in phase 5">
+      <button type="button" className="search" title={`Search everywhere (⇧⇧ or ${show(bindingFor("search", keys))})`} onClick={onSearch}>
         <Icon d={PATHS.search} size={14} />
         <span className="grow">Search tables, columns, files…</span>
         <kbd>⇧⇧</kbd>

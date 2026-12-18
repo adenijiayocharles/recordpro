@@ -1,10 +1,11 @@
 /** Shortcuts a person can change. A binding is text such as "Mod-Shift-h"; Mod is ⌘ on a Mac and Ctrl elsewhere. */
-export type ActionId = "run" | "settings" | "history";
+export type ActionId = "run" | "settings" | "history" | "search";
 
 export const ACTIONS: { id: ActionId; label: string; scope: string; default: string }[] = [
   { id: "run", label: "Run statement", scope: "SQL console", default: "Mod-Enter" },
   { id: "settings", label: "Open Settings", scope: "Anywhere", default: "Mod-," },
   { id: "history", label: "Open query history", scope: "Anywhere", default: "Mod-Shift-h" },
+  { id: "search", label: "Search everywhere", scope: "Anywhere", default: "Mod-k" },
 ];
 
 /** Shortcuts the editor has built in. They are shown for reference and cannot be changed here. */
