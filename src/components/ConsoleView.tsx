@@ -4,11 +4,13 @@ import { ExportDialog } from "./ExportDialog";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { bindingFor, show } from "../lib/keymap";
 import { useSettings } from "../lib/settings";
-import { DataGrid } from "./DataGrid";
+import { QueryOutcomeView } from "./QueryOutcomeView";
+import { OutputLog, type LogLine } from "./OutputLog";
+import { uniqueColumns, type Outcome } from "../lib/queryOutcome";
 import { Icon, PATHS } from "./Icon";
 import { SqlEditor, type EditorError } from "./SqlEditor";
 import { PlanView } from "./PlanView";
-import { api, errorMessage, type ColumnInfo, type Plan, type QueryError, type QueryResult } from "../lib/api";
+import { api, errorMessage, type ColumnInfo, type Plan, type QueryError } from "../lib/api";
 import { describeColumn } from "../lib/columnKind";
 import { statementAt } from "../lib/sql";
 import { rangeText } from "../lib/paging";
@@ -34,29 +36,7 @@ interface Props {
   onTxn: (open: boolean) => void;
 }
 
-type Outcome =
-  | { kind: "none" }
-  | { kind: "running" }
-  | { kind: "ok"; result: QueryResult; at: number; sql: string; from: number; skip: number }
-  | { kind: "error"; error: QueryError; at: number };
-
-interface LogLine {
-  time: string;
-  text: string;
-  ok: boolean;
-}
-
 const clock = (d = new Date()) => d.toTimeString().slice(0, 8);
-
-/** `SELECT id, id` has two columns with one name; the grid needs distinct ids. */
-function uniqueColumns(columns: ColumnInfo[]): ColumnInfo[] {
-  const seen = new Map<string, number>();
-  return columns.map((c) => {
-    const n = (seen.get(c.name) ?? 0) + 1;
-    seen.set(c.name, n);
-    return n === 1 ? c : { ...c, name: `${c.name} (${n})` };
-  });
-}
 
 export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus, onOpenHistory, session, onOpenInEditor, registerRun, onTxn }: Props) {
   const prefs = useSettings();
@@ -343,58 +323,16 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
             )}
           </div>
         ) : tab === "output" ? (
-          <div className="output-log" role="log" aria-label="Output">
-            {log.length === 0 ? (
-              <p className="results-empty">Nothing has run yet.</p>
-            ) : (
-              log.map((l, i) => (
-                <div key={i} className={"log-line" + (l.ok ? "" : " bad")}>
-                  <span className="log-time">[{l.time}]</span>
-                  {!l.ok && <span className="log-pill">error</span>}
-                  <span>{l.text}</span>
-                </div>
-              ))
-            )}
-          </div>
-        ) : outcome.kind === "none" ? (
-          <p className="results-empty">Press {runKey} to run the statement under the cursor.</p>
-        ) : outcome.kind === "running" ? (
-          <div className="results-empty">
-            <p>Running…</p>
-            {session && (
-              <Button type="button" onClick={() => void api.cancelQuery(conn.id, session).catch(() => undefined)}>
-                Stop
-              </Button>
-            )}
-          </div>
-        ) : outcome.kind === "error" ? (
-          <div className="query-error" role="alert">
-            <strong>{outcome.error.message}</strong>
-            {outcome.error.hint && <span>{outcome.error.hint}</span>}
-            {outcome.error.code && <span className="mono-text">Code {outcome.error.code}</span>}
-          </div>
-        ) : outcome.result.columns.length === 0 ? (
-          <div className="query-done" role="status">
-            <Icon d={PATHS.check} size={16} width={2.5} />
-            {outcome.result.affected != null
-              ? `${formatCount(outcome.result.affected)} row${outcome.result.affected === 1 ? "" : "s"} affected`
-              : "Statement ran"}
-          </div>
+          <OutputLog log={log} />
         ) : (
-          <div className="grid-wrap">
-            {outcome.result.rows.length === 0 && <p className="results-empty overlay-note">No rows matched.</p>}
-            <DataGrid
-              columns={columns}
-              rows={outcome.result.rows}
-              offset={outcome.skip}
-              selectedColumn={selected?.name ?? null}
-              onSelectColumn={setSelected}
-              resetKey={String(outcome.at)}
-            />
-            {outcome.result.truncated && !outcome.result.pageable && (
-              <p className="trunc-note">Showing the first {formatCount(outcome.result.rows.length)} rows. Only a plain SELECT can be paged, so narrow the query or raise the fetch size under Advanced.</p>
-            )}
-          </div>
+          <QueryOutcomeView
+            outcome={outcome}
+            columns={columns}
+            runKey={runKey}
+            onStop={session ? () => void api.cancelQuery(conn.id, session).catch(() => undefined) : null}
+            selected={selected}
+            onSelect={setSelected}
+          />
         )}
       </section>
       {confirm && (

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { copyText } from "../lib/clipboard";
+import { DocumentFields } from "./DocumentFields";
 import { api, errorMessage, type AggregateResult, type FindResult } from "../lib/api";
 import { describe, documentKey, fieldNames, idText, pretty, shellTokens, summary } from "../lib/ejson";
 import { hasNext, rangeText, type PageInfo } from "../lib/paging";
@@ -19,37 +20,6 @@ const NEW_PIPELINE = '[\n  { "$match": { } },\n  { "$limit": 10 }\n]';
 const READ_ONLY = "This data source is read-only";
 
 const copy = (doc: unknown) => void copyText(JSON.stringify(doc, null, 2));
-
-function Fields({ value, depth, path, open, onToggle }: { value: unknown; depth: number; path: string; open: Set<string>; onToggle: (path: string) => void }) {
-  return (
-    <>
-      {(describe(value).entries ?? []).map(([key, item]) => {
-        const d = describe(item);
-        const child = `${path}/${key}`;
-        const expanded = open.has(child);
-        return (
-          <div key={key}>
-            <div className="doc-field" style={{ paddingLeft: 14 + depth * 20 }}>
-              {d.entries ? (
-                <button type="button" className="doc-twisty" aria-label={`${expanded ? "Collapse" : "Expand"} ${key}`} aria-expanded={expanded} onClick={() => onToggle(child)}>
-                  <span className={"chev" + (expanded ? " open" : "")}>
-                    <Icon d={PATHS.chevron} size={10} width={2.5} />
-                  </span>
-                </button>
-              ) : (
-                <span className="doc-twisty" />
-              )}
-              <span className="ej-key">{key}</span>
-              <span className={"doc-value ej-" + d.kind}>{d.text}</span>
-              <span className="doc-type">{d.type}</span>
-            </div>
-            {d.entries && expanded && <Fields value={item} depth={depth + 1} path={child} open={open} onToggle={onToggle} />}
-          </div>
-        );
-      })}
-    </>
-  );
-}
 
 interface Props {
   conn: Conn;
@@ -338,7 +308,7 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
                 </div>
                 {expanded && (
                   <div className="doc-body">
-                    <Fields value={doc} depth={0} path={key} open={open} onToggle={toggle} />
+                    <DocumentFields value={doc} depth={0} path={key} open={open} onToggle={toggle} />
                   </div>
                 )}
               </div>
