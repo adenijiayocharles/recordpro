@@ -1,3 +1,5 @@
+import { fromPickerValue, pickerKind, toPickerValue } from "../lib/datePick";
+import { DatePicker } from "./DatePicker";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { columnSizingFeature, createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -52,8 +54,9 @@ export interface GridEdit {
   isChanged: (row: number, column: string) => boolean;
   /** `null` sets NULL. */
   commit: (row: number, column: string, text: string | null) => void;
-  selectedRow: number | null;
-  onSelectRow: (row: number | null) => void;
+  /** The rows picked by their numbers, from the first to the last (inclusive), or null. */
+  selection: { from: number; to: number } | null;
+  onSelect: (range: { from: number; to: number } | null) => void;
 }
 
 interface Props {
@@ -78,7 +81,44 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   const showNumbers = st.rowNumbers || !!edit;
   const numWidth = showNumbers ? NUM_WIDTH : 0;
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [editing, setEditing] = useState<{ row: number; col: string } | null>(null);
+  type Span = { r1: number; c1: number; r2: number; c2: number };
+  // `span` is set when the editor was opened over several selected cells: its value goes to all of them.
+  const [editing, setEditing] = useState<{ row: number; col: string; span?: Span; typed?: string } | null>(null);
+  // Dragging across cells selects a block of them; typing a value then sets every cell in it.
+  const [range, setRange] = useState<Span | null>(null);
+  const [selecting, setSelecting] = useState(false);
+  const cellDrag = useRef<{ r: number; c: number; moved: boolean } | null>(null);
+  /** Let go of the dragged block, and of the rows it had picked for the trash icon. */
+  const clearRange = () => {
+    if (range) editRef.current?.onSelect(null);
+    setRange(null);
+  };
+  const multi = range !== null && (range.r1 !== range.r2 || range.c1 !== range.c2);
+  const inRange = (row: number, col: number) => multi && row >= range.r1 && row <= range.r2 && col >= range.c1 && col <= range.c2;
+  // Dragging down the row numbers picks a run of rows; a plain click on the only picked row lets go of it.
+  const drag = useRef<{ anchor: number; moved: boolean; wasOnly: boolean } | null>(null);
+  const editRef = useRef(edit);
+  const live = useRef({ range, doubleClick: st.doubleClickEdit, headerIds: [] as string[] });
+  useEffect(() => {
+    editRef.current = edit;
+    live.current = { range, doubleClick: st.doubleClickEdit, headerIds: live.current.headerIds };
+  });
+  useEffect(() => {
+    const up = () => {
+      const d = drag.current;
+      drag.current = null;
+      if (d && !d.moved && d.wasOnly) editRef.current?.onSelect(null);
+      const c = cellDrag.current;
+      cellDrag.current = null;
+      setSelecting(false);
+      // In click-to-edit mode, letting go over a block opens it for editing right away.
+      const { range: r, doubleClick, headerIds } = live.current;
+      if (c?.moved && r && editRef.current && !doubleClick && headerIds[r.c1]) setEditing({ row: r.r1, col: headerIds[r.c1], span: r });
+    };
+    window.addEventListener("mouseup", up);
+    return () => window.removeEventListener("mouseup", up);
+  }, []);
+  const picked = (row: number) => !!edit?.selection && row >= Math.min(edit.selection.from, edit.selection.to) && row <= Math.max(edit.selection.from, edit.selection.to);
   const [active, setActive] = useState<{ row: number; col: number } | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -181,6 +221,18 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
     else if (left + width > el.scrollLeft + el.clientWidth) el.scrollLeft = left + width - el.clientWidth;
   };
 
+  useEffect(() => {
+    live.current.headerIds = headers.map((h) => h.id);
+  });
+
+  /** Open the editor on a cell, or over the whole selected block when the cell is part of one. */
+  const startEdit = (row: number, col: number, typed?: string) => {
+    const id = headers[col]?.id;
+    if (!id) return;
+    if (inRange(row, col) && range) setEditing({ row: range.r1, col: headers[range.c1].id, span: range, typed });
+    else setEditing({ row, col: id, typed });
+  };
+
   const cellId = (row: number, col: number) => `cell-${row}-${col}`;
 
   /** Arrow keys, Home/End and PageUp/PageDown move between cells; Enter or F2 opens the cell to edit. */
@@ -204,14 +256,23 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
         const id = headers[at.col]?.id;
         if (edit && id && active && edit.rowState(at.row) !== "deleted") {
           e.preventDefault();
-          setEditing({ row: at.row, col: id });
+          startEdit(at.row, at.col);
         }
         return;
       }
+      case "Escape":
+        clearRange();
+        return;
       default:
+        // Typing on a picked cell, or a dragged block, starts editing it with what was typed.
+        if (edit && active && e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey && edit.rowState(at.row) !== "deleted" && headers[at.col]) {
+          e.preventDefault();
+          startEdit(at.row, at.col, e.key);
+        }
         return;
     }
     e.preventDefault();
+    clearRange();
     setActive(next);
     keepInView(next.row, next.col);
     const id = headers[next.col]?.id;
@@ -222,7 +283,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   return (
     <div className="grid-scroll" ref={scrollRef}>
       <div
-        className={"grid" + (st.zebra ? " zebra" : "")}
+        className={"grid" + (st.zebra ? " zebra" : "") + (selecting ? " selecting" : "")}
         role="grid"
         ref={gridRef}
         tabIndex={0}
@@ -297,16 +358,39 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                 key={row.id}
                 role="row"
                 aria-rowindex={v.index + 2}
-                aria-selected={edit ? edit.selectedRow === v.index : undefined}
-                className={"grid-row" + (state === "deleted" ? " row-deleted" : "") + (isNew ? " row-new" : "") + (edit?.selectedRow === v.index ? " row-selected" : "") + (v.index % 2 ? " odd" : "")}
+                aria-selected={edit ? picked(v.index) : undefined}
+                className={"grid-row" + (state === "deleted" ? " row-deleted" : "") + (isNew ? " row-new" : "") + (picked(v.index) && !range ? " row-selected" : "") + (v.index % 2 ? " odd" : "")}
                 style={{ height: rowH, transform: `translateY(${v.start}px)` }}
+                onMouseEnter={() => {
+                  const d = drag.current;
+                  if (!d || !edit) return;
+                  d.moved = d.moved || v.index !== d.anchor;
+                  edit.onSelect({ from: d.anchor, to: v.index });
+                }}
               >
                 {showNumbers && (
                 <div
                   className={"cell rownum" + (edit ? " pickable" : "")}
                   role="rowheader"
-                  title={edit ? "Select this row" : undefined}
-                  onClick={edit ? () => edit.onSelectRow(edit.selectedRow === v.index ? null : v.index) : undefined}
+                  title={edit ? "Click to select this row, or drag down to select several (⇧-click extends)" : undefined}
+                  onMouseDown={
+                    edit
+                      ? (e) => {
+                          if (e.button !== 0) return;
+                          e.preventDefault();
+                          setRange(null);
+                          const sel = edit.selection;
+                          const only = !!sel && sel.from === v.index && sel.to === v.index;
+                          if (e.shiftKey && sel) {
+                            drag.current = { anchor: sel.from, moved: true, wasOnly: false };
+                            edit.onSelect({ from: sel.from, to: v.index });
+                          } else {
+                            drag.current = { anchor: v.index, moved: false, wasOnly: only };
+                            edit.onSelect({ from: v.index, to: v.index });
+                          }
+                        }
+                      : undefined
+                  }
                 >
                   {isNew ? "+" : st.rowNumbers ? offset + v.index + 1 : ""}
                 </div>
@@ -324,8 +408,18 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                       <div key={cell.id} role="gridcell" className="cell editing" style={{ width }}>
                         <CellEditor
                           initial={value === null || value === undefined ? "" : String(value)}
+                          dataType={m.info.data_type}
+                          typed={editing?.typed}
                           onCommit={(text) => {
-                            edit?.commit(v.index, cell.column.id, text);
+                            const span = editing?.span;
+                            if (span) {
+                              // Every selected cell gets the value, except in rows marked for deletion.
+                              for (let r = span.r1; r <= span.r2; r++) {
+                                if (edit?.rowState(r) === "deleted") continue;
+                                for (let c = span.c1; c <= span.c2; c++) edit?.commit(r, headers[c].id, text);
+                              }
+                              setRange(null);
+                            } else edit?.commit(v.index, cell.column.id, text);
                             setEditing(null);
                             gridRef.current?.focus();
                           }}
@@ -342,14 +436,39 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                       key={cell.id}
                       id={cellId(v.index, colIndex)}
                       role="gridcell"
-                      className={"cell" + (k.right ? " right" : "") + (changed && st.highlightEdited ? " cell-changed" : "") + (pinned.has(cell.column.id) ? " pinned" : "") + (active?.row === v.index && active.col === colIndex ? " active" : "")}
+                      className={"cell" + (k.right ? " right" : "") + (changed && st.highlightEdited ? " cell-changed" : "") + (pinned.has(cell.column.id) ? " pinned" : "") + (active?.row === v.index && active.col === colIndex ? " active" : "") + (inRange(v.index, colIndex) ? " in-range" : "")}
                       style={{ width, ...pinStyle(cell.column.id), color: value === null || value === undefined ? undefined : cellColor(m.kind, m.info) }}
+                      onMouseDown={
+                        edit
+                          ? (e) => {
+                              if (e.button !== 0) return;
+                              // Stops the webview's own text selection from painting across other columns.
+                              e.preventDefault();
+                              window.getSelection()?.removeAllRanges();
+                              gridRef.current?.focus();
+                              cellDrag.current = { r: v.index, c: colIndex, moved: false };
+                            }
+                          : undefined
+                      }
+                      onMouseEnter={() => {
+                        const d = cellDrag.current;
+                        if (!d || !edit) return;
+                        if (v.index !== d.r || colIndex !== d.c) d.moved = true;
+                        if (!d.moved) return;
+                        setSelecting(true);
+                        setActive({ row: d.r, col: d.c });
+                        setRange({ r1: Math.min(d.r, v.index), r2: Math.max(d.r, v.index), c1: Math.min(d.c, colIndex), c2: Math.max(d.c, colIndex) });
+                        // Their rows are picked too, so the trash icon marks them for deletion.
+                        edit.onSelect({ from: d.r, to: v.index });
+                      }}
                       onClick={() => {
                         setActive({ row: v.index, col: colIndex });
                         onSelectColumn(m.info);
-                        if (!st.doubleClickEdit && edit && state !== "deleted") setEditing({ row: v.index, col: cell.column.id });
+                        // A click inside a selected block keeps it; anywhere else lets go of it.
+                        if (!inRange(v.index, colIndex)) clearRange();
+                        if (!st.doubleClickEdit && edit && state !== "deleted") startEdit(v.index, colIndex);
                       }}
-                      onDoubleClick={st.doubleClickEdit && edit && state !== "deleted" ? () => setEditing({ row: v.index, col: cell.column.id }) : undefined}
+                      onDoubleClick={st.doubleClickEdit && edit && state !== "deleted" ? () => startEdit(v.index, colIndex) : undefined}
                       title={value === null ? "NULL" : value === undefined ? "Uses the column's default" : String(value)}
                     >
                       {value === null ? <span className="null">{nullText}</span> : value === undefined ? <span className="null">DEFAULT</span> : display(value, m.kind, m.info, st)}
@@ -373,35 +492,58 @@ function cellColor(kind: Kind, info: ColumnInfo): string {
 }
 
 /** One cell's text box. Enter or leaving it keeps the value, Escape drops it. */
-function CellEditor({ initial, onCommit, onCancel }: { initial: string; onCommit: (text: string | null) => void; onCancel: () => void }) {
-  const [text, setText] = useState(initial);
+function CellEditor({ initial, dataType, typed, onCommit, onCancel }: { initial: string; dataType: string; typed?: string; onCommit: (text: string | null) => void; onCancel: () => void }) {
+  // Started by typing: the typed character replaces the old value, and typing carries on after it.
+  const [text, setText] = useState(typed ?? initial);
   const done = useRef(false);
+  const [box, setBox] = useState<HTMLInputElement | null>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
+  // Date and time columns open a calendar; the text box stays, so odd values can still be typed.
+  const kind = pickerKind(dataType);
+  const [open, setOpen] = useState(kind !== null);
   const finish = (value: string | null) => {
     if (done.current) return;
     done.current = true;
     onCommit(value);
   };
+  const picked = kind ? (toPickerValue(text, kind) ?? "") : "";
   return (
     <>
       <input
+        ref={setBox}
         className="cell-input mono"
         autoFocus
         aria-label="Cell value"
         value={text}
-        onFocus={(e) => e.currentTarget.select()}
+        onFocus={(e) => (typed === undefined ? e.currentTarget.select() : e.currentTarget.setSelectionRange(e.currentTarget.value.length, e.currentTarget.value.length))}
         onChange={(e) => setText(e.target.value)}
-        onBlur={() => finish(text)}
+        // Clicking the box again brings the calendar back if it was closed.
+        onClick={() => kind && setOpen(true)}
+        // Clicking inside the calendar moves focus there; that is not the end of the edit.
+        onBlur={(e) => !pickerRef.current?.contains(e.relatedTarget as Node | null) && finish(text)}
         onKeyDown={(e) => {
           if (e.key === "Enter") finish(text);
           if (e.key === "Escape") {
             done.current = true;
             onCancel();
           }
+          if (e.key === "ArrowDown" && kind) setOpen(true);
         }}
       />
       <button type="button" className="cell-null" title="Set to NULL" onMouseDown={(e) => (e.preventDefault(), finish(null))}>
         NULL
       </button>
+      {kind && open && (
+        <DatePicker
+          ref={pickerRef}
+          kind={kind}
+          value={picked}
+          anchor={box}
+          onChange={(v) => setText(fromPickerValue(v, kind, initial))}
+          onDone={(v) => finish(v === undefined ? text : fromPickerValue(v, kind, initial))}
+          onClose={() => setOpen(false)}
+        />
+      )}
     </>
   );
 }

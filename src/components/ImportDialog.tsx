@@ -36,7 +36,6 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
   const [target, setTarget] = useState(initialTable);
   const [rows, setRows] = useState<Row[]>([]);
   const [emptyAsNull, setEmptyAsNull] = useState(true);
-  const [oneTx, setOneTx] = useState(true);
   const [sample, setSample] = useState<ImportSample | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -125,7 +124,7 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
     setBusy(true);
     setError(null);
     try {
-      const report = await api.importApply(conn.id, schema, target, path, delimiter || null, mappings, options, oneTx);
+      const report = await api.importApply(conn.id, schema, target, path, delimiter || null, mappings, options, true);
       if (report.committed) {
         setImported(report.statements.length);
         onImported();
@@ -304,12 +303,8 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
                   <input type="checkbox" checked={emptyAsNull} onChange={(e) => setEmptyAsNull(e.target.checked)} />
                   Empty cells become NULL
                 </label>
-                <label className="check" title="If any row fails, none are imported">
-                  <input type="checkbox" checked={oneTx} onChange={(e) => setOneTx(e.target.checked)} />
-                  Run as one transaction
-                </label>
               </div>
-              {!oneTx && <p className="dim review-note">Without a transaction, rows before a failure stay imported.</p>}
+              <p className="dim review-note">If any row fails, none are imported.</p>
             </>
           ) : null}
           {error && (

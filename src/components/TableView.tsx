@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DataGrid, type GridEdit } from "./DataGrid";
 import { Icon, PATHS } from "./Icon";
 import { api, errorMessage, type Cell, type ColumnInfo, type Page, type Sort, type Change, type RowEdit, type TableDetail, type TableInfo, type Value } from "../lib/api";
-import { addInsert, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, summarizeEdit, toggleDelete } from "../lib/edits";
+import { addInsert, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, setDeleted, summarizeEdit } from "../lib/edits";
 import { badge as changeBadge, summarize as summarizeChange } from "../lib/changes";
 import { describeColumn } from "../lib/columnKind";
 import { DdlView } from "./DdlView";
@@ -54,7 +54,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   // Pending row edits, from the data grid.
   const [rowEdits, setRowEdits] = useState<RowEdit[]>([]);
   const counted = useRef<{ key: string; total: number } | null>(null);
-  const [pickedRow, setPickedRow] = useState<number | null>(null);
+  const [picked, setPicked] = useState<{ from: number; to: number } | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [edit, setEdit] = useState<{ mode: "rename" | "type"; column: string } | null>(null);
   const queue = (c: Change) => setPending((p) => [...p, c]);
@@ -156,10 +156,10 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
         const original = cellText(loaded[row][table.columns.findIndex((c) => c.name === column)] ?? null);
         setRowEdits((e) => editCell(e, keyAt(row), column, original, text));
       },
-      selectedRow: pickedRow,
-      onSelectRow: setPickedRow,
+      selection: picked,
+      onSelect: setPicked,
     };
-  }, [canEditRows, rowEdits, loaded, inserts, keyAt, pickedRow, table.columns]);
+  }, [canEditRows, rowEdits, loaded, inserts, keyAt, picked, table.columns]);
 
   // The system dialog asks about replacing a file, so a chosen path may be overwritten.
   const saveDdl = async () => {
@@ -172,16 +172,33 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
     }
   };
 
-  const deleteRow = (confirmed = false) => {
-    if (pickedRow === null) return;
-    // A saved row asks first (when the setting is on); the delete itself is only staged until Review.
-    if (getSettings().confirmDelete && !confirmed && pickedRow < loaded.length && !rowEdits.some((e) => e.kind === "delete" && keyOf(e.key) === keyOf(keyAt(pickedRow)))) {
+  // The rows picked by their numbers, in order.
+  const pickedRows = useMemo(() => {
+    if (!picked) return [];
+    const lo = Math.min(picked.from, picked.to);
+    const hi = Math.max(picked.from, picked.to);
+    return Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
+  }, [picked]);
+
+  const deleteRows = (confirmed = false) => {
+    if (pickedRows.length === 0) return;
+    const savedKeys = pickedRows.filter((r) => r < loaded.length).map((r) => keyAt(r));
+    const newOrdinals = pickedRows.filter((r) => r >= loaded.length).map((r) => r - loaded.length);
+    const marked = (k: Value[]) => rowEdits.some((e) => e.kind === "delete" && keyOf(e.key) === keyOf(k));
+    // Picking only rows already marked takes the marks off; otherwise every saved row is marked.
+    const unmark = savedKeys.length > 0 && savedKeys.every(marked);
+    // Saved rows ask first (when the setting is on); the delete itself is only staged until Review.
+    if (getSettings().confirmDelete && !confirmed && savedKeys.length > 0 && !unmark) {
       setConfirmingDelete(true);
       return;
     }
-    if (pickedRow >= loaded.length) setRowEdits((e) => removeInsert(e, pickedRow - loaded.length));
-    else setRowEdits((e) => toggleDelete(e, keyAt(pickedRow)));
-    setPickedRow(null);
+    setRowEdits((e) => {
+      let next = setDeleted(e, savedKeys, !unmark);
+      // Highest first, so removing one new row does not shift the numbering of the next.
+      for (const n of [...newOrdinals].sort((x, y) => y - x)) next = removeInsert(next, n);
+      return next;
+    });
+    setPicked(null);
   };
 
   // The backend's own SQL for what is pending, shown in the Structure side panel.
@@ -293,15 +310,19 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
         {view === "data" && (
           <>
             <div className="toolbar-gap" />
-            <Button type="button" disabled={!canEditRows} title={whyNotEditable ?? "Add a row at the end of the grid"} onClick={() => setRowEdits((e) => addInsert(e))}>
-              <Icon d={PATHS.plus} size={13} width={2.5} /> Add row
-            </Button>
-            <Button type="button" disabled={!canEditRows || pickedRow === null} title={whyNotEditable ?? (pickedRow === null ? "Select a row by its number first" : undefined)} onClick={() => deleteRow()}>
-              Delete row
-            </Button>
-            <Button type="button" className="primary-lite" disabled={rowEdits.length === 0} title={rowEdits.length === 0 ? (whyNotEditable ?? "Double-click a cell to edit it") : undefined} onClick={() => setDialog("review-rows")}>
-              Review &amp; apply{rowEdits.length > 0 ? ` (${rowEdits.length})` : ""}
-            </Button>
+            <button type="button" className="icon-btn bordered" aria-label="Add row" disabled={!canEditRows} title={whyNotEditable ?? "Add a row at the end of the grid"} onClick={() => setRowEdits((e) => addInsert(e))}>
+              <Icon d={PATHS.plus} size={15} />
+            </button>
+            <button type="button" className="icon-btn bordered" aria-label="Delete row" disabled={!canEditRows || pickedRows.length === 0} title={whyNotEditable ?? (pickedRows.length === 0 ? "Select rows by their numbers first (drag down the numbers to pick several), then delete them" : `Delete ${pickedRows.length === 1 ? "the selected row" : `${pickedRows.length} selected rows`}`)} onClick={() => deleteRows()}>
+              <Icon d={PATHS.trash} size={15} />
+            </button>
+            <button type="button" className="icon-btn bordered" aria-label="Undo all changes" disabled={rowEdits.length === 0} title={rowEdits.length === 0 ? "No changes to undo" : `Undo ${rowEdits.length} ${rowEdits.length === 1 ? "change" : "changes"}`} onClick={() => (setRowEdits([]), setPicked(null))}>
+              <Icon d={PATHS.undo} size={15} />
+            </button>
+            <button type="button" className="icon-btn bordered apply-btn" aria-label={`Review and apply${rowEdits.length > 0 ? ` ${rowEdits.length} changes` : ""}`} disabled={rowEdits.length === 0} title={rowEdits.length === 0 ? (whyNotEditable ?? "Double-click a cell to edit it") : `Review and apply ${rowEdits.length} ${rowEdits.length === 1 ? "change" : "changes"}`} onClick={() => setDialog("review-rows")}>
+              <Icon d={PATHS.check} size={15} width={2.4} />
+              {rowEdits.length > 0 && <span className="apply-count">{rowEdits.length}</span>}
+            </button>
           </>
         )}
         {view === "ddl" && (
@@ -431,13 +452,13 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       )}
       {confirmingDelete && (
         <ConfirmDialog
-          title="Delete this row?"
-          message="The row is marked for deletion. Nothing is removed from the database until you review and apply the changes."
+          title={pickedRows.length === 1 ? "Delete this row?" : `Delete ${pickedRows.length} rows?`}
+          message={`${pickedRows.length === 1 ? "The row is" : "The rows are"} marked for deletion. Nothing is removed from the database until you review and apply the changes.`}
           confirmLabel="Mark for deletion"
           onCancel={() => setConfirmingDelete(false)}
           onConfirm={() => {
             setConfirmingDelete(false);
-            deleteRow(true);
+            deleteRows(true);
           }}
         />
       )}
@@ -466,7 +487,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
           onBack={() => setDialog(null)}
           onApplied={(applied) => {
             setRowEdits((e) => e.filter((x) => !applied.includes(x)));
-            setPickedRow(null);
+            setPicked(null);
             setReloads((n) => n + 1);
             if (applied.length === rowEdits.length) setDialog(null);
           }}

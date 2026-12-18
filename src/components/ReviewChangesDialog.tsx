@@ -41,7 +41,6 @@ export function ReviewChangesDialog<T extends object>({ conn, subject, changes, 
   // Left-out changes are tracked by identity, so the list can shrink after a partial apply.
   const [excluded, setExcluded] = useState<Set<T>>(new Set());
   const included = (c: T) => !excluded.has(c);
-  const [oneTx, setOneTx] = useState(driver !== "mysql");
   const [planned, setPlanned] = useState<Planned[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
@@ -102,8 +101,9 @@ export function ReviewChangesDialog<T extends object>({ conn, subject, changes, 
   }, [onBack, applying]);
 
   const needsNoTx = planned.some((p) => p.no_transaction);
-  const txLocked = driver === "mysql" || needsNoTx;
-  const txOn = oneTx && !txLocked;
+  // Always one transaction where the database can do it; MySQL structure changes and
+  // CREATE INDEX CONCURRENTLY cannot, and the notes below say so.
+  const txOn = driver !== "mysql" && !needsNoTx;
   const destructiveCount = planned.filter((p) => p.destructive).length;
   const canApply = selected.length > 0 && !problem && !applying && (destructiveCount === 0 || confirmed);
 
@@ -231,15 +231,12 @@ export function ReviewChangesDialog<T extends object>({ conn, subject, changes, 
             </label>
           )}
           <div className="check-row">
-            <label className="check" title={driver === "mysql" ? "MySQL commits each statement on its own" : needsNoTx ? "CREATE INDEX CONCURRENTLY cannot run inside a transaction" : undefined}>
-              <input type="checkbox" checked={txOn} disabled={txLocked || applying} onChange={(e) => setOneTx(e.target.checked)} />
-              Run as one transaction
-            </label>
             <label className="check" title={source.currentRows ? undefined : "This applies to row edits"}>
               <input type="checkbox" checked={showRows} disabled={!source.currentRows || applying} onChange={(e) => setShowRows(e.target.checked)} />
               Show affected rows first
             </label>
           </div>
+          {needsNoTx && <p className="dim review-note">CREATE INDEX CONCURRENTLY cannot run inside a transaction, so these changes are applied one at a time.</p>}
           {rowsProblem && <p className="dim review-note" role="alert">Could not read the affected rows: {rowsProblem}</p>}
           {driver === "mysql" && planned.some((p) => !["UPDATE", "INSERT", "DELETE"].includes(p.label)) && <p className="dim review-note">MySQL commits every ALTER and CREATE INDEX as it runs. If one fails, the ones before it stay applied.</p>}
         </div>
