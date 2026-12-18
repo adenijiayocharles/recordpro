@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
 import { SearchDialog } from "./components/SearchDialog";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import type { Target } from "./lib/search";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { getSettings, useSettings } from "./lib/settings";
@@ -32,6 +33,15 @@ const CollectionView = lazy(() => import("./components/CollectionView").then((m)
 const DiagramView = lazy(() => import("./components/DiagramView").then((m) => ({ default: m.DiagramView })));
 
 const HISTORY_TAB: Tab = { key: "history", kind: "history", title: "History" };
+
+/** One tab's page. If it fails to draw, only this tab shows the message and the others keep working. */
+function TabPane({ hidden, title, children }: { hidden: boolean; title: string; children: React.ReactNode }) {
+  return (
+    <div className="tab-pane" hidden={hidden}>
+      <ErrorBoundary what={`the ${title} tab`}>{children}</ErrorBoundary>
+    </div>
+  );
+}
 
 export default function App() {
   const [saved, setSaved] = useState<ConnectionConfig[]>([]);
@@ -90,6 +100,29 @@ export default function App() {
   const [status, setStatus] = useState<Status>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // Anything that fails outside a component's own handling (a promise nobody caught, an error in an
+  // event handler) is shown in the banner and logged, instead of vanishing.
+  useEffect(() => {
+    const onRejection = (e: PromiseRejectionEvent) => {
+      e.preventDefault();
+      console.error("RecordPro: unhandled rejection", e.reason);
+      setNotice(`Something went wrong: ${errorMessage(e.reason)}`);
+    };
+    const onError = (e: ErrorEvent) => {
+      // Browsers raise this one when a resize is slower than a frame; it is harmless.
+      if (e.message.startsWith("ResizeObserver loop")) return;
+      console.error("RecordPro: unexpected error", e.error ?? e.message);
+      setNotice(`Unexpected error: ${e.message}`);
+    };
+    window.addEventListener("unhandledrejection", onRejection);
+    window.addEventListener("error", onError);
+    return () => {
+      window.removeEventListener("unhandledrejection", onRejection);
+      window.removeEventListener("error", onError);
+    };
+  }, []);
+
   const [connecting, setConnecting] = useState<Set<string>>(new Set());
   const [canRun, setCanRun] = useState(false);
   const runRef = useRef<(() => void) | null>(null);
@@ -131,9 +164,14 @@ export default function App() {
     schema: opened.schema,
   });
 
+  // Ids being connected right now. A second request for the same source (a double click, a search
+  // result chosen twice) must not open a second connection while the first is still starting.
+  const connectingNow = useRef(new Set<string>());
   const connectConfig = async (config: ConnectionConfig): Promise<Conn | null> => {
     const existing = conns.find((c) => c.id === config.id);
     if (existing) return existing;
+    if (connectingNow.current.has(config.id)) return null;
+    connectingNow.current.add(config.id);
     setConnecting((s) => new Set(s).add(config.id));
     setNotice(null);
     try {
@@ -144,6 +182,7 @@ export default function App() {
       setNotice(`Could not connect to ${config.name}: ${errorMessage(e)}`);
       return null;
     } finally {
+      connectingNow.current.delete(config.id);
       setConnecting((s) => {
         const next = new Set(s);
         next.delete(config.id);
@@ -573,37 +612,37 @@ export default function App() {
             const active = t.key === activeKey;
             if (t.kind === "history") {
               return (
-                <div key={t.key} className="tab-pane" hidden={!active}>
+                <TabPane key={t.key} hidden={!active} title={t.title}>
                   <HistoryView conns={conns} active={active} onOpen={openFromHistory} />
-                </div>
+                </TabPane>
               );
             }
             if (t.kind === "compare") {
               return (
-                <div key={t.key} className="tab-pane" hidden={!active}>
+                <TabPane key={t.key} hidden={!active} title={t.title}>
                   <Suspense fallback={null}><CompareView conns={sqlConns} initial={t.left} active={active} onStatus={setStatus} onOpenInEditor={(conn, sql) => openConsole(conn, sql, false)} /></Suspense>
-                </div>
+                </TabPane>
               );
             }
             const conn = conns.find((c) => c.id === t.connId);
             if (!conn) return null;
             if (t.kind === "redis") {
               return (
-                <div key={t.key} className="tab-pane" hidden={!active}>
+                <TabPane key={t.key} hidden={!active} title={t.title}>
                   <Suspense fallback={null}><RedisView conn={conn} db={t.db} pattern={t.pattern} active={active} onStatus={setStatus} /></Suspense>
-                </div>
+                </TabPane>
               );
             }
             if (t.kind === "collection") {
               return (
-                <div key={t.key} className="tab-pane" hidden={!active}>
+                <TabPane key={t.key} hidden={!active} title={t.title}>
                   <Suspense fallback={null}><CollectionView conn={conn} database={t.database} collection={t.collection} active={active} onStatus={setStatus} /></Suspense>
-                </div>
+                </TabPane>
               );
             }
             if (t.kind === "console") {
               return (
-                <div key={t.key} className="tab-pane" hidden={!active}>
+                <TabPane key={t.key} hidden={!active} title={t.title}>
                   <Suspense fallback={null}>
 <ConsoleView
                     conn={conn}
@@ -619,19 +658,19 @@ export default function App() {
                     registerRun={registerRun}
                   />
 </Suspense>
-                </div>
+                </TabPane>
               );
             }
             if (t.kind === "diagram") {
               return (
-                <div key={t.key} className="tab-pane" hidden={!active}>
+                <TabPane key={t.key} hidden={!active} title={t.title}>
                   <Suspense fallback={null}><DiagramView conn={conn} schema={t.schema} focus={t.focus} active={active} onStatus={setStatus} onBackToEditor={() => openConsole(conn, "", false)} /></Suspense>
-                </div>
+                </TabPane>
               );
             }
             const table = conn.schema.schemas.find((s) => s.name === t.schema)?.tables.find((x) => x.name === t.table);
             return (
-              <div key={t.key} className="tab-pane" hidden={!active}>
+              <TabPane key={t.key} hidden={!active} title={t.title}>
                 {table ? (
                   <TableView
                     conn={conn}
@@ -651,7 +690,7 @@ export default function App() {
                     <span>It no longer exists in {conn.config.name}. Refresh the explorer or close this tab.</span>
                   </div>
                 )}
-              </div>
+              </TabPane>
             );
           })}
           {!activeTab && (
