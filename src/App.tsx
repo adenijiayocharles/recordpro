@@ -2,6 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
+import { SearchDialog } from "./components/SearchDialog";
+import type { Target } from "./lib/search";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { getSettings, useSettings } from "./lib/settings";
 import { bindingFor, matches } from "./lib/keymap";
@@ -38,6 +40,7 @@ export default function App() {
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ editing: ConnectionConfig | null } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   /** Consoles with a manual transaction open, and a close waiting for a yes. */
   const openTxns = useRef(new Set<string>());
   const [pendingClose, setPendingClose] = useState<{ keys: string[]; keep?: string } | null>(null);
@@ -51,9 +54,25 @@ export default function App() {
   // Shortcuts that work anywhere. They read the latest openHistory through a ref, because that function is made fresh each render.
   const historyRef = useRef<() => void>(() => {});
   useEffect(() => {
+    // Pressing Shift twice quickly opens Search everywhere; any other key in between spoils it.
+    let lastShift = 0;
     const onKey = (e: KeyboardEvent) => {
       const keys = getSettings().keys;
-      if (matches(e, bindingFor("settings", keys))) {
+      if (e.key === "Shift") {
+        if (!e.repeat) {
+          const now = Date.now();
+          if (now - lastShift < 400) {
+            lastShift = 0;
+            setSearchOpen(true);
+          } else lastShift = now;
+        }
+        return;
+      }
+      lastShift = 0;
+      if (matches(e, bindingFor("search", keys))) {
+        e.preventDefault();
+        setSearchOpen(true);
+      } else if (matches(e, bindingFor("settings", keys))) {
         e.preventDefault();
         setSettingsOpen(true);
       } else if (matches(e, bindingFor("history", keys))) {
@@ -359,6 +378,38 @@ export default function App() {
       }}
     />
   );
+  /** Open what a search result points at. Shift opens a table on its structure. */
+  const openFromSearch = (t: Target, shift: boolean) => {
+    setSearchOpen(false);
+    if (t.kind === "table" || t.kind === "column") {
+      const conn = conns.find((c) => c.id === t.connId);
+      if (!conn) return;
+      if (conn.config.driver === "mongodb") openCollection(conn, t.schema, t.table);
+      else if (conn.config.driver === "redis") openRedis(conn, t.schema, t.table);
+      else openTable(conn, t.schema, t.table, shift ? "structure" : "data");
+    } else if (t.kind === "file") {
+      const config = saved.find((c) => c.id === t.configId);
+      if (!config) return;
+      const open = conns.find((c) => c.id === config.id);
+      if (open) {
+        const tab = tabs.find((x) => "connId" in x && x.connId === open.id);
+        if (tab) setActiveKey(tab.key);
+        else if (isSql(open)) openConsole(open, "", false);
+      } else void connectConfig(config);
+    } else if (t.id === "settings") setSettingsOpen(true);
+    else if (t.id === "history") openHistory();
+    else if (t.id === "add") setDialog({ editing: null });
+    else if (sqlConn) {
+      if (t.id === "console") openConsole(sqlConn, "", false);
+      else if (t.id === "compare") openCompare(sqlConn);
+      else if (t.id === "diagram") {
+        const s = activeTab?.kind === "table" || activeTab?.kind === "diagram" ? activeTab.schema : defaultSchema(sqlConn.schema)?.name;
+        if (s) openDiagram(sqlConn, s);
+      }
+    }
+  };
+
+  const searchEl = searchOpen && <SearchDialog conns={conns} saved={saved} sqlOpen={sqlConn !== null} onOpen={openFromSearch} onClose={() => setSearchOpen(false)} />;
   const settingsEl = settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />;
   const dialogEl = dialog && (
     <ConnectDialog
@@ -424,6 +475,7 @@ export default function App() {
           onSettings={() => setSettingsOpen(true)}
         />
         {settingsEl}
+        {searchEl}
         {dialogEl}
         {confirmEl}
 {exportEl}
@@ -436,8 +488,9 @@ export default function App() {
 
   return (
     <div className="app">
-      <Header conn={activeConn} onRun={activeTab?.kind === "console" && canRun ? () => runRef.current?.() : null} onSettings={() => setSettingsOpen(true)} />
+      <Header conn={activeConn} onRun={activeTab?.kind === "console" && canRun ? () => runRef.current?.() : null} onSettings={() => setSettingsOpen(true)} onSearch={() => setSearchOpen(true)} />
       {settingsEl}
+      {searchEl}
       {closeEl}
       <div className="workspace">
         <ToolRail
