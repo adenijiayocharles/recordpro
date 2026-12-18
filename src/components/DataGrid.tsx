@@ -1,4 +1,5 @@
 import { fromPickerValue, pickerKind, toPickerValue } from "../lib/datePick";
+import { DatePicker } from "./DatePicker";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { columnSizingFeature, createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -377,40 +378,58 @@ function cellColor(kind: Kind, info: ColumnInfo): string {
 /** One cell's text box. Enter or leaving it keeps the value, Escape drops it. */
 function CellEditor({ initial, dataType, onCommit, onCancel }: { initial: string; dataType: string; onCommit: (text: string | null) => void; onCancel: () => void }) {
   const [text, setText] = useState(initial);
-  // Date and time columns open the system picker; text the picker cannot show stays a plain box.
-  const kind = pickerKind(dataType);
-  const picked = kind ? toPickerValue(initial, kind) : null;
-  const picker = kind && picked !== null ? kind : null;
-  const [pickValue, setPickValue] = useState(picked ?? "");
   const done = useRef(false);
+  const [box, setBox] = useState<HTMLInputElement | null>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
+  // Date and time columns open a calendar; the text box stays, so odd values can still be typed.
+  const kind = pickerKind(dataType);
+  const [open, setOpen] = useState(kind !== null);
   const finish = (value: string | null) => {
     if (done.current) return;
     done.current = true;
     onCommit(value);
   };
+  const picked = kind ? (toPickerValue(text, kind) ?? "") : "";
   return (
     <>
       <input
+        ref={setBox}
         className="cell-input mono"
         autoFocus
         aria-label="Cell value"
-        type={picker === "date" ? "date" : picker === "datetime" ? "datetime-local" : picker === "time" ? "time" : "text"}
-        step={picker === "datetime" || picker === "time" ? 1 : undefined}
-        value={picker ? pickValue : text}
-        onFocus={(e) => !picker && e.currentTarget.select()}
-        onChange={(e) => (picker ? setPickValue(e.target.value) : setText(e.target.value))}
-        onBlur={() => finish(picker ? fromPickerValue(pickValue, picker, initial) : text)}
+        value={text}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => setText(e.target.value)}
+        // Clicking inside the calendar moves focus there; that is not the end of the edit.
+        onBlur={(e) => !pickerRef.current?.contains(e.relatedTarget as Node | null) && finish(text)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") finish(picker ? fromPickerValue(pickValue, picker, initial) : text);
+          if (e.key === "Enter") finish(text);
           if (e.key === "Escape") {
             done.current = true;
             onCancel();
           }
+          if (e.key === "ArrowDown" && kind) setOpen(true);
         }}
       />
+      {kind && (
+        <button type="button" className="cell-null" title="Pick a date" aria-label="Pick a date" onMouseDown={(e) => (e.preventDefault(), setOpen((o) => !o))}>
+          ▾
+        </button>
+      )}
       <button type="button" className="cell-null" title="Set to NULL" onMouseDown={(e) => (e.preventDefault(), finish(null))}>
         NULL
       </button>
+      {kind && open && (
+        <DatePicker
+          ref={pickerRef}
+          kind={kind}
+          value={picked}
+          anchor={box}
+          onChange={(v) => setText(fromPickerValue(v, kind, initial))}
+          onDone={(v) => finish(v === undefined ? text : fromPickerValue(v, kind, initial))}
+          onClose={() => setOpen(false)}
+        />
+      )}
     </>
   );
 }
