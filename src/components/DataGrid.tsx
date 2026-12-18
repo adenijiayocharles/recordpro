@@ -81,22 +81,38 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   const showNumbers = st.rowNumbers || !!edit;
   const numWidth = showNumbers ? NUM_WIDTH : 0;
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [editing, setEditing] = useState<{ row: number; col: string } | null>(null);
+  type Span = { r1: number; c1: number; r2: number; c2: number };
+  // `span` is set when the editor was opened over several selected cells: its value goes to all of them.
+  const [editing, setEditing] = useState<{ row: number; col: string; span?: Span } | null>(null);
+  // Dragging across cells selects a block of them; typing a value then sets every cell in it.
+  const [range, setRange] = useState<Span | null>(null);
+  const [selecting, setSelecting] = useState(false);
+  const cellDrag = useRef<{ r: number; c: number; moved: boolean } | null>(null);
+  const multi = range !== null && (range.r1 !== range.r2 || range.c1 !== range.c2);
+  const inRange = (row: number, col: number) => multi && row >= range.r1 && row <= range.r2 && col >= range.c1 && col <= range.c2;
   // Dragging down the row numbers picks a run of rows; a plain click on the only picked row lets go of it.
   const drag = useRef<{ anchor: number; moved: boolean; wasOnly: boolean } | null>(null);
+  const editRef = useRef(edit);
+  const live = useRef({ range, doubleClick: st.doubleClickEdit, headerIds: [] as string[] });
+  useEffect(() => {
+    editRef.current = edit;
+    live.current = { range, doubleClick: st.doubleClickEdit, headerIds: live.current.headerIds };
+  });
   useEffect(() => {
     const up = () => {
       const d = drag.current;
       drag.current = null;
       if (d && !d.moved && d.wasOnly) editRef.current?.onSelect(null);
+      const c = cellDrag.current;
+      cellDrag.current = null;
+      setSelecting(false);
+      // In click-to-edit mode, letting go over a block opens it for editing right away.
+      const { range: r, doubleClick, headerIds } = live.current;
+      if (c?.moved && r && editRef.current && !doubleClick && headerIds[r.c1]) setEditing({ row: r.r1, col: headerIds[r.c1], span: r });
     };
     window.addEventListener("mouseup", up);
     return () => window.removeEventListener("mouseup", up);
   }, []);
-  const editRef = useRef(edit);
-  useEffect(() => {
-    editRef.current = edit;
-  });
   const picked = (row: number) => !!edit?.selection && row >= Math.min(edit.selection.from, edit.selection.to) && row <= Math.max(edit.selection.from, edit.selection.to);
   const [active, setActive] = useState<{ row: number; col: number } | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -200,6 +216,18 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
     else if (left + width > el.scrollLeft + el.clientWidth) el.scrollLeft = left + width - el.clientWidth;
   };
 
+  useEffect(() => {
+    live.current.headerIds = headers.map((h) => h.id);
+  });
+
+  /** Open the editor on a cell, or over the whole selected block when the cell is part of one. */
+  const startEdit = (row: number, col: number) => {
+    const id = headers[col]?.id;
+    if (!id) return;
+    if (inRange(row, col) && range) setEditing({ row: range.r1, col: headers[range.c1].id, span: range });
+    else setEditing({ row, col: id });
+  };
+
   const cellId = (row: number, col: number) => `cell-${row}-${col}`;
 
   /** Arrow keys, Home/End and PageUp/PageDown move between cells; Enter or F2 opens the cell to edit. */
@@ -223,14 +251,18 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
         const id = headers[at.col]?.id;
         if (edit && id && active && edit.rowState(at.row) !== "deleted") {
           e.preventDefault();
-          setEditing({ row: at.row, col: id });
+          startEdit(at.row, at.col);
         }
         return;
       }
+      case "Escape":
+        setRange(null);
+        return;
       default:
         return;
     }
     e.preventDefault();
+    setRange(null);
     setActive(next);
     keepInView(next.row, next.col);
     const id = headers[next.col]?.id;
@@ -241,7 +273,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   return (
     <div className="grid-scroll" ref={scrollRef}>
       <div
-        className={"grid" + (st.zebra ? " zebra" : "")}
+        className={"grid" + (st.zebra ? " zebra" : "") + (selecting ? " selecting" : "")}
         role="grid"
         ref={gridRef}
         tabIndex={0}
@@ -367,7 +399,15 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                           initial={value === null || value === undefined ? "" : String(value)}
                           dataType={m.info.data_type}
                           onCommit={(text) => {
-                            edit?.commit(v.index, cell.column.id, text);
+                            const span = editing?.span;
+                            if (span) {
+                              // Every selected cell gets the value, except in rows marked for deletion.
+                              for (let r = span.r1; r <= span.r2; r++) {
+                                if (edit?.rowState(r) === "deleted") continue;
+                                for (let c = span.c1; c <= span.c2; c++) edit?.commit(r, headers[c].id, text);
+                              }
+                              setRange(null);
+                            } else edit?.commit(v.index, cell.column.id, text);
                             setEditing(null);
                             gridRef.current?.focus();
                           }}
@@ -384,14 +424,34 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                       key={cell.id}
                       id={cellId(v.index, colIndex)}
                       role="gridcell"
-                      className={"cell" + (k.right ? " right" : "") + (changed && st.highlightEdited ? " cell-changed" : "") + (pinned.has(cell.column.id) ? " pinned" : "") + (active?.row === v.index && active.col === colIndex ? " active" : "")}
+                      className={"cell" + (k.right ? " right" : "") + (changed && st.highlightEdited ? " cell-changed" : "") + (pinned.has(cell.column.id) ? " pinned" : "") + (active?.row === v.index && active.col === colIndex ? " active" : "") + (inRange(v.index, colIndex) ? " in-range" : "")}
                       style={{ width, ...pinStyle(cell.column.id), color: value === null || value === undefined ? undefined : cellColor(m.kind, m.info) }}
+                      onMouseDown={
+                        edit
+                          ? (e) => {
+                              if (e.button === 0) cellDrag.current = { r: v.index, c: colIndex, moved: false };
+                            }
+                          : undefined
+                      }
+                      onMouseEnter={() => {
+                        const d = cellDrag.current;
+                        if (!d || !edit) return;
+                        if (v.index !== d.r || colIndex !== d.c) d.moved = true;
+                        if (!d.moved) return;
+                        setSelecting(true);
+                        setActive({ row: d.r, col: d.c });
+                        setRange({ r1: Math.min(d.r, v.index), r2: Math.max(d.r, v.index), c1: Math.min(d.c, colIndex), c2: Math.max(d.c, colIndex) });
+                        // Their rows are picked too, so the trash icon marks them for deletion.
+                        edit.onSelect({ from: d.r, to: v.index });
+                      }}
                       onClick={() => {
                         setActive({ row: v.index, col: colIndex });
                         onSelectColumn(m.info);
-                        if (!st.doubleClickEdit && edit && state !== "deleted") setEditing({ row: v.index, col: cell.column.id });
+                        // A click inside a selected block keeps it; anywhere else lets go of it.
+                        if (!inRange(v.index, colIndex)) setRange(null);
+                        if (!st.doubleClickEdit && edit && state !== "deleted") startEdit(v.index, colIndex);
                       }}
-                      onDoubleClick={st.doubleClickEdit && edit && state !== "deleted" ? () => setEditing({ row: v.index, col: cell.column.id }) : undefined}
+                      onDoubleClick={st.doubleClickEdit && edit && state !== "deleted" ? () => startEdit(v.index, colIndex) : undefined}
                       title={value === null ? "NULL" : value === undefined ? "Uses the column's default" : String(value)}
                     >
                       {value === null ? <span className="null">{nullText}</span> : value === undefined ? <span className="null">DEFAULT</span> : display(value, m.kind, m.info, st)}
