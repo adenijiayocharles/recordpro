@@ -54,8 +54,9 @@ export interface GridEdit {
   isChanged: (row: number, column: string) => boolean;
   /** `null` sets NULL. */
   commit: (row: number, column: string, text: string | null) => void;
-  selectedRow: number | null;
-  onSelectRow: (row: number | null) => void;
+  /** The rows picked by their numbers, from the first to the last (inclusive), or null. */
+  selection: { from: number; to: number } | null;
+  onSelect: (range: { from: number; to: number } | null) => void;
 }
 
 interface Props {
@@ -81,6 +82,22 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   const numWidth = showNumbers ? NUM_WIDTH : 0;
   const scrollRef = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState<{ row: number; col: string } | null>(null);
+  // Dragging down the row numbers picks a run of rows; a plain click on the only picked row lets go of it.
+  const drag = useRef<{ anchor: number; moved: boolean; wasOnly: boolean } | null>(null);
+  useEffect(() => {
+    const up = () => {
+      const d = drag.current;
+      drag.current = null;
+      if (d && !d.moved && d.wasOnly) editRef.current?.onSelect(null);
+    };
+    window.addEventListener("mouseup", up);
+    return () => window.removeEventListener("mouseup", up);
+  }, []);
+  const editRef = useRef(edit);
+  useEffect(() => {
+    editRef.current = edit;
+  });
+  const picked = (row: number) => !!edit?.selection && row >= Math.min(edit.selection.from, edit.selection.to) && row <= Math.max(edit.selection.from, edit.selection.to);
   const [active, setActive] = useState<{ row: number; col: number } | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -299,16 +316,38 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                 key={row.id}
                 role="row"
                 aria-rowindex={v.index + 2}
-                aria-selected={edit ? edit.selectedRow === v.index : undefined}
-                className={"grid-row" + (state === "deleted" ? " row-deleted" : "") + (isNew ? " row-new" : "") + (edit?.selectedRow === v.index ? " row-selected" : "") + (v.index % 2 ? " odd" : "")}
+                aria-selected={edit ? picked(v.index) : undefined}
+                className={"grid-row" + (state === "deleted" ? " row-deleted" : "") + (isNew ? " row-new" : "") + (picked(v.index) ? " row-selected" : "") + (v.index % 2 ? " odd" : "")}
                 style={{ height: rowH, transform: `translateY(${v.start}px)` }}
+                onMouseEnter={() => {
+                  const d = drag.current;
+                  if (!d || !edit) return;
+                  d.moved = d.moved || v.index !== d.anchor;
+                  edit.onSelect({ from: d.anchor, to: v.index });
+                }}
               >
                 {showNumbers && (
                 <div
                   className={"cell rownum" + (edit ? " pickable" : "")}
                   role="rowheader"
-                  title={edit ? "Select this row" : undefined}
-                  onClick={edit ? () => edit.onSelectRow(edit.selectedRow === v.index ? null : v.index) : undefined}
+                  title={edit ? "Click to select this row, or drag down to select several (⇧-click extends)" : undefined}
+                  onMouseDown={
+                    edit
+                      ? (e) => {
+                          if (e.button !== 0) return;
+                          e.preventDefault();
+                          const sel = edit.selection;
+                          const only = !!sel && sel.from === v.index && sel.to === v.index;
+                          if (e.shiftKey && sel) {
+                            drag.current = { anchor: sel.from, moved: true, wasOnly: false };
+                            edit.onSelect({ from: sel.from, to: v.index });
+                          } else {
+                            drag.current = { anchor: v.index, moved: false, wasOnly: only };
+                            edit.onSelect({ from: v.index, to: v.index });
+                          }
+                        }
+                      : undefined
+                  }
                 >
                   {isNew ? "+" : st.rowNumbers ? offset + v.index + 1 : ""}
                 </div>

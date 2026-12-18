@@ -35,6 +35,18 @@ export function toggleDelete(edits: RowEdit[], key: Value[]): RowEdit[] {
   return [...edits.filter((e) => !sameKey(e, k)), { kind: "delete", key }];
 }
 
+/**
+ * Mark every given loaded row for deletion (`on`), or take the marks off. Rows already
+ * in the wanted state are left alone, so it never flips some rows the wrong way.
+ */
+export function setDeleted(edits: RowEdit[], keys: Value[][], on: boolean): RowEdit[] {
+  return keys.reduce((acc, key) => {
+    const k = keyOf(key);
+    const marked = acc.some((e) => e.kind === "delete" && sameKey(e, k));
+    return marked === on ? acc : toggleDelete(acc, key);
+  }, edits);
+}
+
 export const insertsOf = (edits: RowEdit[]): Insert[] => edits.filter((e): e is Insert => e.kind === "insert");
 
 export const addInsert = (edits: RowEdit[]): RowEdit[] => [...edits, { kind: "insert", values: [] }];

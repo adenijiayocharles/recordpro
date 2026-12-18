@@ -1,10 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { RowEdit, Value } from "./api";
-import { addInsert, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, toggleDelete } from "./edits";
+import { addInsert, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, setDeleted, toggleDelete } from "./edits";
 
 const key = (id: string): Value[] => [{ column: "id", value: id }];
 
 describe("row edits", () => {
+  it("marks several rows for deletion at once without flipping ones already marked", () => {
+    let e = toggleDelete(editCell([], key("2"), "name", "a", "b"), key("1"));
+    e = setDeleted(e, [key("1"), key("2"), key("3")], true);
+    expect(e.filter((x) => x.kind === "delete")).toHaveLength(3);
+    expect(e.some((x) => x.kind === "update")).toBe(false);
+    e = setDeleted(e, [key("1"), key("3")], false);
+    expect(e).toEqual([{ kind: "delete", key: key("2") }]);
+  });
+
   it("edits a cell, merges further edits to the row, and drops edits that restore the original", () => {
     let e: RowEdit[] = [];
     e = editCell(e, key("1"), "name", "Ann", "Anna");
