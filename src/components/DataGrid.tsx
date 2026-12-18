@@ -1,3 +1,4 @@
+import { fromPickerValue, pickerKind, toPickerValue } from "../lib/datePick";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { columnSizingFeature, createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -324,6 +325,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                       <div key={cell.id} role="gridcell" className="cell editing" style={{ width }}>
                         <CellEditor
                           initial={value === null || value === undefined ? "" : String(value)}
+                          dataType={m.info.data_type}
                           onCommit={(text) => {
                             edit?.commit(v.index, cell.column.id, text);
                             setEditing(null);
@@ -373,8 +375,13 @@ function cellColor(kind: Kind, info: ColumnInfo): string {
 }
 
 /** One cell's text box. Enter or leaving it keeps the value, Escape drops it. */
-function CellEditor({ initial, onCommit, onCancel }: { initial: string; onCommit: (text: string | null) => void; onCancel: () => void }) {
+function CellEditor({ initial, dataType, onCommit, onCancel }: { initial: string; dataType: string; onCommit: (text: string | null) => void; onCancel: () => void }) {
   const [text, setText] = useState(initial);
+  // Date and time columns open the system picker; text the picker cannot show stays a plain box.
+  const kind = pickerKind(dataType);
+  const picked = kind ? toPickerValue(initial, kind) : null;
+  const picker = kind && picked !== null ? kind : null;
+  const [pickValue, setPickValue] = useState(picked ?? "");
   const done = useRef(false);
   const finish = (value: string | null) => {
     if (done.current) return;
@@ -387,12 +394,14 @@ function CellEditor({ initial, onCommit, onCancel }: { initial: string; onCommit
         className="cell-input mono"
         autoFocus
         aria-label="Cell value"
-        value={text}
-        onFocus={(e) => e.currentTarget.select()}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={() => finish(text)}
+        type={picker === "date" ? "date" : picker === "datetime" ? "datetime-local" : picker === "time" ? "time" : "text"}
+        step={picker === "datetime" || picker === "time" ? 1 : undefined}
+        value={picker ? pickValue : text}
+        onFocus={(e) => !picker && e.currentTarget.select()}
+        onChange={(e) => (picker ? setPickValue(e.target.value) : setText(e.target.value))}
+        onBlur={() => finish(picker ? fromPickerValue(pickValue, picker, initial) : text)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") finish(text);
+          if (e.key === "Enter") finish(picker ? fromPickerValue(pickValue, picker, initial) : text);
           if (e.key === "Escape") {
             done.current = true;
             onCancel();
