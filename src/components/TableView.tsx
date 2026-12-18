@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DataGrid, type GridEdit } from "./DataGrid";
 import { Icon, PATHS } from "./Icon";
 import { api, errorMessage, type Cell, type ColumnInfo, type Page, type Sort, type Change, type RowEdit, type TableDetail, type TableInfo, type Value } from "../lib/api";
-import { addInsert, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, summarizeEdit, toggleDelete } from "../lib/edits";
+import { addInsert, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, revertRow, rowHasEdits, summarizeEdit, toggleDelete } from "../lib/edits";
 import { badge as changeBadge, summarize as summarizeChange } from "../lib/changes";
 import { describeColumn } from "../lib/columnKind";
 import { DdlView } from "./DdlView";
@@ -56,6 +56,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   const counted = useRef<{ key: string; total: number } | null>(null);
   const [pickedRow, setPickedRow] = useState<number | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
   const [edit, setEdit] = useState<{ mode: "rename" | "type"; column: string } | null>(null);
   const queue = (c: Change) => setPending((p) => [...p, c]);
   const onRowAction = (a: RowAction) => {
@@ -170,6 +171,15 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
     } catch (e) {
       setError(errorMessage(e));
     }
+  };
+
+  // Whether the picked row has anything staged, so it can be put back as it was.
+  const pickedHasEdits = pickedRow !== null && (pickedRow >= loaded.length || rowHasEdits(rowEdits, keyAt(pickedRow)));
+  const revertPicked = () => {
+    if (pickedRow === null) return;
+    if (pickedRow >= loaded.length) setRowEdits((e) => removeInsert(e, pickedRow - loaded.length));
+    else setRowEdits((e) => revertRow(e, keyAt(pickedRow)));
+    setPickedRow(null);
   };
 
   const deleteRow = (confirmed = false) => {
@@ -299,6 +309,12 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
             <Button type="button" disabled={!canEditRows || pickedRow === null} title={whyNotEditable ?? (pickedRow === null ? "Select a row by its number first" : undefined)} onClick={() => deleteRow()}>
               Delete row
             </Button>
+            <Button type="button" disabled={!pickedHasEdits} title={pickedRow === null ? "Select a row by its number first" : pickedHasEdits ? "Put this row back as it was" : "This row has no changes"} onClick={revertPicked}>
+              Revert row
+            </Button>
+            <Button type="button" disabled={rowEdits.length === 0} title={rowEdits.length === 0 ? "Nothing to discard" : "Drop every change that has not been applied"} onClick={() => setConfirmingDiscard(true)}>
+              Discard all
+            </Button>
             <Button type="button" className="primary-lite" disabled={rowEdits.length === 0} title={rowEdits.length === 0 ? (whyNotEditable ?? "Double-click a cell to edit it") : undefined} onClick={() => setDialog("review-rows")}>
               Review &amp; apply{rowEdits.length > 0 ? ` (${rowEdits.length})` : ""}
             </Button>
@@ -427,6 +443,19 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
           currentType={detail.columns.find((c) => c.name === edit.column)?.data_type ?? ""}
           onCancel={() => setEdit(null)}
           onAdd={(c) => (queue(c), setEdit(null))}
+        />
+      )}
+      {confirmingDiscard && (
+        <ConfirmDialog
+          title="Discard all changes?"
+          message={`${rowEdits.length} ${rowEdits.length === 1 ? "change" : "changes"} that have not been applied will be dropped. The database is not touched.`}
+          confirmLabel="Discard"
+          onCancel={() => setConfirmingDiscard(false)}
+          onConfirm={() => {
+            setConfirmingDiscard(false);
+            setRowEdits([]);
+            setPickedRow(null);
+          }}
         />
       )}
       {confirmingDelete && (

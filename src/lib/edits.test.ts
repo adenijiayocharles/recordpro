@@ -1,10 +1,22 @@
 import { describe, expect, it } from "vitest";
 import type { RowEdit, Value } from "./api";
-import { addInsert, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, toggleDelete } from "./edits";
+import { addInsert, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, revertRow, rowHasEdits, toggleDelete } from "./edits";
 
 const key = (id: string): Value[] => [{ column: "id", value: id }];
 
 describe("row edits", () => {
+  it("reverts one row, whether it was edited or marked for deletion, and leaves the others", () => {
+    let e = editCell([], key("1"), "name", "a", "b");
+    e = editCell(e, key("2"), "name", "c", "d");
+    e = toggleDelete(e, key("3"));
+    expect(rowHasEdits(e, key("1"))).toBe(true);
+    expect(rowHasEdits(e, key("9"))).toBe(false);
+    e = revertRow(revertRow(e, key("1")), key("3"));
+    expect(e).toHaveLength(1);
+    expect(rowHasEdits(e, key("2"))).toBe(true);
+    expect(revertRow(e, key("9"))).toEqual(e);
+  });
+
   it("edits a cell, merges further edits to the row, and drops edits that restore the original", () => {
     let e: RowEdit[] = [];
     e = editCell(e, key("1"), "name", "Ann", "Anna");
