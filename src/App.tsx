@@ -16,29 +16,22 @@ import { ToolRail } from "./components/ToolRail";
 import { defaultSchema } from "./lib/defaultSchema";
 import { Welcome } from "./components/Welcome";
 import { api, blankConfig, errorMessage, type ConnectionConfig, type HistoryEntry, type Opened, type Secrets } from "./lib/api";
-import type { Conn, Status, Tab, TableViewMode } from "./lib/types";
+import type { Conn, Status } from "./lib/types";
 import { Button } from "./components/ui";
 import { TabStrip } from "./components/TabStrip";
 import { TabPages } from "./components/TabPages";
-import { afterClose, afterDrop, tabConnId } from "./lib/tabs";
+import { useTabs } from "./lib/useTabs";
 import { useGlobalErrors } from "./lib/useGlobalErrors";
 import { useShortcuts } from "./lib/useShortcuts";
 
 const ImportDialog = lazy(() => import("./components/ImportDialog").then((m) => ({ default: m.ImportDialog })));
 
-const HISTORY_TAB: Tab = { key: "history", kind: "history", title: "History" };
-
 export default function App() {
   const [saved, setSaved] = useState<ConnectionConfig[]>([]);
   const [conns, setConns] = useState<Conn[]>([]);
-  const [tabs, setTabs] = useState<Tab[]>([]);
-  const [activeKey, setActiveKey] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ editing: ConnectionConfig | null } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  /** Consoles with a manual transaction open, and a close waiting for a yes. */
-  const openTxns = useRef(new Set<string>());
-  const [pendingClose, setPendingClose] = useState<{ keys: string[]; keep?: string } | null>(null);
   const { historyDays } = useSettings();
 
   // Trim old history to the chosen length at start and whenever the choice changes.
@@ -51,6 +44,28 @@ export default function App() {
   const [importTick, setImportTick] = useState(0);
   const [exporting, setExporting] = useState<{ conn: Conn; source: ExportSource } | null>(null);
   const [status, setStatus] = useState<Status>({});
+  const {
+    tabs,
+    activeKey,
+    activeTab,
+    activeConnId,
+    setActiveKey,
+    setTableView,
+    openTable,
+    openDiagram,
+    openCollection,
+    openRedis,
+    openCompare,
+    openConsole,
+    openHistory,
+    closeTabs,
+    pendingClose,
+    cancelClose,
+    confirmClose,
+    setTxn,
+    dropConnTabs,
+  } = useTabs(() => setStatus({}));
+  useShortcuts({ search: () => setSearchOpen(true), settings: () => setSettingsOpen(true), history: openHistory });
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -59,7 +74,6 @@ export default function App() {
   const [connecting, setConnecting] = useState<Set<string>>(new Set());
   const [canRun, setCanRun] = useState(false);
   const runRef = useRef<(() => void) | null>(null);
-  const consoles = useRef(0);
   /** A write waiting for a yes on a production data source. */
   const [prodAsk, setProdAsk] = useState<{ what: string; answer: (yes: boolean) => void } | null>(null);
 
@@ -81,8 +95,7 @@ export default function App() {
     setCanRun(fn !== null);
   }, []);
 
-  const activeTab = tabs.find((t) => t.key === activeKey) ?? null;
-  const activeConn = conns.find((c) => c.id === tabConnId(activeTab)) ?? conns[conns.length - 1] ?? null;
+  const activeConn = conns.find((c) => c.id === activeConnId) ?? conns[conns.length - 1] ?? null;
   // Consoles, diagrams and compare are SQL tools.
   const isSql = (c: Conn) => c.config.driver !== "mongodb" && c.config.driver !== "redis";
   const sqlConns = conns.filter(isSql);
@@ -169,97 +182,9 @@ export default function App() {
       await connectConfig(config);
     });
 
-  // ---- tabs ----
-
-  const openTab = useCallback((tab: Tab) => {
-    setTabs((ts) => (ts.some((t) => t.key === tab.key) ? ts : [...ts, tab]));
-    setActiveKey(tab.key);
-  }, []);
-
-  const openTable = (conn: Conn, schema: string, table: string, view: TableViewMode = "data") => {
-    const key = `${conn.id}/${schema}/${table}`;
-    // An open tab switches to the view asked for rather than opening a second one.
-    setTabs((ts) => ts.map((t) => (t.kind === "table" && t.key === key ? { ...t, view } : t)));
-    openTab({ key, kind: "table", connId: conn.id, schema, table, title: table, view });
-  };
-
-  const setTableView = (key: string, view: TableViewMode) =>
-    setTabs((ts) => ts.map((t) => (t.kind === "table" && t.key === key ? { ...t, view } : t)));
-
-  const openDiagram = (conn: Conn, schema: string, focus?: string) => {
-    const key = `diagram:${conn.id}/${schema}`;
-    setTabs((ts) => ts.map((t) => (t.kind === "diagram" && t.key === key ? { ...t, focus } : t)));
-    openTab({ key, kind: "diagram", connId: conn.id, schema, focus, title: `${schema} diagram` });
-  };
-
-  const openCollection = (conn: Conn, database: string, collection: string) =>
-    openTab({ key: `${conn.id}/${database}/${collection}`, kind: "collection", connId: conn.id, database, collection, title: collection });
-
-  /** `group` is a key group from the explorer (`session:*`), or `(no prefix)`. */
-  const openRedis = (conn: Conn, database: string, group: string) => {
-    const db = Number(database.replace(/^db/, "")) || 0;
-    const pattern = group.endsWith(":*") ? group : "*";
-    openTab({ key: `redis:${conn.id}/${db}/${pattern}`, kind: "redis", connId: conn.id, db, pattern, title: `db${db} ${pattern}` });
-  };
-
-  const compares = useRef(0);
-  const openCompare = (conn: Conn, schema?: string, table?: string) => {
-    compares.current += 1;
-    openTab({
-      key: `compare:${compares.current}`,
-      kind: "compare",
-      title: table ? `Compare ${table}` : "Data compare",
-      left: schema && table ? { connId: conn.id, schema, table } : undefined,
-    });
-  };
-
-  const openConsole = (conn: Conn, sql: string, run: boolean) => {
-    consoles.current += 1;
-    openTab({
-      key: `console:${consoles.current}`,
-      kind: "console",
-      connId: conn.id,
-      title: consoles.current === 1 ? "console" : `console ${consoles.current}`,
-      initialSql: sql,
-      autoRun: run,
-    });
-  };
-
-  const openHistory = () => openTab(HISTORY_TAB);
-  useShortcuts({ search: () => setSearchOpen(true), settings: () => setSettingsOpen(true), history: openHistory });
-
-  /** Close several tabs at once. If the open tab goes, `keep` (or the nearest one left) takes its place. */
-  const closeTabs = (keys: string[], keep?: string) => {
-    if (keys.some((k) => openTxns.current.has(k))) {
-      setPendingClose({ keys, keep });
-      return;
-    }
-    closeNow(keys, keep);
-  };
-  const closeNow = (keys: string[], keep?: string) => {
-    const gone = new Set(keys);
-    if (gone.size === 0) return;
-    gone.forEach((k) => openTxns.current.delete(k));
-    for (const t of tabs) {
-      // Closing a console closes its pinned connection, rolling back anything left open.
-      if (gone.has(t.key) && t.kind === "console") void api.endSession(t.connId, t.key).catch(() => undefined);
-    }
-    const next = afterClose(tabs, activeKey, gone, keep);
-    setTabs(next.rest);
-    if (next.activeChanged) {
-      setActiveKey(next.activeKey);
-      setStatus({});
-    }
-  };
-
   const dropConn = (id: string) => {
-    const next = afterDrop(tabs, activeKey, id);
     setConns((cs) => cs.filter((c) => c.id !== id));
-    setTabs(next.rest);
-    if (next.activeChanged) {
-      setActiveKey(next.activeKey);
-      setStatus({});
-    }
+    dropConnTabs(id);
   };
 
   // ---- data sources ----
@@ -316,13 +241,8 @@ export default function App() {
       title="Close with an open transaction?"
       message="A console has changes that are not committed. Closing it rolls them back."
       confirmLabel="Roll back and close"
-      onCancel={() => setPendingClose(null)}
-      onConfirm={() => {
-        const p = pendingClose;
-        setPendingClose(null);
-        p.keys.forEach((k) => openTxns.current.delete(k));
-        closeNow(p.keys, p.keep);
-      }}
+      onCancel={cancelClose}
+      onConfirm={confirmClose}
     />
   );
   /** Open what a search result points at. Shift opens a table on its structure. */
@@ -501,7 +421,7 @@ export default function App() {
             onOpenHistory={openHistory}
             onOpenFromHistory={openFromHistory}
             onRefresh={(c) => void refresh(c)}
-            onTxn={(key, open) => (open ? openTxns.current.add(key) : openTxns.current.delete(key))}
+            onTxn={setTxn}
             registerRun={registerRun}
           />
           {!activeTab && (
