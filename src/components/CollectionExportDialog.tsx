@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { formatCount } from "../lib/format";
 import { Dialog } from "./Dialog";
 import { save } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, type Destination, type DocumentFormat, type DocumentQuery, type ExportOptions, type ExportOutcome } from "../lib/api";
@@ -26,8 +27,6 @@ const NOTES: Record<DocumentFormat, string> = {
   tsv: "Like CSV, with tabs between the values.",
 };
 
-const fmt = (n: number) => n.toLocaleString("en-US");
-
 /** Writes every document a collection query matches to a file or the clipboard. */
 export function CollectionExportDialog({ conn, query, onClose }: Props) {
   const [format, setFormat] = useState<DocumentFormat>("json");
@@ -45,7 +44,6 @@ export function CollectionExportDialog({ conn, query, onClose }: Props) {
   // The extension follows the format until the path is typed over.
   const shownPath = edited ? path : `~/Downloads/${query.collection}.${ext}`;
   const filtered = [query.filter, query.project].some((t) => t.trim() !== "");
-
 
   const browse = async () => {
     try {
@@ -98,7 +96,7 @@ export function CollectionExportDialog({ conn, query, onClose }: Props) {
           <div className="export-main">
             <p className="export-summary">
               Exporting <b>every document that matches</b> in <code>{query.database}.{query.collection}</code>
-              {filtered ? ", using the filter and projection on screen" : ""}. Up to {fmt(100_000)} documents.
+              {filtered ? ", using the filter and projection on screen" : ""}. Up to {formatCount(100_000)} documents.
             </p>
             <p className="field-note">{NOTES[format]}</p>
             <div className="field-grid three">
@@ -153,7 +151,7 @@ export function CollectionExportDialog({ conn, query, onClose }: Props) {
             )}
             {done && (
               <div className="banner ok" role="status">
-                {done.path ? `Saved ${fmt(done.rows)} documents (${fmt(done.bytes)} bytes) to ${done.path}` : `Copied ${fmt(done.rows)} documents to the clipboard`}
+                {done.path ? `Saved ${formatCount(done.rows)} documents (${formatCount(done.bytes)} bytes) to ${done.path}` : `Copied ${formatCount(done.rows)} documents to the clipboard`}
               </div>
             )}
           </div>

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { formatCount } from "../lib/format";
 import { Dialog } from "./Dialog";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, type ColumnMapping, type DateFormat, type FileInfo, type ImportSample } from "../lib/api";
@@ -16,7 +17,6 @@ interface Props {
   onImported: () => void;
 }
 
-const fmt = (n: number) => n.toLocaleString("en-US");
 const DELIMITERS: { value: string; label: string }[] = [
   { value: "", label: "Detect" },
   { value: ",", label: "Comma ," },
@@ -43,7 +43,6 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
   const tables = useMemo(() => conn.schema.schemas.find((s) => s.name === schema)?.tables.filter((t) => t.kind === "table") ?? [], [conn.schema, schema]);
   const columns = useMemo(() => tables.find((t) => t.name === target)?.columns ?? [], [tables, target]);
   const subject = driver === "sqlite" ? target : `${schema}.${target}`;
-
 
   const inspect = async (p: string, d: string, rematch: boolean) => {
     setBusy(true);
@@ -160,7 +159,7 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
         <div className="import-body">
           {imported !== null ? (
             <div className="banner ok" role="status">
-              Imported {fmt(imported)} {imported === 1 ? "row" : "rows"} into {subject}.
+              Imported {formatCount(imported)} {imported === 1 ? "row" : "rows"} into {subject}.
             </div>
           ) : step === 1 ? (
             <>
@@ -190,7 +189,7 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
               <div className="import-file">
                 <span className="mono">{path.split(/[\\/]/).pop()}</span>
                 <span className="dim">
-                  {fmt(total)} rows · {info.encoding} · {DELIMITER_NAME[info.delimiter] ?? info.delimiter}
+                  {formatCount(total)} rows · {info.encoding} · {DELIMITER_NAME[info.delimiter] ?? info.delimiter}
                 </span>
                 <div className="grow" />
                 <label className="inline-field">
@@ -273,7 +272,7 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
           ) : step === 3 && sample ? (
             <>
               <p className="export-summary">
-                Importing <b>{fmt(sample.rows)} {sample.rows === 1 ? "row" : "rows"}</b> into <code>{subject}</code> from <code>{path.split(/[\\/]/).pop()}</code>
+                Importing <b>{formatCount(sample.rows)} {sample.rows === 1 ? "row" : "rows"}</b> into <code>{subject}</code> from <code>{path.split(/[\\/]/).pop()}</code>
               </p>
               {sample.problems.length > 0 && (
                 <div className="alert-red" role="alert">
@@ -332,7 +331,7 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
               )}
               {step === 3 && (
                 <Button type="button" variant="primary" disabled={busy || !sample || sample.problems.length > 0 || sample.rows === 0} onClick={() => void run()}>
-                  {busy ? "Importing…" : `Import ${fmt(sample?.rows ?? 0)} ${sample?.rows === 1 ? "row" : "rows"}`}
+                  {busy ? "Importing…" : `Import ${formatCount(sample?.rows ?? 0)} ${sample?.rows === 1 ? "row" : "rows"}`}
                 </Button>
               )}
             </>

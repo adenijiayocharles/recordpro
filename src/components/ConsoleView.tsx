@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatCount } from "../lib/format";
 import { ExportDialog } from "./ExportDialog";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { bindingFor, show } from "../lib/keymap";
@@ -45,7 +46,6 @@ interface LogLine {
   ok: boolean;
 }
 
-const fmt = (n: number) => n.toLocaleString("en-US");
 const clock = (d = new Date()) => d.toTimeString().slice(0, 8);
 
 /** `SELECT id, id` has two columns with one name; the grid needs distinct ids. */
@@ -117,9 +117,9 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
           setOutcome({ kind: "ok", result: res, at: Date.now(), sql: text, from, skip: 0 });
           const what =
             res.affected != null
-              ? `${fmt(res.affected)} row${res.affected === 1 ? "" : "s"} affected`
-              : `${fmt(res.rows.length)} row${res.rows.length === 1 ? "" : "s"}${res.truncated ? " (more not fetched)" : ""}`;
-          line = { time: clock(), text: `${first} → ${what} in ${fmt(res.elapsed_ms)} ms`, ok: true };
+              ? `${formatCount(res.affected)} row${res.affected === 1 ? "" : "s"} affected`
+              : `${formatCount(res.rows.length)} row${res.rows.length === 1 ? "" : "s"}${res.truncated ? " (more not fetched)" : ""}`;
+          line = { time: clock(), text: `${first} → ${what} in ${formatCount(res.elapsed_ms)} ms`, ok: true };
           setTab("result");
         } else {
           setOutcome({ kind: "error", error: r.error, at: Date.now() });
@@ -202,7 +202,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
       if (plan.kind === "ok") rows = `${countNodes(plan.plan.root)} plan nodes · Ran ${clock(new Date(plan.at)).slice(0, 5)}`;
     } else if (outcome.kind === "ok") {
       const r = outcome.result;
-      rows = r.affected != null ? `${fmt(r.affected)} rows affected` : `${fmt(r.rows.length)} rows · ${fmt(r.elapsed_ms)} ms`;
+      rows = r.affected != null ? `${formatCount(r.affected)} rows affected` : `${formatCount(r.rows.length)} rows · ${formatCount(r.elapsed_ms)} ms`;
     }
     onStatus({ rows, column: selected ? describeColumn(selected) : undefined });
   }, [active, onStatus, outcome, selected, tab, plan]);
@@ -301,8 +301,8 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
             {outcome.kind === "running" && "Running…"}
             {outcome.kind === "ok" &&
               (outcome.result.affected != null
-                ? `${fmt(outcome.result.affected)} rows affected · ${fmt(outcome.result.elapsed_ms)} ms · Done`
-                : `${fmt(outcome.result.rows.length)} rows · ${fmt(outcome.result.elapsed_ms)} ms · ${outcome.result.truncated && !outcome.result.pageable ? "More rows not fetched" : "Done"}`)}
+                ? `${formatCount(outcome.result.affected)} rows affected · ${formatCount(outcome.result.elapsed_ms)} ms · Done`
+                : `${formatCount(outcome.result.rows.length)} rows · ${formatCount(outcome.result.elapsed_ms)} ms · ${outcome.result.truncated && !outcome.result.pageable ? "More rows not fetched" : "Done"}`)}
             {outcome.kind === "error" && <span className="err-text">Failed</span>}
           </span>
           <Button
@@ -377,7 +377,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
           <div className="query-done" role="status">
             <Icon d={PATHS.check} size={16} width={2.5} />
             {outcome.result.affected != null
-              ? `${fmt(outcome.result.affected)} row${outcome.result.affected === 1 ? "" : "s"} affected`
+              ? `${formatCount(outcome.result.affected)} row${outcome.result.affected === 1 ? "" : "s"} affected`
               : "Statement ran"}
           </div>
         ) : (
@@ -392,7 +392,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
               resetKey={String(outcome.at)}
             />
             {outcome.result.truncated && !outcome.result.pageable && (
-              <p className="trunc-note">Showing the first {fmt(outcome.result.rows.length)} rows. Only a plain SELECT can be paged, so narrow the query or raise the fetch size under Advanced.</p>
+              <p className="trunc-note">Showing the first {formatCount(outcome.result.rows.length)} rows. Only a plain SELECT can be paged, so narrow the query or raise the fetch size under Advanced.</p>
             )}
           </div>
         )}

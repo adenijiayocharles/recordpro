@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { formatCount } from "../lib/format";
 import { api, errorMessage, type ForeignKey } from "../lib/api";
 import { CARD_HEAD, ROW_H, columnWidths, layoutDiagram, pathThrough, routeAll, verticalSegments } from "../lib/schemaTools";
 import type { Conn, Status } from "../lib/types";
@@ -62,7 +63,7 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
     const parts = [`${cols} columns`];
     if (facts) {
       parts.push(`${facts.indexes} ${facts.indexes === 1 ? "index" : "indexes"}`);
-      if (facts.rows != null) parts.push(`${facts.rows.toLocaleString("en-US")} rows (est.)`);
+      if (facts.rows != null) parts.push(`${formatCount(facts.rows)} rows (est.)`);
     }
     onStatus({ rows: `Selected: ${sel.name} · ${parts.join(" · ")}` });
   }, [active, onStatus, sel, facts, layout]);

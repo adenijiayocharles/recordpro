@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { formatCount } from "../lib/format";
 import { api, errorMessage, type HistoryEntry } from "../lib/api";
 import type { Conn } from "../lib/types";
 import { Button, TextInput } from "./ui";
@@ -10,7 +11,6 @@ interface Props {
   onOpen: (entry: HistoryEntry, run: boolean) => void;
 }
 
-const fmt = (n: number) => n.toLocaleString("en-US");
 const when = (ms: number) =>
   new Date(ms).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
@@ -99,11 +99,11 @@ export function HistoryView({ conns, active, onOpen }: Props) {
               </div>
               <div className="stat-card">
                 <span className="stat-label">Rows</span>
-                <span className="stat-value">{selected.rows == null ? "—" : fmt(selected.rows)}</span>
+                <span className="stat-value">{selected.rows == null ? "—" : formatCount(selected.rows)}</span>
               </div>
               <div className="stat-card">
                 <span className="stat-label">Duration</span>
-                <span className="stat-value">{fmt(selected.duration_ms)} ms</span>
+                <span className="stat-value">{formatCount(selected.duration_ms)} ms</span>
               </div>
               <div className="stat-card">
                 <span className="stat-label">Data source</span>
@@ -133,7 +133,7 @@ export function HistoryView({ conns, active, onOpen }: Props) {
         <div className="grow" />
         <div className="history-foot">
           <span>
-            {fmt(entries.length)} {entries.length === 1 ? "query" : "queries"} · history is kept for 90 days
+            {formatCount(entries.length)} {entries.length === 1 ? "query" : "queries"} · history is kept for 90 days
           </span>
           {confirmClear ? (
             <span className="confirm">

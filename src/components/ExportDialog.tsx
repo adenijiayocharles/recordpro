@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { formatCount } from "../lib/format";
 import { Dialog } from "./Dialog";
 import { save } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, type Cell, type Destination, type ExportFormat, type ExportOptions, type ExportOutcome } from "../lib/api";
@@ -25,7 +26,6 @@ const FORMATS: { id: ExportFormat | "excel"; name: string; note: string; ext: st
 ];
 
 const PREVIEW_ROWS = 3;
-const fmt = (n: number) => n.toLocaleString("en-US");
 const fileName = (s: ExportSource) => (s.kind === "table" ? s.table : s.name);
 
 export function ExportDialog({ conn, source, onClose }: Props) {
@@ -85,7 +85,6 @@ export function ExportDialog({ conn, source, onClose }: Props) {
     };
   }, [conn.id, conn.config.driver, source, sample, options]);
 
-
   const browse = async () => {
     try {
       const chosen = await save({ defaultPath: shownPath.replace(/^~\//, ""), filters: [{ name: FORMATS.find((f) => f.id === format)!.name, extensions: [ext] }] });
@@ -122,7 +121,7 @@ export function ExportDialog({ conn, source, onClose }: Props) {
 
   const total = sample?.total;
   const delimited = format === "csv" || format === "tsv";
-  const rowsLabel = total === undefined ? "…" : `${fmt(total)} ${total === 1 ? "row" : "rows"}`;
+  const rowsLabel = total === undefined ? "…" : `${formatCount(total)} ${total === 1 ? "row" : "rows"}`;
 
   return (
     <Dialog
@@ -243,7 +242,7 @@ export function ExportDialog({ conn, source, onClose }: Props) {
               ) : (
                 <pre className="export-preview" aria-label="Preview">
                   {preview}
-                  {total !== undefined && total > PREVIEW_ROWS && <span className="dim">… {fmt(total - PREVIEW_ROWS)} more rows</span>}
+                  {total !== undefined && total > PREVIEW_ROWS && <span className="dim">… {formatCount(total - PREVIEW_ROWS)} more rows</span>}
                 </pre>
               )}
             </div>
@@ -254,7 +253,7 @@ export function ExportDialog({ conn, source, onClose }: Props) {
             )}
             {done && (
               <div className="banner ok" role="status">
-                {done.path ? `Saved ${fmt(done.rows)} rows (${fmt(done.bytes)} bytes) to ${done.path}` : `Copied ${fmt(done.rows)} rows to the clipboard`}
+                {done.path ? `Saved ${formatCount(done.rows)} rows (${formatCount(done.bytes)} bytes) to ${done.path}` : `Copied ${formatCount(done.rows)} rows to the clipboard`}
               </div>
             )}
           </div>

@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { formatCount } from "../lib/format";
 import { api, errorMessage, type Change, type ForeignKey, type TableDetail } from "../lib/api";
 import { KINDS, kindOf } from "../lib/columnKind";
 import { formatBytes, tokenize } from "../lib/schemaTools";
@@ -22,8 +23,6 @@ interface Props {
 }
 
 export type RowAction = { kind: "rename" | "type" | "drop_column"; column: string } | { kind: "drop_index"; name: string };
-
-const fmt = (n: number) => n.toLocaleString("en-US");
 
 /** Defaults are coloured like the design: text green, numbers orange, calls blue, generated values neutral. */
 function DefaultCell({ value, generated }: { value: string | null; generated: string | null }) {
@@ -120,7 +119,7 @@ export function StructureView({ conn, schema, table, reloads, onLoaded, pending,
 
   const { stats } = detail;
   const tiles: [string, string][] = [
-    ["Rows (est.)", stats.rows_estimate == null ? "—" : fmt(stats.rows_estimate)],
+    ["Rows (est.)", stats.rows_estimate == null ? "—" : formatCount(stats.rows_estimate)],
     ["Total size", formatBytes(stats.total_bytes)],
   ];
   if (stats.owner) tiles.push(["Owner", stats.owner]);
