@@ -1,47 +1,32 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
 import { SearchDialog } from "./components/SearchDialog";
-import { ErrorBoundary } from "./components/ErrorBoundary";
 import type { Target } from "./lib/search";
 import { SettingsDialog } from "./components/SettingsDialog";
-import { getSettings, useSettings } from "./lib/settings";
-import { bindingFor, matches } from "./lib/keymap";
+import { useSettings } from "./lib/settings";
 import { markProduction, setProductionAsker } from "./lib/production";
-import { ContextMenu, type MenuItem } from "./components/ContextMenu";
 import { ExportDialog, type ExportSource } from "./components/ExportDialog";
 import { Explorer } from "./components/Explorer";
 import { Header } from "./components/Header";
-import { HistoryView } from "./components/HistoryView";
 import { Icon, PATHS } from "./components/Icon";
 import { StatusBar } from "./components/StatusBar";
-import { TableView } from "./components/TableView";
 import { ToolRail } from "./components/ToolRail";
 import { defaultSchema } from "./lib/defaultSchema";
 import { Welcome } from "./components/Welcome";
 import { api, blankConfig, errorMessage, type ConnectionConfig, type HistoryEntry, type Opened, type Secrets } from "./lib/api";
 import type { Conn, Status, Tab, TableViewMode } from "./lib/types";
 import { Button } from "./components/ui";
+import { TabStrip } from "./components/TabStrip";
+import { TabPages } from "./components/TabPages";
+import { afterClose, afterDrop, tabConnId } from "./lib/tabs";
+import { useGlobalErrors } from "./lib/useGlobalErrors";
+import { useShortcuts } from "./lib/useShortcuts";
 
-// Screens that are not needed to start working load when they are first opened.
-const ConsoleView = lazy(() => import("./components/ConsoleView").then((m) => ({ default: m.ConsoleView })));
 const ImportDialog = lazy(() => import("./components/ImportDialog").then((m) => ({ default: m.ImportDialog })));
-const CompareView = lazy(() => import("./components/CompareView").then((m) => ({ default: m.CompareView })));
-const RedisView = lazy(() => import("./components/RedisView").then((m) => ({ default: m.RedisView })));
-const CollectionView = lazy(() => import("./components/CollectionView").then((m) => ({ default: m.CollectionView })));
-const DiagramView = lazy(() => import("./components/DiagramView").then((m) => ({ default: m.DiagramView })));
 
 const HISTORY_TAB: Tab = { key: "history", kind: "history", title: "History" };
-
-/** One tab's page. If it fails to draw, only this tab shows the message and the others keep working. */
-function TabPane({ hidden, title, children }: { hidden: boolean; title: string; children: React.ReactNode }) {
-  return (
-    <div className="tab-pane" hidden={hidden}>
-      <ErrorBoundary what={`the ${title} tab`}>{children}</ErrorBoundary>
-    </div>
-  );
-}
 
 export default function App() {
   const [saved, setSaved] = useState<ConnectionConfig[]>([]);
@@ -61,38 +46,6 @@ export default function App() {
     void api.historyKeep(historyDays).catch(() => {});
   }, [historyDays]);
 
-  // Shortcuts that work anywhere. They read the latest openHistory through a ref, because that function is made fresh each render.
-  const historyRef = useRef<() => void>(() => {});
-  useEffect(() => {
-    // Pressing Shift twice quickly opens Search everywhere; any other key in between spoils it.
-    let lastShift = 0;
-    const onKey = (e: KeyboardEvent) => {
-      const keys = getSettings().keys;
-      if (e.key === "Shift") {
-        if (!e.repeat) {
-          const now = Date.now();
-          if (now - lastShift < 400) {
-            lastShift = 0;
-            setSearchOpen(true);
-          } else lastShift = now;
-        }
-        return;
-      }
-      lastShift = 0;
-      if (matches(e, bindingFor("search", keys))) {
-        e.preventDefault();
-        setSearchOpen(true);
-      } else if (matches(e, bindingFor("settings", keys))) {
-        e.preventDefault();
-        setSettingsOpen(true);
-      } else if (matches(e, bindingFor("history", keys))) {
-        e.preventDefault();
-        historyRef.current();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
   const [removing, setRemoving] = useState<ConnectionConfig | null>(null);
   const [importing, setImporting] = useState<{ conn: Conn; schema: string; table: string } | null>(null);
   const [importTick, setImportTick] = useState(0);
@@ -101,27 +54,7 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Anything that fails outside a component's own handling (a promise nobody caught, an error in an
-  // event handler) is shown in the banner and logged, instead of vanishing.
-  useEffect(() => {
-    const onRejection = (e: PromiseRejectionEvent) => {
-      e.preventDefault();
-      console.error("RecordPro: unhandled rejection", e.reason);
-      setNotice(`Something went wrong: ${errorMessage(e.reason)}`);
-    };
-    const onError = (e: ErrorEvent) => {
-      // Browsers raise this one when a resize is slower than a frame; it is harmless.
-      if (e.message.startsWith("ResizeObserver loop")) return;
-      console.error("RecordPro: unexpected error", e.error ?? e.message);
-      setNotice(`Unexpected error: ${e.message}`);
-    };
-    window.addEventListener("unhandledrejection", onRejection);
-    window.addEventListener("error", onError);
-    return () => {
-      window.removeEventListener("unhandledrejection", onRejection);
-      window.removeEventListener("error", onError);
-    };
-  }, []);
+  useGlobalErrors(setNotice);
 
   const [connecting, setConnecting] = useState<Set<string>>(new Set());
   const [canRun, setCanRun] = useState(false);
@@ -149,8 +82,7 @@ export default function App() {
   }, []);
 
   const activeTab = tabs.find((t) => t.key === activeKey) ?? null;
-  const tabConnId = activeTab && activeTab.kind !== "history" && activeTab.kind !== "compare" ? activeTab.connId : null;
-  const activeConn = conns.find((c) => c.id === tabConnId) ?? conns[conns.length - 1] ?? null;
+  const activeConn = conns.find((c) => c.id === tabConnId(activeTab)) ?? conns[conns.length - 1] ?? null;
   // Consoles, diagrams and compare are SQL tools.
   const isSql = (c: Conn) => c.config.driver !== "mongodb" && c.config.driver !== "redis";
   const sqlConns = conns.filter(isSql);
@@ -294,9 +226,7 @@ export default function App() {
   };
 
   const openHistory = () => openTab(HISTORY_TAB);
-  useLayoutEffect(() => {
-    historyRef.current = openHistory;
-  });
+  useShortcuts({ search: () => setSearchOpen(true), settings: () => setSettingsOpen(true), history: openHistory });
 
   /** Close several tabs at once. If the open tab goes, `keep` (or the nearest one left) takes its place. */
   const closeTabs = (keys: string[], keep?: string) => {
@@ -314,42 +244,20 @@ export default function App() {
       // Closing a console closes its pinned connection, rolling back anything left open.
       if (gone.has(t.key) && t.kind === "console") void api.endSession(t.connId, t.key).catch(() => undefined);
     }
-    const rest = tabs.filter((t) => !gone.has(t.key));
-    setTabs(rest);
-    if (activeKey && gone.has(activeKey)) {
-      const index = tabs.findIndex((t) => t.key === activeKey);
-      const next = (keep && rest.find((t) => t.key === keep)) || rest[Math.min(index, rest.length - 1)];
-      setActiveKey(next ? next.key : null);
+    const next = afterClose(tabs, activeKey, gone, keep);
+    setTabs(next.rest);
+    if (next.activeChanged) {
+      setActiveKey(next.activeKey);
       setStatus({});
     }
   };
-  const closeTab = (key: string) => closeTabs([key]);
-
-  const [tabMenu, setTabMenu] = useState<{ x: number; y: number; key: string } | null>(null);
-  const tabMenuItems = (key: string): MenuItem[] => {
-    const i = tabs.findIndex((t) => t.key === key);
-    const left = tabs.slice(0, i).map((t) => t.key);
-    const right = tabs.slice(i + 1).map((t) => t.key);
-    const others = [...left, ...right];
-    const none = (n: number) => (n === 0 ? "No tabs there" : undefined);
-    // closeTab(s) read a ref, but only when the menu item is chosen, never while rendering.
-    /* eslint-disable react-hooks/refs */
-    return [
-      { label: "Close", onSelect: () => closeTab(key) },
-      { label: "Close other tabs", disabled: others.length === 0, hint: none(others.length), onSelect: () => closeTabs(others, key) },
-      { separator: true },
-      { label: "Close tabs to the left", disabled: left.length === 0, hint: none(left.length), onSelect: () => closeTabs(left, key) },
-      { label: "Close tabs to the right", disabled: right.length === 0, hint: none(right.length), onSelect: () => closeTabs(right, key) },
-    ];
-    /* eslint-enable react-hooks/refs */
-  };
 
   const dropConn = (id: string) => {
-    const rest = tabs.filter((t) => t.kind === "history" || t.kind === "compare" || t.connId !== id);
+    const next = afterDrop(tabs, activeKey, id);
     setConns((cs) => cs.filter((c) => c.id !== id));
-    setTabs(rest);
-    if (activeTab && activeTab.kind !== "history" && activeTab.kind !== "compare" && activeTab.connId === id) {
-      setActiveKey(rest.length ? rest[rest.length - 1].key : null);
+    setTabs(next.rest);
+    if (next.activeChanged) {
+      setActiveKey(next.activeKey);
       setStatus({});
     }
   };
@@ -523,8 +431,6 @@ export default function App() {
     );
   }
 
-  const icon = (t: Tab) => (t.kind === "table" ? PATHS.table : t.kind === "console" ? PATHS.console : t.kind === "diagram" ? PATHS.diagram : t.kind === "compare" ? PATHS.compare : t.kind === "collection" ? PATHS.document : t.kind === "redis" ? PATHS.key : PATHS.history);
-
   return (
     <div className="app">
       <Header conn={activeConn} onRun={activeTab?.kind === "console" && canRun ? () => runRef.current?.() : null} onSettings={() => setSettingsOpen(true)} onSearch={() => setSearchOpen(true)} />
@@ -582,117 +488,22 @@ export default function App() {
               </button>
             </div>
           )}
-          {tabs.length > 0 && (
-            <div className="tabstrip" role="tablist" aria-label="Open tabs">
-              {tabs.map((t) => {
-                const active = t.key === activeKey;
-                return (
-                  <div
-                    key={t.key}
-                    className={"doc-tab" + (active ? " active" : "")}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      setTabMenu({ x: e.clientX, y: e.clientY, key: t.key });
-                    }}
-                    ref={active ? (el) => el?.scrollIntoView({ block: "nearest", inline: "nearest" }) : undefined}>
-                    <button type="button" role="tab" aria-selected={active} className="doc-tab-main" onClick={() => setActiveKey(t.key)}>
-                      <Icon d={icon(t)} size={13} color="var(--text-3)" />
-                      {t.title}
-                    </button>
-                    <button type="button" className="doc-tab-close" aria-label={`Close ${t.title}`} onClick={() => closeTab(t.key)}>
-                      <Icon d={PATHS.close} size={12} width={2.5} />
-                    </button>
-                  </div>
-                );
-              })}
-              {tabMenu && tabs.some((t) => t.key === tabMenu.key) && <ContextMenu x={tabMenu.x} y={tabMenu.y} items={tabMenuItems(tabMenu.key)} onClose={() => setTabMenu(null)} />}
-            </div>
-          )}
-          {tabs.map((t) => {
-            const active = t.key === activeKey;
-            if (t.kind === "history") {
-              return (
-                <TabPane key={t.key} hidden={!active} title={t.title}>
-                  <HistoryView conns={conns} active={active} onOpen={openFromHistory} />
-                </TabPane>
-              );
-            }
-            if (t.kind === "compare") {
-              return (
-                <TabPane key={t.key} hidden={!active} title={t.title}>
-                  <Suspense fallback={null}><CompareView conns={sqlConns} initial={t.left} active={active} onStatus={setStatus} onOpenInEditor={(conn, sql) => openConsole(conn, sql, false)} /></Suspense>
-                </TabPane>
-              );
-            }
-            const conn = conns.find((c) => c.id === t.connId);
-            if (!conn) return null;
-            if (t.kind === "redis") {
-              return (
-                <TabPane key={t.key} hidden={!active} title={t.title}>
-                  <Suspense fallback={null}><RedisView conn={conn} db={t.db} pattern={t.pattern} active={active} onStatus={setStatus} /></Suspense>
-                </TabPane>
-              );
-            }
-            if (t.kind === "collection") {
-              return (
-                <TabPane key={t.key} hidden={!active} title={t.title}>
-                  <Suspense fallback={null}><CollectionView conn={conn} database={t.database} collection={t.collection} active={active} onStatus={setStatus} /></Suspense>
-                </TabPane>
-              );
-            }
-            if (t.kind === "console") {
-              return (
-                <TabPane key={t.key} hidden={!active} title={t.title}>
-                  <Suspense fallback={null}>
-<ConsoleView
-                    conn={conn}
-                    initialSql={t.initialSql}
-                    autoRun={!!t.autoRun}
-                    active={active}
-                    onSql={noop}
-                    onStatus={setStatus}
-                    onOpenHistory={openHistory}
-                    session={t.key}
-                    onTxn={(open) => (open ? openTxns.current.add(t.key) : openTxns.current.delete(t.key))}
-                    onOpenInEditor={(sql) => openConsole(conn, sql, false)}
-                    registerRun={registerRun}
-                  />
-</Suspense>
-                </TabPane>
-              );
-            }
-            if (t.kind === "diagram") {
-              return (
-                <TabPane key={t.key} hidden={!active} title={t.title}>
-                  <Suspense fallback={null}><DiagramView conn={conn} schema={t.schema} focus={t.focus} active={active} onStatus={setStatus} onBackToEditor={() => openConsole(conn, "", false)} /></Suspense>
-                </TabPane>
-              );
-            }
-            const table = conn.schema.schemas.find((s) => s.name === t.schema)?.tables.find((x) => x.name === t.table);
-            return (
-              <TabPane key={t.key} hidden={!active} title={t.title}>
-                {table ? (
-                  <TableView
-                    conn={conn}
-                    schema={t.schema}
-                    table={table}
-                    active={active}
-                    onStatus={setStatus}
-                    view={t.view}
-                    onView={(v) => setTableView(t.key, v)}
-                    onOpenInEditor={(sql) => openConsole(conn, sql, false)}
-                    onSchemaChanged={() => void refresh(conn)}
-                    externalReload={importTick}
-                  />
-                ) : (
-                  <div className="main-empty">
-                    <strong>{t.table} is gone</strong>
-                    <span>It no longer exists in {conn.config.name}. Refresh the explorer or close this tab.</span>
-                  </div>
-                )}
-              </TabPane>
-            );
-          })}
+          <TabStrip tabs={tabs} activeKey={activeKey} onSelect={setActiveKey} onClose={closeTabs} />
+          <TabPages
+            tabs={tabs}
+            activeKey={activeKey}
+            conns={conns}
+            sqlConns={sqlConns}
+            importTick={importTick}
+            onStatus={setStatus}
+            onTableView={setTableView}
+            onOpenConsole={openConsole}
+            onOpenHistory={openHistory}
+            onOpenFromHistory={openFromHistory}
+            onRefresh={(c) => void refresh(c)}
+            onTxn={(key, open) => (open ? openTxns.current.add(key) : openTxns.current.delete(key))}
+            registerRun={registerRun}
+          />
           {!activeTab && (
             <div className="main-empty">
               <Icon d={PATHS.table} size={32} width={1.5} />
@@ -717,4 +528,3 @@ export default function App() {
   );
 }
 
-const noop = () => undefined;
