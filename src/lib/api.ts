@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { getSettings } from "@/lib/settings";
-import { guard } from "@/lib/production";
+import { getSettings } from "@/lib/app/settings";
+import { guard } from "@/lib/app/production";
 
 export interface ColumnInfo {
   name: string;
