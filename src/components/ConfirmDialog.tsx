@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef } from "react";
 import { Button } from "./ui";
+import { useEscape } from "../lib/useEscape";
 
 interface Props {
   title: string;
@@ -15,10 +16,8 @@ export function ConfirmDialog({ title, message, confirmLabel, onConfirm, onCance
   const cancelRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     cancelRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  }, []);
+  useEscape(onCancel);
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
       <div className="dialog confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby={id}>

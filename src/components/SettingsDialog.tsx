@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { useEscape } from "../lib/useEscape";
 import { ACTIONS, FIXED, bindingFor, bindingFromEvent, conflict, show, type ActionId } from "../lib/keymap";
 import { ACCENTS, DEFAULTS, getSettings, saveSettings, type Settings } from "../lib/settings";
 import { Button, Select, TextInput } from "./ui";
@@ -92,12 +93,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [recording, draft.keys]);
 
-  useEffect(() => {
-    if (recording) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, recording]);
+  // While a shortcut is being recorded, Escape belongs to the recorder.
+  useEscape(onClose, !recording);
 
   const drivers = [
     ["SQLite", "Files and the built-in sample"],

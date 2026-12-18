@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { useEscape } from "../lib/useEscape";
 import { errorMessage } from "../lib/api";
 import { documentProblem } from "../lib/ejson";
 import { Icon, PATHS } from "./Icon";
@@ -47,11 +48,7 @@ export function DocumentDialog({ title, initial, caret = 0, submitLabel, note, o
     }
   };
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, busy]);
+  useEscape(onClose, !busy);
 
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>

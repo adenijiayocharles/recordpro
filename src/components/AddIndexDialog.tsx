@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useState } from "react";
+import { useEscape } from "../lib/useEscape";
 import { api, errorMessage, type AddIndex, type Change } from "../lib/api";
 import { INDEX_METHODS, columnsAfter, defaultIndexName } from "../lib/changes";
 import { Icon, PATHS } from "./Icon";
@@ -80,11 +81,7 @@ export function AddIndexDialog({ conn, schema, table, existingColumns, pending, 
     };
   }, [conn.id, schema, table, pending, change, picked.length]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  useEscape(onCancel);
 
   const ready = picked.length > 0 && !!change.name && !problem && sql.length > 0;
   const toggle = (c: string) => setPicked((p) => (p.includes(c) ? p.filter((x) => x !== c) : [...p, c]));

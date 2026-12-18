@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useState } from "react";
+import { useEscape } from "../lib/useEscape";
 import { api, errorMessage, type IndexInfo } from "../lib/api";
 import { describe } from "../lib/ejson";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -40,11 +41,7 @@ export function IndexesDialog({ conn, database, collection, readOnly, onClose }:
     void load();
   }, [load]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && !dropping && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, busy, dropping]);
+  useEscape(onClose, !busy && !dropping);
 
   const ttl = form.ttl.trim();
   const ttlBad = ttl !== "" && !/^\d+$/.test(ttl);

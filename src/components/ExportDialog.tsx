@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useState } from "react";
+import { useEscape } from "../lib/useEscape";
 import { save } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, type Cell, type Destination, type ExportFormat, type ExportOptions, type ExportOutcome } from "../lib/api";
 import { Icon, PATHS } from "./Icon";
@@ -86,11 +87,7 @@ export function ExportDialog({ conn, source, onClose }: Props) {
     };
   }, [conn.id, conn.config.driver, source, sample, options]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, busy]);
+  useEscape(onClose, !busy);
 
   const browse = async () => {
     try {

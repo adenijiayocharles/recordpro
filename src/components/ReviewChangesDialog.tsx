@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEscape } from "../lib/useEscape";
 import { errorMessage, type ApplyReport, type CurrentRow, type Planned } from "../lib/api";
 import { Icon, PATHS } from "./Icon";
 import { SqlPreview } from "./SqlPreview";
@@ -94,11 +95,7 @@ export function ReviewChangesDialog<T extends object>({ conn, subject, changes, 
     };
   }, [showRows, source, selected]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !applying && onBack();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onBack, applying]);
+  useEscape(onBack, !applying);
 
   const needsNoTx = planned.some((p) => p.no_transaction);
   // Always one transaction where the database can do it; MySQL structure changes and

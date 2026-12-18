@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useState } from "react";
+import { useEscape } from "../lib/useEscape";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, type ColumnMapping, type DateFormat, type FileInfo, type ImportSample } from "../lib/api";
 import { autoMatch, statusOf, type Row } from "../lib/importMatch";
@@ -45,11 +46,7 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
   const columns = useMemo(() => tables.find((t) => t.name === target)?.columns ?? [], [tables, target]);
   const subject = driver === "sqlite" ? target : `${schema}.${target}`;
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, busy]);
+  useEscape(onClose, !busy);
 
   const inspect = async (p: string, d: string, rematch: boolean) => {
     setBusy(true);

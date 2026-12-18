@@ -1,4 +1,5 @@
 import { ConfirmDialog } from "./ConfirmDialog";
+import { useEscape } from "../lib/useEscape";
 import { hasRefusedStartupWord, unqualifiedTables } from "../lib/sql";
 import { useEffect, useId, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -90,10 +91,8 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
 
   useEffect(() => {
     nameRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
+  useEscape(onClose);
 
   useEffect(() => {
     if (editing) api.secretStatus(editing.id).then(setStored).catch(() => undefined);

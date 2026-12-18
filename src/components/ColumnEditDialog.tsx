@@ -1,4 +1,5 @@
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
+import { useEscape } from "../lib/useEscape";
 import type { Change } from "../lib/api";
 import { Icon, PATHS } from "./Icon";
 import { Button, TextInput } from "./ui";
@@ -16,11 +17,7 @@ export function ColumnEditDialog({ mode, column, currentType, onCancel, onAdd }:
   const titleId = useId();
   const [value, setValue] = useState(mode === "rename" ? column : currentType);
   const [using, setUsing] = useState("");
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  useEscape(onCancel);
   const v = value.trim();
   const ready = !!v && v !== (mode === "rename" ? column : currentType);
   return (

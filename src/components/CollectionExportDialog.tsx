@@ -1,4 +1,5 @@
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
+import { useEscape } from "../lib/useEscape";
 import { save } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, type Destination, type DocumentFormat, type DocumentQuery, type ExportOptions, type ExportOutcome } from "../lib/api";
 import { Icon, PATHS } from "./Icon";
@@ -47,11 +48,7 @@ export function CollectionExportDialog({ conn, query, onClose }: Props) {
   const shownPath = edited ? path : `~/Downloads/${query.collection}.${ext}`;
   const filtered = [query.filter, query.project].some((t) => t.trim() !== "");
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, busy]);
+  useEscape(onClose, !busy);
 
   const browse = async () => {
     try {

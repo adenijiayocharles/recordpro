@@ -1,4 +1,5 @@
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
+import { useEscape } from "../lib/useEscape";
 import { Icon, PATHS } from "./Icon";
 import { Button, TextInput } from "./ui";
 
@@ -30,11 +31,7 @@ interface Props {
 export function RedisFormDialog({ title, fields, submitLabel, error, busy, allowBlank = [], onSubmit, onCancel }: Props) {
   const titleId = useId();
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(fields.map((f) => [f.name, f.value])));
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  useEscape(onCancel);
   const ready = fields.every((f) => f.fixed || allowBlank.includes(f.name) || values[f.name].trim() !== "");
   const first = fields.find((f) => !f.fixed)?.name;
   return (

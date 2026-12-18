@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useState } from "react";
+import { useEscape } from "../lib/useEscape";
 import { api, errorMessage, type AddColumn, type Change, type ColumnKey, type ColumnPosition } from "../lib/api";
 import { FK_ACTIONS, TYPE_SUGGESTIONS, columnsAfter } from "../lib/changes";
 import { Icon, PATHS } from "./Icon";
@@ -87,11 +88,7 @@ export function AddColumnDialog({ conn, schema, table, existingColumns, pending,
     };
   }, [conn.id, schema, table, pending, change]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  useEscape(onCancel);
 
   const cols = columnsAfter(existingColumns, pending);
   const incomplete = (choice === "check" && !checkExpr.trim()) || (choice === "fk" && !(targetTable && targetCol));
