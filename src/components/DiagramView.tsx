@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
+import { useLoad } from "../lib/useLoad";
 import { formatCount } from "../lib/format";
-import { api, errorMessage, type ForeignKey } from "../lib/api";
+import { api, } from "../lib/api";
 import { CARD_HEAD, ROW_H, columnWidths, layoutDiagram, pathThrough, routeAll, verticalSegments } from "../lib/schemaTools";
 import type { Conn, Status } from "../lib/types";
 import { Button } from "./ui";
@@ -19,25 +20,13 @@ const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5];
 const MONO = "JetBrains Mono, monospace";
 
 export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEditor }: Props) {
-  const [relations, setRelations] = useState<ForeignKey[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(focus ?? null);
   const [zoom, setZoom] = useState(2);
   const [hover, setHover] = useState<string | null>(null);
   const [facts, setFacts] = useState<{ indexes: number; rows: number | null } | null>(null);
   const info = conn.schema.schemas.find((s) => s.name === schema);
 
-  useEffect(() => {
-    let current = true;
-    setError(null);
-    api
-      .schemaRelations(conn.id, schema)
-      .then((r) => current && setRelations(r))
-      .catch((e) => current && setError(errorMessage(e)));
-    return () => {
-      current = false;
-    };
-  }, [conn.id, schema]);
+  const { data: relations, error } = useLoad(() => api.schemaRelations(conn.id, schema), `${conn.id}|${schema}`);
 
   // The status bar line for the selected table needs its index count and row estimate.
   useEffect(() => {

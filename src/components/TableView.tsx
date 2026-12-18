@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { formatCount } from "../lib/format";
 import { DataGrid, type GridEdit } from "./DataGrid";
 import { Icon, PATHS } from "./Icon";
-import { api, errorMessage, type Cell, type ColumnInfo, type Change, type RowEdit, type TableDetail, type TableInfo, type Value } from "../lib/api";
+import { api, errorMessage, type Cell, type ColumnInfo, type Change, type RowEdit, type TableInfo, type Value } from "../lib/api";
 import { addInsert, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, setDeleted, summarizeEdit } from "../lib/edits";
 import { badge as changeBadge, summarize as summarizeChange } from "../lib/changes";
 import { describeColumn } from "../lib/columnKind";
@@ -23,6 +23,7 @@ import { getSettings } from "../lib/settings";
 import { copyText } from "../lib/clipboard";
 import { useFlash } from "../lib/useFlash";
 import { useTablePage } from "../lib/useTablePage";
+import { useLoad } from "../lib/useLoad";
 
 export { PAGE_SIZE } from "../lib/useTablePage";
 
@@ -49,11 +50,9 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
     orderDraft, setOrderDraft, orderError, applyFilter, run, cycleSort, reloads, reload, offset, total, shown, from, to, lastPage,
   } = useTablePage({ conn, schema, table, view, externalReload, onFilterApplied: () => setPicked(null) });
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
-  const [detail, setDetail] = useState<TableDetail | null>(null);
   const [ddl, setDdl] = useState<string | null>(null);
   const [copied, flashCopy] = useFlash<"Copied" | "Copy failed">();
   // Why the keys could not be read, shown instead of a loading message that would never end.
-  const [detailError, setDetailError] = useState<string | null>(null);
   const [pending, setPending] = useState<Change[]>([]);
   const [dialog, setDialog] = useState<"column" | "index" | "review" | "review-rows" | null>(null);
   // Pending row edits, from the data grid.
@@ -92,17 +91,11 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   );
 
   // Row editing needs the table's primary key, which the grid's own columns do not carry.
-  useEffect(() => {
-    if (view !== "data") return;
-    let live = true;
-    api
-      .tableDetail(conn.id, schema, table.name)
-      .then((d) => live && (setDetail(d), setDetailError(null)))
-      .catch((e) => live && setDetailError(errorMessage(e)));
-    return () => {
-      live = false;
-    };
-  }, [conn.id, schema, table.name, view, reloads]);
+  // Why they could not be read is shown instead of a loading message that would never end.
+  const { data: detail, error: detailError } = useLoad(
+    () => (view === "ddl" ? Promise.resolve(null) : api.tableDetail(conn.id, schema, table.name)),
+    `${conn.id}|${schema}|${table.name}|${view === "ddl"}|${reloads}`,
+  );
 
   const pkColumns = useMemo(() => detail?.columns.filter((c) => c.keys.includes("PK")).map((c) => c.name) ?? [], [detail]);
   const readOnly = conn.config.advanced.read_only;
@@ -317,7 +310,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       </div>
 
       {view === "structure" ? (
-        <StructureView conn={conn} schema={schema} table={table.name} reloads={reloads} onLoaded={setDetail} pending={pending} pendingSql={pendingSql} pendingProblem={pendingProblem} onDiscard={() => setPending([])} onAction={detail && detail.kind !== "view" && !conn.config.advanced.read_only ? onRowAction : null} canChangeType={conn.config.driver === "postgres"} />
+        <StructureView table={table.name} detail={detail} error={detailError} pending={pending} pendingSql={pendingSql} pendingProblem={pendingProblem} onDiscard={() => setPending([])} onAction={detail && detail.kind !== "view" && !conn.config.advanced.read_only ? onRowAction : null} canChangeType={conn.config.driver === "postgres"} />
       ) : view === "ddl" ? (
         <DdlView conn={conn} schema={schema} table={table.name} reloads={reloads} onLoaded={setDdl} />
       ) : (

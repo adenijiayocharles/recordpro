@@ -1,18 +1,17 @@
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { formatCount } from "../lib/format";
-import { api, errorMessage, type Change, type ForeignKey, type TableDetail } from "../lib/api";
+import type { Change, ForeignKey, TableDetail } from "../lib/api";
 import { KINDS, kindOf } from "../lib/columnKind";
 import { formatBytes, tokenize } from "../lib/schemaTools";
 import { Icon, PATHS } from "./Icon";
 import { SqlPreview } from "./SqlPreview";
-import type { Conn } from "../lib/types";
 
 interface Props {
-  conn: Conn;
-  schema: string;
   table: string;
-  reloads: number;
-  onLoaded: (detail: TableDetail | null) => void;
+  /** The table's structure, loaded by the parent (it also needs it for the toolbar). */
+  detail: TableDetail | null;
+  /** Why it could not be read, or null. */
+  error: string | null;
   pending: Change[];
   pendingSql: string[];
   pendingProblem: string | null;
@@ -83,30 +82,7 @@ function relative(iso: string): string {
   return `${Math.round(mins / 1440)} d ago`;
 }
 
-export function StructureView({ conn, schema, table, reloads, onLoaded, pending, pendingSql, pendingProblem, onDiscard, onAction, canChangeType }: Props) {
-  const [detail, setDetail] = useState<TableDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let current = true;
-    setError(null);
-    api
-      .tableDetail(conn.id, schema, table)
-      .then((d) => {
-        if (!current) return;
-        setDetail(d);
-        onLoaded(d);
-      })
-      .catch((e) => {
-        if (!current) return;
-        setError(errorMessage(e));
-        onLoaded(null);
-      });
-    return () => {
-      current = false;
-    };
-  }, [conn.id, schema, table, reloads, onLoaded]);
-
+export function StructureView({ table, detail, error, pending, pendingSql, pendingProblem, onDiscard, onAction, canChangeType }: Props) {
   if (error) {
     return (
       <div className="grid-message error" role="alert">
