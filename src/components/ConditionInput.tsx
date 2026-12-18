@@ -17,18 +17,20 @@ interface Props {
   columns: ColumnInfo[];
   placeholder: string;
   label: string;
+  /** Words offered besides the column names. */
+  words?: string[];
 }
 
 /**
  * A one-line SQL condition box that suggests the table's column names and common
  * keywords while you type. Enter runs it; with a suggestion open, Enter picks it.
  */
-export function ConditionInput({ value, onChange, onSubmit, onEscape, columns, placeholder, label }: Props) {
+export function ConditionInput({ value, onChange, onSubmit, onEscape, columns, placeholder, label, words = WORDS }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
-  const live = useRef({ onChange, onSubmit, onEscape, columns });
+  const live = useRef({ onChange, onSubmit, onEscape, columns, words });
   useLayoutEffect(() => {
-    live.current = { onChange, onSubmit, onEscape, columns };
+    live.current = { onChange, onSubmit, onEscape, columns, words };
   });
 
   useEffect(() => {
@@ -44,8 +46,8 @@ export function ConditionInput({ value, onChange, onSubmit, onEscape, columns, p
         apply: /^[A-Za-z_][\w$]*$/.test(c.name) ? c.name : `"${c.name.replace(/"/g, '""')}"`,
         boost: 2,
       }));
-      const words: Completion[] = WORDS.map((w) => ({ label: w, type: "keyword" }));
-      return { from: word.from, options: [...cols, ...words], validFor: /^[\w$.]*$/ };
+      const extra: Completion[] = live.current.words.map((w) => ({ label: w, type: "keyword" }));
+      return { from: word.from, options: [...cols, ...extra], validFor: /^[\w$.]*$/ };
     };
     const v = new EditorView({
       parent: host.current,

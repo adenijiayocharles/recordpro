@@ -14,8 +14,9 @@ import { ColumnEditDialog } from "./ColumnEditDialog";
 import type { RowAction } from "./StructureView";
 import { save } from "@tauri-apps/plugin-dialog";
 import type { Conn, Status, TableViewMode } from "../lib/types";
-import { Button, TextInput } from "./ui";
+import { Button } from "./ui";
 import { ConditionInput } from "./ConditionInput";
+import { formatOrderBy, parseOrderBy } from "../lib/orderBy";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { getSettings } from "../lib/settings";
 
@@ -48,6 +49,13 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   const [filterDraft, setFilterDraft] = useState("");
   const [filter, setFilter] = useState("");
   const [filterError, setFilterError] = useState<string | null>(null);
+  // The ORDER BY box can be typed in as well as set by clicking a column header.
+  const [orderDraft, setOrderDraft] = useState("");
+  const [orderError, setOrderError] = useState<string | null>(null);
+  useEffect(() => {
+    setOrderDraft(formatOrderBy(sort));
+    setOrderError(null);
+  }, [sort]);
   const [loading, setLoading] = useState(true);
   const [reloads, setReloads] = useState(0);
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
@@ -254,6 +262,23 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
     };
   }, [conn.id, schema, table.name, sort, offset, reloads, pageIndex, view, filter]);
 
+  const applyOrder = (text: string): boolean => {
+    const r = parseOrderBy(text, table.columns.map((c) => c.name));
+    if (!r.ok) {
+      setOrderError(r.error);
+      return false;
+    }
+    setOrderError(null);
+    setPageIndex(0);
+    setSort(r.sort);
+    // Reading it back normalises the text (`name desc` becomes `name DESC`).
+    setOrderDraft(formatOrderBy(r.sort));
+    return true;
+  };
+  const run = () => {
+    if (applyOrder(orderDraft)) applyFilter(filterDraft);
+  };
+
   const applyFilter = (text: string) => {
     const f = text.trim();
     setFilterDraft(text);
@@ -396,31 +421,34 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
           <ConditionInput
             value={filterDraft}
             onChange={setFilterDraft}
-            onSubmit={() => applyFilter(filterDraft)}
+            onSubmit={run}
             onEscape={() => applyFilter("")}
             columns={table.columns}
             label="Filter rows with a condition"
             placeholder="e.g. status = 'active' AND total > 100"
           />
         </div>
-        <label className="order-field">
+        <div className="order-field">
           <span className="kw">ORDER BY</span>
-          <TextInput
-            type="text"
-            readOnly
-            aria-label="Order by"
-            value={sort ? `${sort.column} ${sort.dir.toUpperCase()}` : ""}
-            placeholder="Click a column header to sort"
+          <ConditionInput
+            value={orderDraft}
+            onChange={setOrderDraft}
+            onSubmit={run}
+            onEscape={() => (setOrderDraft(""), setSort(null), setPageIndex(0))}
+            columns={table.columns}
+            words={["ASC", "DESC"]}
+            label="Order by"
+            placeholder="Type a column, or click a column header"
           />
-        </label>
-        <Button type="button" disabled={filterDraft.trim() === filter && !filterError} onClick={() => applyFilter(filterDraft)}>
+        </div>
+        <Button type="button" disabled={filterDraft.trim() === filter && !filterError && orderDraft === formatOrderBy(sort)} onClick={run}>
           Run
         </Button>
         <Button type="button" disabled={filterDraft === "" && filter === ""} onClick={() => applyFilter("")}>
           Clear
         </Button>
         {filter && !filterError && <span className="dim filter-note">{fmt(total)} {total === 1 ? "row matches" : "rows match"}</span>}
-        {filterError && <span className="filter-error" role="alert">{filterError}</span>}
+        {(orderError ?? filterError) && <span className="filter-error" role="alert">{orderError ?? filterError}</span>}
       </div>
 
       {error ? (
