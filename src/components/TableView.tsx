@@ -15,6 +15,7 @@ import type { RowAction } from "./StructureView";
 import { save } from "@tauri-apps/plugin-dialog";
 import type { Conn, Status, TableViewMode } from "../lib/types";
 import { Button, TextInput } from "./ui";
+import { ConditionInput } from "./ConditionInput";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { getSettings } from "../lib/settings";
 
@@ -390,6 +391,18 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       ) : (
         <>
       <div className="orderbar">
+        <div className="order-field where-field">
+          <span className="kw">WHERE</span>
+          <ConditionInput
+            value={filterDraft}
+            onChange={setFilterDraft}
+            onSubmit={() => applyFilter(filterDraft)}
+            onEscape={() => applyFilter("")}
+            columns={table.columns}
+            label="Filter rows with a condition"
+            placeholder="e.g. status = 'active' AND total > 100"
+          />
+        </div>
         <label className="order-field">
           <span className="kw">ORDER BY</span>
           <TextInput
@@ -400,34 +413,15 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
             placeholder="Click a column header to sort"
           />
         </label>
+        <Button type="button" disabled={filterDraft.trim() === filter && !filterError} onClick={() => applyFilter(filterDraft)}>
+          Run
+        </Button>
+        <Button type="button" disabled={filterDraft === "" && filter === ""} onClick={() => applyFilter("")}>
+          Clear
+        </Button>
+        {filter && !filterError && <span className="dim filter-note">{fmt(total)} {total === 1 ? "row matches" : "rows match"}</span>}
+        {filterError && <span className="filter-error" role="alert">{filterError}</span>}
       </div>
-
-      {view === "data" && (
-        <div className="filter-bar">
-          <span className="filter-label mono">WHERE</span>
-          <TextInput
-            type="text"
-            className="filter-input mono"
-            aria-label="Filter rows with a condition"
-            placeholder="e.g. status = 'active' AND total > 100"
-            spellCheck={false}
-            value={filterDraft}
-            onChange={(e) => setFilterDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") applyFilter(filterDraft);
-              if (e.key === "Escape") applyFilter("");
-            }}
-          />
-          <Button type="button" disabled={filterDraft.trim() === filter && !filterError} onClick={() => applyFilter(filterDraft)}>
-            Run
-          </Button>
-          <Button type="button" disabled={filterDraft === "" && filter === ""} onClick={() => applyFilter("")}>
-            Clear
-          </Button>
-          {filter && !filterError && <span className="dim filter-note">{fmt(total)} {total === 1 ? "row matches" : "rows match"}</span>}
-          {filterError && <span className="filter-error" role="alert">{filterError}</span>}
-        </div>
-      )}
 
       {error ? (
         <div className="grid-message error" role="alert">
