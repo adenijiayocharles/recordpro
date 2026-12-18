@@ -1,7 +1,7 @@
 import { ConfirmDialog } from "./ConfirmDialog";
-import { useEscape } from "../lib/useEscape";
+import { Dialog } from "./Dialog";
 import { hasRefusedStartupWord, unqualifiedTables } from "../lib/sql";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Icon, PATHS } from "./Icon";
 import {
@@ -63,7 +63,6 @@ function urlPreview(c: ConnectionConfig): string {
 }
 
 export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
-  const titleId = useId();
   const nameRef = useRef<HTMLInputElement>(null);
   const [cfg, setCfg] = useState<ConnectionConfig>(() => editing ?? blankConfig("postgres"));
   const [tab, setTab] = useState<TabId>("general");
@@ -92,7 +91,6 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
   useEffect(() => {
     nameRef.current?.focus();
   }, []);
-  useEscape(onClose);
 
   useEffect(() => {
     if (editing) api.secretStatus(editing.id).then(setStored).catch(() => undefined);
@@ -288,14 +286,14 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
   const num = (v: string, fallback: number) => (v === "" ? 0 : Number.isFinite(+v) ? Math.max(0, Math.floor(+v)) : fallback);
 
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <form ref={formRef} className="dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} onSubmit={submit}>
-        <div className="dialog-head">
-          <h1 id={titleId}>{editing ? "Edit data source" : "New data source"}</h1>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <Icon d={PATHS.close} size={16} />
-          </button>
-        </div>
+    <>
+    <Dialog
+      title={editing ? "Edit data source" : "New data source"}
+      onClose={onClose}
+      as="form"
+      onSubmit={submit}
+      formRef={formRef}
+    >
 
         <div className="dialog-body">
           <div className="drivers">
@@ -645,7 +643,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
             {saving ? "Connecting…" : editing ? (connected ? "Save & reconnect" : "Save & connect") : "Save & connect"}
           </Button>
         </div>
-      </form>
+    </Dialog>
       {askStartup && (
         <ConfirmDialog
           title="No database named in the session setup SQL"
@@ -662,6 +660,6 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
           }}
         />
       )}
-    </div>
+    </>
   );
 }

@@ -1,7 +1,7 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { useEscape } from "../lib/useEscape";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Dialog } from "./Dialog";
 import { errorMessage, type ApplyReport, type CurrentRow, type Planned } from "../lib/api";
-import { Icon, PATHS } from "./Icon";
+import { Icon } from "./Icon";
 import { SqlPreview } from "./SqlPreview";
 import type { Conn } from "../lib/types";
 import { Button } from "./ui";
@@ -38,7 +38,6 @@ const WARN = "M12 3 2 20h20zM12 10v4M12 17h.01";
 
 export function ReviewChangesDialog<T extends object>({ conn, subject, changes, source, onBack, onApplied }: Props<T>) {
   const driver = conn.config.driver;
-  const titleId = useId();
   // Left-out changes are tracked by identity, so the list can shrink after a partial apply.
   const [excluded, setExcluded] = useState<Set<T>>(new Set());
   const included = (c: T) => !excluded.has(c);
@@ -95,7 +94,6 @@ export function ReviewChangesDialog<T extends object>({ conn, subject, changes, 
     };
   }, [showRows, source, selected]);
 
-  useEscape(onBack, !applying);
 
   const needsNoTx = planned.some((p) => p.no_transaction);
   // Always one transaction where the database can do it; MySQL structure changes and
@@ -137,14 +135,12 @@ export function ReviewChangesDialog<T extends object>({ conn, subject, changes, 
   const noun = source.noun;
 
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !applying && onBack()}>
-      <div className="dialog review" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <div className="dialog-head">
-          <h1 id={titleId}>Review changes</h1>
-          <button type="button" className="icon-btn" aria-label="Close" disabled={applying} onClick={onBack}>
-            <Icon d={PATHS.close} size={16} />
-          </button>
-        </div>
+    <Dialog
+      title="Review changes"
+      onClose={onBack}
+      busy={applying}
+      className="review"
+    >
 
         <div className="review-body">
           <div className="review-top">
@@ -250,8 +246,7 @@ export function ReviewChangesDialog<T extends object>({ conn, subject, changes, 
             {applying ? "Applying…" : `Apply ${count} ${count === 1 ? noun : `${noun}s`}`}
           </Button>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }
 

@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useId, useState } from "react";
-import { useEscape } from "../lib/useEscape";
+import { useCallback, useEffect, useState } from "react";
+import { Dialog } from "./Dialog";
 import { api, errorMessage, type IndexInfo } from "../lib/api";
 import { describe } from "../lib/ejson";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Icon, PATHS } from "./Icon";
 import type { Conn } from "../lib/types";
 import { Button, TextInput } from "./ui";
 
@@ -21,7 +20,6 @@ const keyText = (keys: [string, string][]) => keys.map(([field, kind]) => `${fie
 
 /** Lists a collection's indexes, builds new ones and drops old ones. */
 export function IndexesDialog({ conn, database, collection, readOnly, onClose }: Props) {
-  const titleId = useId();
   const [indexes, setIndexes] = useState<IndexInfo[] | null>(null);
   const [form, setForm] = useState(BLANK);
   const [busy, setBusy] = useState(false);
@@ -41,7 +39,6 @@ export function IndexesDialog({ conn, database, collection, readOnly, onClose }:
     void load();
   }, [load]);
 
-  useEscape(onClose, !busy && !dropping);
 
   const ttl = form.ttl.trim();
   const ttlBad = ttl !== "" && !/^\d+$/.test(ttl);
@@ -88,16 +85,14 @@ export function IndexesDialog({ conn, database, collection, readOnly, onClose }:
   };
 
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div className="dialog indexes-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <div className="dialog-head">
-          <h1 id={titleId}>
-            Indexes <span className="dim">· {database}.{collection}</span>
-          </h1>
-          <button type="button" className="icon-btn" aria-label="Close" disabled={busy} onClick={onClose}>
-            <Icon d={PATHS.close} size={16} />
-          </button>
-        </div>
+    <>
+    <Dialog
+      title={<>Indexes <span className="dim">· {database}.{collection}</span></>}
+      onClose={onClose}
+      busy={busy}
+      escape={!busy && !dropping}
+      className="indexes-dialog"
+    >
         <div className="indexes-body">
           <table className="index-table">
             <thead>
@@ -205,8 +200,8 @@ export function IndexesDialog({ conn, database, collection, readOnly, onClose }:
             Close
           </Button>
         </div>
-      </div>
+    </Dialog>
       {dropping && <ConfirmDialog title="Drop this index?" message={`Queries that rely on ${dropping} will get slower, and a unique index stops enforcing its rule. You can build it again, which takes time on a large collection.`} confirmLabel="Drop index" onCancel={() => setDropping(null)} onConfirm={() => void drop(dropping)} />}
-    </div>
+    </>
   );
 }

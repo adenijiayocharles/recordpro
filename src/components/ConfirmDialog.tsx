@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useRef } from "react";
+import { Dialog } from "./Dialog";
 import { Button } from "./ui";
-import { useEscape } from "../lib/useEscape";
 
 interface Props {
   title: string;
@@ -12,18 +12,18 @@ interface Props {
 
 /** A small in-page confirmation, used instead of the browser's own dialogs. */
 export function ConfirmDialog({ title, message, confirmLabel, onConfirm, onCancel }: Props) {
-  const id = useId();
   const cancelRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     cancelRef.current?.focus();
   }, []);
-  useEscape(onCancel);
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
-      <div className="dialog confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby={id}>
-        <div className="dialog-head">
-          <h1 id={id}>{title}</h1>
-        </div>
+    <Dialog
+      title={title}
+      onClose={onCancel}
+      closeButton={false}
+      className="confirm-dialog"
+      role="alertdialog"
+    >
         <p className="confirm-text">{message}</p>
         <div className="dialog-foot">
           <Button ref={cancelRef} type="button" onClick={onCancel}>
@@ -33,7 +33,6 @@ export function ConfirmDialog({ title, message, confirmLabel, onConfirm, onCance
             {confirmLabel}
           </Button>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

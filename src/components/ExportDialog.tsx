@@ -1,8 +1,7 @@
-import { useEffect, useId, useMemo, useState } from "react";
-import { useEscape } from "../lib/useEscape";
+import { useEffect, useMemo, useState } from "react";
+import { Dialog } from "./Dialog";
 import { save } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, type Cell, type Destination, type ExportFormat, type ExportOptions, type ExportOutcome } from "../lib/api";
-import { Icon, PATHS } from "./Icon";
 import type { Conn } from "../lib/types";
 import { Button, Select, TextInput } from "./ui";
 
@@ -30,7 +29,6 @@ const fmt = (n: number) => n.toLocaleString("en-US");
 const fileName = (s: ExportSource) => (s.kind === "table" ? s.table : s.name);
 
 export function ExportDialog({ conn, source, onClose }: Props) {
-  const titleId = useId();
   const [format, setFormat] = useState<ExportFormat>("csv");
   const [delimiter, setDelimiter] = useState(",");
   const [quoting, setQuoting] = useState<ExportOptions["quoting"]>("when_needed");
@@ -87,7 +85,6 @@ export function ExportDialog({ conn, source, onClose }: Props) {
     };
   }, [conn.id, conn.config.driver, source, sample, options]);
 
-  useEscape(onClose, !busy);
 
   const browse = async () => {
     try {
@@ -128,14 +125,12 @@ export function ExportDialog({ conn, source, onClose }: Props) {
   const rowsLabel = total === undefined ? "…" : `${fmt(total)} ${total === 1 ? "row" : "rows"}`;
 
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div className="dialog export" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <div className="dialog-head">
-          <h1 id={titleId}>Export data</h1>
-          <button type="button" className="icon-btn" aria-label="Close" disabled={busy} onClick={onClose}>
-            <Icon d={PATHS.close} size={16} />
-          </button>
-        </div>
+    <Dialog
+      title="Export data"
+      onClose={onClose}
+      busy={busy}
+      className="export"
+    >
         <div className="export-body">
           <div className="export-formats" role="listbox" aria-label="Format">
             <span className="export-label">Format</span>
@@ -272,7 +267,6 @@ export function ExportDialog({ conn, source, onClose }: Props) {
             {busy ? "Exporting…" : `Export ${rowsLabel}`}
           </Button>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

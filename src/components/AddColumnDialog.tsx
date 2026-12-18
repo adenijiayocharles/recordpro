@@ -1,8 +1,7 @@
-import { useEffect, useId, useMemo, useState } from "react";
-import { useEscape } from "../lib/useEscape";
+import { useEffect, useMemo, useState } from "react";
+import { Dialog } from "./Dialog";
 import { api, errorMessage, type AddColumn, type Change, type ColumnKey, type ColumnPosition } from "../lib/api";
 import { FK_ACTIONS, TYPE_SUGGESTIONS, columnsAfter } from "../lib/changes";
-import { Icon, PATHS } from "./Icon";
 import { SqlPreview } from "./SqlPreview";
 import type { Conn } from "../lib/types";
 import { Button, Select, TextInput } from "./ui";
@@ -19,7 +18,6 @@ interface Props {
 
 export function AddColumnDialog({ conn, schema, table, existingColumns, pending, onCancel, onAdd }: Props) {
   const driver = conn.config.driver;
-  const titleId = useId();
   const [name, setName] = useState("");
   const [type, setType] = useState(TYPE_SUGGESTIONS[driver][0]);
   const [def, setDef] = useState("");
@@ -88,7 +86,6 @@ export function AddColumnDialog({ conn, schema, table, existingColumns, pending,
     };
   }, [conn.id, schema, table, pending, change]);
 
-  useEscape(onCancel);
 
   const cols = columnsAfter(existingColumns, pending);
   const incomplete = (choice === "check" && !checkExpr.trim()) || (choice === "fk" && !(targetTable && targetCol));
@@ -96,25 +93,16 @@ export function AddColumnDialog({ conn, schema, table, existingColumns, pending,
   const mysql = driver === "mysql";
 
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
-      <form
-        className="dialog sm"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        onSubmit={(e) => {
+    <Dialog
+      title={<>Add column to {driver === "sqlite" ? table : `${schema}.${table}`}</>}
+      onClose={onCancel}
+      className="sm"
+      as="form"
+      onSubmit={(e) => {
           e.preventDefault();
           if (ready) onAdd(change);
         }}
-      >
-        <div className="dialog-head">
-          <h1 id={titleId}>
-            Add column to {driver === "sqlite" ? table : `${schema}.${table}`}
-          </h1>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onCancel}>
-            <Icon d={PATHS.close} size={16} />
-          </button>
-        </div>
+    >
         <div className="sm-body">
           <div className="field-grid two">
             <label className="field">
@@ -222,7 +210,6 @@ export function AddColumnDialog({ conn, schema, table, existingColumns, pending,
             Add to pending changes
           </Button>
         </div>
-      </form>
-    </div>
+    </Dialog>
   );
 }

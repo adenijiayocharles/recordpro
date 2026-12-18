@@ -1,8 +1,7 @@
-import { useId, useState } from "react";
-import { useEscape } from "../lib/useEscape";
+import { useState } from "react";
+import { Dialog } from "./Dialog";
 import { save } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, type Destination, type DocumentFormat, type DocumentQuery, type ExportOptions, type ExportOutcome } from "../lib/api";
-import { Icon, PATHS } from "./Icon";
 import type { Conn } from "../lib/types";
 import { Button, Select, TextInput } from "./ui";
 
@@ -31,7 +30,6 @@ const fmt = (n: number) => n.toLocaleString("en-US");
 
 /** Writes every document a collection query matches to a file or the clipboard. */
 export function CollectionExportDialog({ conn, query, onClose }: Props) {
-  const titleId = useId();
   const [format, setFormat] = useState<DocumentFormat>("json");
   const [encoding, setEncoding] = useState<ExportOptions["encoding"]>("utf8");
   const [dest, setDest] = useState<"file" | "clipboard">("file");
@@ -48,7 +46,6 @@ export function CollectionExportDialog({ conn, query, onClose }: Props) {
   const shownPath = edited ? path : `~/Downloads/${query.collection}.${ext}`;
   const filtered = [query.filter, query.project].some((t) => t.trim() !== "");
 
-  useEscape(onClose, !busy);
 
   const browse = async () => {
     try {
@@ -82,14 +79,12 @@ export function CollectionExportDialog({ conn, query, onClose }: Props) {
   };
 
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div className="dialog export" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <div className="dialog-head">
-          <h1 id={titleId}>Export documents</h1>
-          <button type="button" className="icon-btn" aria-label="Close" disabled={busy} onClick={onClose}>
-            <Icon d={PATHS.close} size={16} />
-          </button>
-        </div>
+    <Dialog
+      title="Export documents"
+      onClose={onClose}
+      busy={busy}
+      className="export"
+    >
         <div className="export-body">
           <div className="export-formats" role="listbox" aria-label="Format">
             <span className="export-label">Format</span>
@@ -171,7 +166,6 @@ export function CollectionExportDialog({ conn, query, onClose }: Props) {
             {busy ? "Exporting…" : "Export"}
           </Button>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

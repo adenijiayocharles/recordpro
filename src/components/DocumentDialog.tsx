@@ -1,8 +1,7 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { useEscape } from "../lib/useEscape";
+import { useEffect, useRef, useState } from "react";
+import { Dialog } from "./Dialog";
 import { errorMessage } from "../lib/api";
 import { documentProblem } from "../lib/ejson";
-import { Icon, PATHS } from "./Icon";
 import { Button } from "./ui";
 
 interface Props {
@@ -21,7 +20,6 @@ interface Props {
 
 /** A box for one document written as Extended JSON, used to insert and to edit. */
 export function DocumentDialog({ title, initial, caret = 0, submitLabel, note, onSubmit, onClose }: Props) {
-  const titleId = useId();
   const [text, setText] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,17 +46,14 @@ export function DocumentDialog({ title, initial, caret = 0, submitLabel, note, o
     }
   };
 
-  useEscape(onClose, !busy);
 
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div className="dialog doc-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <div className="dialog-head">
-          <h1 id={titleId}>{title}</h1>
-          <button type="button" className="icon-btn" aria-label="Close" disabled={busy} onClick={onClose}>
-            <Icon d={PATHS.close} size={16} />
-          </button>
-        </div>
+    <Dialog
+      title={title}
+      onClose={onClose}
+      busy={busy}
+      className="doc-dialog"
+    >
         <div className="doc-dialog-body">
           <textarea
             ref={box}
@@ -94,7 +89,6 @@ export function DocumentDialog({ title, initial, caret = 0, submitLabel, note, o
             {busy ? "Saving…" : submitLabel}
           </Button>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

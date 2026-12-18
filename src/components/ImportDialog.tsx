@@ -1,9 +1,8 @@
-import { useEffect, useId, useMemo, useState } from "react";
-import { useEscape } from "../lib/useEscape";
+import { useEffect, useMemo, useState } from "react";
+import { Dialog } from "./Dialog";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, type ColumnMapping, type DateFormat, type FileInfo, type ImportSample } from "../lib/api";
 import { autoMatch, statusOf, type Row } from "../lib/importMatch";
-import { Icon, PATHS } from "./Icon";
 import { SqlPreview } from "./SqlPreview";
 import type { Conn } from "../lib/types";
 import { Button, Select, TextInput } from "./ui";
@@ -28,7 +27,6 @@ const DELIMITERS: { value: string; label: string }[] = [
 const DELIMITER_NAME: Record<string, string> = { ",": "comma", ";": "semicolon", "\\t": "tab", "|": "pipe" };
 
 export function ImportDialog({ conn, schema, table: initialTable, onClose, onImported }: Props) {
-  const titleId = useId();
   const driver = conn.config.driver;
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [path, setPath] = useState("");
@@ -46,7 +44,6 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
   const columns = useMemo(() => tables.find((t) => t.name === target)?.columns ?? [], [tables, target]);
   const subject = driver === "sqlite" ? target : `${schema}.${target}`;
 
-  useEscape(onClose, !busy);
 
   const inspect = async (p: string, d: string, rematch: boolean) => {
     setBusy(true);
@@ -144,14 +141,12 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
   const total = info?.total_rows ?? 0;
 
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div className="dialog import" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <div className="dialog-head">
-          <h1 id={titleId}>Import data</h1>
-          <button type="button" className="icon-btn" aria-label="Close" disabled={busy} onClick={onClose}>
-            <Icon d={PATHS.close} size={16} />
-          </button>
-        </div>
+    <Dialog
+      title="Import data"
+      onClose={onClose}
+      busy={busy}
+      className="import"
+    >
 
         <ol className="import-steps" aria-label="Steps">
           {steps.map((s, i) => (
@@ -343,7 +338,6 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
             </>
           )}
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }
