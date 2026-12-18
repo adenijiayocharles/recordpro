@@ -83,7 +83,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   const scrollRef = useRef<HTMLDivElement>(null);
   type Span = { r1: number; c1: number; r2: number; c2: number };
   // `span` is set when the editor was opened over several selected cells: its value goes to all of them.
-  const [editing, setEditing] = useState<{ row: number; col: string; span?: Span } | null>(null);
+  const [editing, setEditing] = useState<{ row: number; col: string; span?: Span; typed?: string } | null>(null);
   // Dragging across cells selects a block of them; typing a value then sets every cell in it.
   const [range, setRange] = useState<Span | null>(null);
   const [selecting, setSelecting] = useState(false);
@@ -226,11 +226,11 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   });
 
   /** Open the editor on a cell, or over the whole selected block when the cell is part of one. */
-  const startEdit = (row: number, col: number) => {
+  const startEdit = (row: number, col: number, typed?: string) => {
     const id = headers[col]?.id;
     if (!id) return;
-    if (inRange(row, col) && range) setEditing({ row: range.r1, col: headers[range.c1].id, span: range });
-    else setEditing({ row, col: id });
+    if (inRange(row, col) && range) setEditing({ row: range.r1, col: headers[range.c1].id, span: range, typed });
+    else setEditing({ row, col: id, typed });
   };
 
   const cellId = (row: number, col: number) => `cell-${row}-${col}`;
@@ -264,6 +264,11 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
         clearRange();
         return;
       default:
+        // Typing on a picked cell, or a dragged block, starts editing it with what was typed.
+        if (edit && active && e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey && edit.rowState(at.row) !== "deleted" && headers[at.col]) {
+          e.preventDefault();
+          startEdit(at.row, at.col, e.key);
+        }
         return;
     }
     e.preventDefault();
@@ -404,6 +409,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                         <CellEditor
                           initial={value === null || value === undefined ? "" : String(value)}
                           dataType={m.info.data_type}
+                          typed={editing?.typed}
                           onCommit={(text) => {
                             const span = editing?.span;
                             if (span) {
@@ -486,8 +492,9 @@ function cellColor(kind: Kind, info: ColumnInfo): string {
 }
 
 /** One cell's text box. Enter or leaving it keeps the value, Escape drops it. */
-function CellEditor({ initial, dataType, onCommit, onCancel }: { initial: string; dataType: string; onCommit: (text: string | null) => void; onCancel: () => void }) {
-  const [text, setText] = useState(initial);
+function CellEditor({ initial, dataType, typed, onCommit, onCancel }: { initial: string; dataType: string; typed?: string; onCommit: (text: string | null) => void; onCancel: () => void }) {
+  // Started by typing: the typed character replaces the old value, and typing carries on after it.
+  const [text, setText] = useState(typed ?? initial);
   const done = useRef(false);
   const [box, setBox] = useState<HTMLInputElement | null>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -508,7 +515,7 @@ function CellEditor({ initial, dataType, onCommit, onCancel }: { initial: string
         autoFocus
         aria-label="Cell value"
         value={text}
-        onFocus={(e) => e.currentTarget.select()}
+        onFocus={(e) => (typed === undefined ? e.currentTarget.select() : e.currentTarget.setSelectionRange(e.currentTarget.value.length, e.currentTarget.value.length))}
         onChange={(e) => setText(e.target.value)}
         // Clicking the box again brings the calendar back if it was closed.
         onClick={() => kind && setOpen(true)}
