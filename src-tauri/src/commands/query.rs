@@ -219,7 +219,7 @@ pub async fn console_txn(
 pub async fn history_keep(days: i64, state: State<'_, AppState>) -> AppResult<()> {
     state
         .history
-        .purge_days(crate::history::now_ms(), days)
+        .purge_days(crate::storage::history::now_ms(), days)
         .await?;
     Ok(())
 }
@@ -239,24 +239,5 @@ fn production_reason(config: &ConnectionConfig, sql: &str) -> Option<&'static st
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn config(production: bool) -> ConnectionConfig {
-        let mut c = ConnectionConfig::sqlite("i".into(), "n".into(), "f".into());
-        c.advanced.production = production;
-        c
-    }
-
-    #[test]
-    fn production_asks_for_changes_and_not_for_reads() {
-        let prod = config(true);
-        assert!(production_reason(&prod, "INSERT INTO t VALUES (1)").is_some());
-        assert!(production_reason(&prod, "CREATE TABLE t (x int)").is_some());
-        assert!(production_reason(&prod, "UPDATE t SET x = 1 WHERE id = 2").is_some());
-        assert!(production_reason(&prod, "SELECT * FROM t").is_none());
-        assert!(production_reason(&prod, "EXPLAIN SELECT 1").is_none());
-        // Off, nothing extra is asked.
-        assert!(production_reason(&config(false), "INSERT INTO t VALUES (1)").is_none());
-    }
-}
+#[path = "../../tests/unit/commands/query.rs"]
+mod tests;

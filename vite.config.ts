@@ -26,6 +26,8 @@ function driverVersions(): Record<string, string> {
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [react()],
+  // `@/lib/api` means `src/lib/api`, from any folder (tsconfig.json has the same alias for the type checker).
+  resolve: { alias: { "@": decodeURIComponent(new URL("./src", import.meta.url).pathname) } },
   define: { __DRIVERS__: JSON.stringify(driverVersions()) },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`

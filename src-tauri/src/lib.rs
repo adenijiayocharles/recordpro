@@ -1,16 +1,9 @@
 mod commands;
-mod compare;
-mod config;
+mod connection;
 mod db;
 mod error;
-mod export;
-mod history;
-mod import;
-mod mongo_export;
-mod secrets;
-mod state;
-mod store;
-mod tunnel;
+mod storage;
+mod transfer;
 
 use std::sync::Arc;
 
@@ -23,14 +16,14 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
-            let history = tauri::async_runtime::block_on(history::History::open(
+            let history = tauri::async_runtime::block_on(storage::history::History::open(
                 &dir.join("history.sqlite"),
             ))?;
-            app.manage(state::AppState {
-                store: store::ConnectionStore::new(dir.join("connections.json")),
-                secrets: Arc::new(secrets::Keychain),
+            app.manage(connection::state::AppState {
+                store: storage::store::ConnectionStore::new(dir.join("connections.json")),
+                secrets: Arc::new(storage::secrets::Keychain),
                 history,
-                conns: state::Connections::default(),
+                conns: connection::state::Connections::default(),
                 dir,
             });
             Ok(())
@@ -95,64 +88,9 @@ pub fn run() {
 }
 
 #[cfg(test)]
-mod app_config_tests {
-    use serde_json::Value;
-
-    fn conf() -> Value {
-        serde_json::from_str(include_str!("../tauri.conf.json")).unwrap()
-    }
-
-    fn policy(key: &str) -> String {
-        conf()["app"]["security"][key]
-            .as_str()
-            .unwrap_or_else(|| panic!("app.security.{key} must be a policy string"))
-            .to_string()
-    }
-
-    /// The policy is the main defence if script ever reaches the webview, so
-    /// it must exist and must not allow script from anywhere else.
-    #[test]
-    fn the_content_security_policy_is_set_and_strict() {
-        for key in ["csp", "devCsp"] {
-            let csp = policy(key);
-            assert!(csp.contains("default-src 'self'"), "{key}: {csp}");
-            assert!(!csp.contains("unsafe-eval"), "{key}: {csp}");
-            assert!(
-                !csp.contains("https:") && !csp.contains(" *"),
-                "{key}: {csp}"
-            );
-            assert!(csp.contains("object-src 'none'"), "{key}: {csp}");
-            assert!(csp.contains("frame-src 'none'"), "{key}: {csp}");
-        }
-        // Inline script is only for the dev server's refresh preamble.
-        let csp = policy("csp");
-        let script = csp
-            .split(';')
-            .find(|d| d.trim().starts_with("script-src"))
-            .unwrap();
-        assert!(!script.contains("unsafe-inline"), "{script}");
-    }
-}
+#[path = "../tests/unit/lib_app_config.rs"]
+mod app_config_tests;
 
 #[cfg(test)]
-mod capability_tests {
-    use serde_json::Value;
-
-    /// The window may open and save files through the system dialog and call
-    /// the app's own commands; nothing else (no shell, fs, opener, http).
-    #[test]
-    fn the_window_gets_only_the_permissions_it_uses() {
-        let cap: Value =
-            serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
-        let granted: Vec<&str> = cap["permissions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| p.as_str().unwrap())
-            .collect();
-        assert_eq!(
-            granted,
-            ["core:default", "dialog:allow-open", "dialog:allow-save"]
-        );
-    }
-}
+#[path = "../tests/unit/lib_capability.rs"]
+mod capability_tests;

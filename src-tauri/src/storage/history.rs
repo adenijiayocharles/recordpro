@@ -1,0 +1,242 @@
+//! Query history: what was run, where, when and how it went. Kept 90 days in a
+//! SQLite file in the app data folder. The statements are stored as typed, so
+//! the file is private to the user (mode 0600) like the connections file.
+
+use std::path::Path;
+
+use serde::Serialize;
+use sqlx::Row;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+
+use crate::error::AppResult;
+
+pub const RETENTION_DAYS: i64 = 90;
+/// A longer statement (a pasted dump, say) is kept only up to here.
+const MAX_SQL_BYTES: usize = 64 * 1024;
+const MAX_MESSAGE_BYTES: usize = 4 * 1024;
+const REDACTED: &str = "[not kept: this statement sets or contains a password]";
+
+/// Cut `text` to at most `max` bytes on a character boundary.
+fn clip(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(
+        "{} … [{} more bytes not kept]",
+        &text[..end],
+        text.len() - end
+    )
+}
+
+/// Does the text name a secret? Each word is read with its underscores
+/// removed, so `api_key`, `access_token`, `client_secret` and `SOURCE_PASSWORD`
+/// all count.
+fn mentions_secret(sql: &str) -> bool {
+    const NEEDLES: &[&str] = &[
+        "PASSWORD",
+        "PASSWD",
+        "PWD",
+        "SECRET",
+        "TOKEN",
+        "APIKEY",
+        "CREDENTIAL",
+        "PRIVATEKEY",
+        "IDENTIFIED",
+    ];
+    sql.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map(|w| w.replace('_', "").to_ascii_uppercase())
+        .any(|w| NEEDLES.iter().any(|n| w.contains(n)))
+}
+
+/// What to keep of a statement and of the error it produced. Anything that is
+/// not provably a plain read and mentions a password or secret (`CREATE USER
+/// ... IDENTIFIED BY`, `ALTER ROLE ... PASSWORD`, `UPDATE users SET password
+/// = ...`) is not kept, and neither is its error text, which can echo the
+/// value: the history file is a second plain-text copy of whatever was typed.
+/// Plain reads are kept, since `SELECT password FROM users` holds no secret.
+/// Words are read, not quotes, so a write that merely mentions the word is
+/// also dropped.
+fn kept(sql: &str, message: Option<&str>) -> (String, Option<String>) {
+    let plain_read = crate::db::detail::read_only_violation(sql).is_none();
+    if mentions_secret(sql) && !plain_read {
+        return (REDACTED.to_string(), message.map(|_| REDACTED.to_string()));
+    }
+    (
+        clip(sql, MAX_SQL_BYTES),
+        message.map(|m| clip(m, MAX_MESSAGE_BYTES)),
+    )
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct HistoryEntry {
+    pub id: i64,
+    /// Milliseconds since the Unix epoch.
+    pub ts_ms: i64,
+    pub connection: String,
+    pub database: String,
+    pub sql: String,
+    /// `ok` or `error`.
+    pub status: String,
+    pub duration_ms: i64,
+    /// Rows returned, or rows changed for a command.
+    pub rows: Option<i64>,
+    /// The error message, when there was one.
+    pub message: Option<String>,
+}
+
+pub struct NewEntry<'a> {
+    pub connection: &'a str,
+    pub database: &'a str,
+    pub sql: &'a str,
+    pub ok: bool,
+    pub duration_ms: u64,
+    pub rows: Option<u64>,
+    pub message: Option<&'a str>,
+}
+
+pub struct History {
+    pool: SqlitePool,
+}
+
+const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts_ms INTEGER NOT NULL,
+    connection TEXT NOT NULL,
+    database TEXT NOT NULL,
+    sql TEXT NOT NULL,
+    status TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    rows INTEGER,
+    message TEXT
+)";
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+impl History {
+    pub async fn open(path: &Path) -> AppResult<Self> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let pool = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(path)
+                    .create_if_missing(true),
+            )
+            .await?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        Self::init(pool).await
+    }
+
+    #[cfg(test)]
+    pub async fn open_memory() -> AppResult<Self> {
+        Self::init(crate::db::drivers::sqlite::open_memory().await?).await
+    }
+
+    async fn init(pool: SqlitePool) -> AppResult<Self> {
+        sqlx::query(SCHEMA).execute(&pool).await?;
+        sqlx::query("CREATE INDEX IF NOT EXISTS history_ts ON history (ts_ms)")
+            .execute(&pool)
+            .await?;
+        let history = Self { pool };
+        history.purge(now_ms()).await?;
+        Ok(history)
+    }
+
+    /// Delete entries older than the retention period, as of `now`.
+    pub async fn purge(&self, now: i64) -> AppResult<u64> {
+        self.purge_days(now, RETENTION_DAYS).await
+    }
+
+    /// Delete entries older than `days` (1 to 365, so a bad value can never wipe everything).
+    pub async fn purge_days(&self, now: i64, days: i64) -> AppResult<u64> {
+        let cutoff = now - days.clamp(1, 365) * 24 * 60 * 60 * 1000;
+        Ok(sqlx::query("DELETE FROM history WHERE ts_ms < ?1")
+            .bind(cutoff)
+            .execute(&self.pool)
+            .await?
+            .rows_affected())
+    }
+
+    pub async fn add(&self, e: NewEntry<'_>) -> AppResult<()> {
+        self.add_at(e, now_ms()).await
+    }
+
+    pub async fn add_at(&self, e: NewEntry<'_>, ts_ms: i64) -> AppResult<()> {
+        let (sql, message) = kept(e.sql, e.message);
+        sqlx::query(
+            "INSERT INTO history (ts_ms, connection, database, sql, status, duration_ms, rows, message) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )
+        .bind(ts_ms)
+        .bind(e.connection)
+        .bind(e.database)
+        .bind(sql)
+        .bind(if e.ok { "ok" } else { "error" })
+        .bind(e.duration_ms as i64)
+        .bind(e.rows.map(|r| r as i64))
+        .bind(message)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Newest first. `search` matches anywhere in the statement, ignoring case.
+    pub async fn list(&self, search: Option<&str>, limit: i64) -> AppResult<Vec<HistoryEntry>> {
+        let pattern = search.map(str::trim).filter(|s| !s.is_empty()).map(|s| {
+            format!(
+                "%{}%",
+                s.replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_")
+            )
+        });
+        let rows = sqlx::query(
+            "SELECT id, ts_ms, connection, database, sql, status, duration_ms, rows, message FROM history \
+             WHERE (?1 IS NULL OR sql LIKE ?1 ESCAPE '\\') ORDER BY ts_ms DESC, id DESC LIMIT ?2",
+        )
+        .bind(pattern)
+        .bind(limit.clamp(1, 1000))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(HistoryEntry {
+                    id: r.try_get("id")?,
+                    ts_ms: r.try_get("ts_ms")?,
+                    connection: r.try_get("connection")?,
+                    database: r.try_get("database")?,
+                    sql: r.try_get("sql")?,
+                    status: r.try_get("status")?,
+                    duration_ms: r.try_get("duration_ms")?,
+                    rows: r.try_get("rows")?,
+                    message: r.try_get("message")?,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn clear(&self) -> AppResult<()> {
+        sqlx::query("DELETE FROM history")
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/storage/history.rs"]
+mod tests;

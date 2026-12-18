@@ -3,17 +3,13 @@
 
 pub mod change;
 pub mod detail;
+pub mod drivers;
 pub mod edit;
-pub mod mongo;
-pub mod mysql;
-pub mod postgres;
 pub mod query_error;
 pub mod quote;
-pub mod redis_console;
-pub mod redisdb;
 pub mod sample;
-pub mod sqlite;
 
+use drivers::{mongo, mysql, postgres, redis_console, redisdb, sqlite};
 use serde::{Deserialize, Serialize};
 use sqlx::{MySqlPool, PgPool, SqlitePool};
 
@@ -239,11 +235,11 @@ impl Isolation {
 
 /// The statements, in order, that carry out `action` on this kind of database.
 pub fn txn_statements(
-    driver: &crate::config::Driver,
+    driver: &crate::connection::config::Driver,
     action: TxnAction,
     iso: Isolation,
 ) -> Vec<String> {
-    use crate::config::Driver;
+    use crate::connection::config::Driver;
     match (action, driver) {
         (TxnAction::Commit, _) => vec!["COMMIT".into()],
         (TxnAction::Rollback, _) => vec!["ROLLBACK".into()],
@@ -499,129 +495,9 @@ pub fn clamp_paging(offset: i64, limit: i64) -> (i64, i64) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn cols(names: &[&str]) -> Vec<ColumnInfo> {
-        names
-            .iter()
-            .map(|n| ColumnInfo::result((*n).into(), String::new()))
-            .collect()
-    }
-
-    #[test]
-    fn order_clause_only_accepts_real_columns() {
-        let q = |s: &str| format!("\"{s}\"");
-        let sort = |c: &str| Sort {
-            column: c.into(),
-            dir: SortDir::Desc,
-        };
-        assert_eq!(order_clause(&cols(&["a"]), None, q, &[]).unwrap(), "");
-        assert_eq!(
-            order_clause(&cols(&["a"]), Some(&sort("a")), q, &[]).unwrap(),
-            " ORDER BY \"a\" DESC"
-        );
-        assert!(matches!(
-            order_clause(&cols(&["a"]), Some(&sort("a\"; DROP TABLE t; --")), q, &[]),
-            Err(AppError::UnknownColumn(_))
-        ));
-    }
-
-    #[test]
-    fn every_page_has_a_fixed_order() {
-        let q = |s: &str| format!("\"{s}\"");
-        let key = vec!["\"id\"".to_string()];
-        // No sort: the key alone decides the order.
-        assert_eq!(
-            order_clause(&cols(&["id", "a"]), None, q, &key).unwrap(),
-            " ORDER BY \"id\""
-        );
-        // A sort on another column falls back to the key for ties.
-        let by_a = Sort {
-            column: "a".into(),
-            dir: SortDir::Desc,
-        };
-        assert_eq!(
-            order_clause(&cols(&["id", "a"]), Some(&by_a), q, &key).unwrap(),
-            " ORDER BY \"a\" DESC, \"id\""
-        );
-        // Sorting on the key itself does not repeat it.
-        let by_id = Sort {
-            column: "id".into(),
-            dir: SortDir::Asc,
-        };
-        assert_eq!(
-            order_clause(&cols(&["id", "a"]), Some(&by_id), q, &key).unwrap(),
-            " ORDER BY \"id\" ASC"
-        );
-    }
-
-    #[test]
-    fn paging_is_clamped() {
-        assert_eq!(clamp_paging(-5, 0), (0, 1));
-        assert_eq!(clamp_paging(10, 5000), (10, MAX_PAGE_SIZE));
-    }
-
-    #[test]
-    fn query_run_serialises_with_a_status_tag() {
-        let run = QueryRun::Error {
-            error: QueryError::plain("boom"),
-        };
-        let json = serde_json::to_value(&run).unwrap();
-        assert_eq!(json["status"], "error");
-        assert_eq!(json["error"]["message"], "boom");
-        let ok = QueryRun::Ok {
-            result: QueryResult {
-                columns: vec![],
-                rows: vec![],
-                truncated: false,
-                pageable: false,
-                affected: Some(2),
-                elapsed_ms: 3,
-            },
-        };
-        assert_eq!(serde_json::to_value(&ok).unwrap()["status"], "ok");
-    }
-}
+#[path = "../../tests/unit/db/db.rs"]
+mod tests;
 
 #[cfg(test)]
-mod txn_tests {
-    use super::*;
-    use crate::config::Driver;
-
-    #[test]
-    fn statements_per_database() {
-        use Isolation::*;
-        assert_eq!(
-            txn_statements(&Driver::Postgres, TxnAction::Begin, Default),
-            ["BEGIN"]
-        );
-        assert_eq!(
-            txn_statements(&Driver::Postgres, TxnAction::Begin, Serializable),
-            ["BEGIN ISOLATION LEVEL SERIALIZABLE"]
-        );
-        assert_eq!(
-            txn_statements(&Driver::Mysql, TxnAction::Begin, RepeatableRead),
-            [
-                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
-                "START TRANSACTION"
-            ]
-        );
-        assert_eq!(
-            txn_statements(&Driver::Mysql, TxnAction::Begin, Default),
-            ["START TRANSACTION"]
-        );
-        assert_eq!(
-            txn_statements(&Driver::Sqlite, TxnAction::Begin, Serializable),
-            ["BEGIN"]
-        );
-        assert_eq!(
-            txn_statements(&Driver::Postgres, TxnAction::Commit, ReadCommitted),
-            ["COMMIT"]
-        );
-        assert_eq!(
-            txn_statements(&Driver::Mysql, TxnAction::Rollback, Default),
-            ["ROLLBACK"]
-        );
-    }
-}
+#[path = "../../tests/unit/db/db_txn.rs"]
+mod txn_tests;

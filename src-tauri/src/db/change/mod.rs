@@ -9,7 +9,7 @@ use sqlx::{AssertSqlSafe, MySqlPool, PgPool, SqlitePool};
 
 use super::detail::TableDetail;
 use super::quote::{literal, q, qualified};
-use crate::config::Driver;
+use crate::connection::config::Driver;
 use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
@@ -322,6 +322,7 @@ impl Known {
 mod plan;
 mod run;
 #[cfg(test)]
+#[path = "../../../tests/unit/db/change/change.rs"]
 mod tests;
 
 pub use plan::plan;
