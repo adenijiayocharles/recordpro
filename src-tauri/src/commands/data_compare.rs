@@ -63,6 +63,7 @@ async fn load_side(
                 rows.len() as i64,
                 crate::db::MAX_PAGE_SIZE,
                 counted,
+                None,
             )
             .await?;
         counted = Some(page.total);

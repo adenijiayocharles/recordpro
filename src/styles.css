@@ -776,6 +776,10 @@ p {
   font-variant-numeric: tabular-nums;
 }
 .orderbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   padding: 8px 16px;
   border-bottom: 1px solid var(--line);
   font-family: var(--font-mono);
@@ -786,6 +790,7 @@ p {
   align-items: center;
   gap: 8px;
   max-width: 420px;
+  flex: 0 1 300px;
   height: var(--control-h);
   padding: 0 10px;
   background: var(--panel-2);
@@ -2778,3 +2783,10 @@ tr.st-row:hover .st-actions { display: inline-flex; }
 /* Dragging across cells */
 .grid.selecting { user-select: none; cursor: cell; }
 .grid .grid-row .cell.in-range { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+
+/* Condition next to ORDER BY */
+.order-field.where-field { flex: 1 1 320px; max-width: none; min-width: 200px; }
+.condition-input { flex: 1; min-width: 0; }
+.condition-input .cm-editor { height: calc(var(--control-h) - 2px); }
+.filter-note { font-size: 12px; white-space: nowrap; }
+.filter-error { flex-basis: 100%; font-size: 12px; color: var(--error); user-select: text; }

@@ -14,7 +14,9 @@ import { ColumnEditDialog } from "./ColumnEditDialog";
 import type { RowAction } from "./StructureView";
 import { save } from "@tauri-apps/plugin-dialog";
 import type { Conn, Status, TableViewMode } from "../lib/types";
-import { Button, TextInput } from "./ui";
+import { Button } from "./ui";
+import { ConditionInput } from "./ConditionInput";
+import { formatOrderBy, parseOrderBy } from "../lib/orderBy";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { getSettings } from "../lib/settings";
 
@@ -43,6 +45,17 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   const [pageIndex, setPageIndex] = useState(0);
   const [page, setPage] = useState<Page | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A condition typed above the grid (the part after WHERE). `filter` is the one in force.
+  const [filterDraft, setFilterDraft] = useState("");
+  const [filter, setFilter] = useState("");
+  const [filterError, setFilterError] = useState<string | null>(null);
+  // The ORDER BY box can be typed in as well as set by clicking a column header.
+  const [orderDraft, setOrderDraft] = useState("");
+  const [orderError, setOrderError] = useState<string | null>(null);
+  useEffect(() => {
+    setOrderDraft(formatOrderBy(sort));
+    setOrderError(null);
+  }, [sort]);
   const [loading, setLoading] = useState(true);
   const [reloads, setReloads] = useState(0);
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
@@ -224,15 +237,16 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
     setLoading(true);
     // Counting every row is the slow part on a big table. Turning a page or changing the sort
     // reuses the count; Reload and every write change `reloads`, which counts again.
-    const countKey = `${conn.id}|${schema}|${table.name}|${reloads}`;
+    const countKey = `${conn.id}|${schema}|${table.name}|${reloads}|${filter}`;
     const known = counted.current?.key === countKey ? counted.current.total : undefined;
     api
-      .tablePage(conn.id, schema, table.name, sort, offset, PAGE_SIZE, known)
+      .tablePage(conn.id, schema, table.name, sort, offset, PAGE_SIZE, known, filter)
       .then((p) => {
         if (!current) return;
         counted.current = { key: countKey, total: p.total };
         setPage(p);
         setError(null);
+        setFilterError(null);
         // Rows can disappear between visits; land on the last page that exists. If the count was
         // reused it may be out of date, so count again instead.
         if (p.rows.length === 0 && p.total > 0 && pageIndex > 0) {
@@ -240,12 +254,39 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
           else setPageIndex(Math.max(0, Math.ceil(p.total / PAGE_SIZE) - 1));
         }
       })
-      .catch((e) => current && setError(errorMessage(e)))
+      // A mistake in the condition is shown beside it, and the rows already on screen stay.
+      .catch((e) => current && (filter ? setFilterError(errorMessage(e)) : setError(errorMessage(e))))
       .finally(() => current && setLoading(false));
     return () => {
       current = false;
     };
-  }, [conn.id, schema, table.name, sort, offset, reloads, pageIndex, view]);
+  }, [conn.id, schema, table.name, sort, offset, reloads, pageIndex, view, filter]);
+
+  const applyOrder = (text: string): boolean => {
+    const r = parseOrderBy(text, table.columns.map((c) => c.name));
+    if (!r.ok) {
+      setOrderError(r.error);
+      return false;
+    }
+    setOrderError(null);
+    setPageIndex(0);
+    setSort(r.sort);
+    // Reading it back normalises the text (`name desc` becomes `name DESC`).
+    setOrderDraft(formatOrderBy(r.sort));
+    return true;
+  };
+  const run = () => {
+    if (applyOrder(orderDraft)) applyFilter(filterDraft);
+  };
+
+  const applyFilter = (text: string) => {
+    const f = text.trim();
+    setFilterDraft(text);
+    setPageIndex(0);
+    setPicked(null);
+    if (f === filter) setReloads((n) => n + 1);
+    else setFilter(f);
+  };
 
   const total = page?.total ?? 0;
   const shown = page?.rows.length ?? 0;
@@ -375,16 +416,39 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       ) : (
         <>
       <div className="orderbar">
-        <label className="order-field">
-          <span className="kw">ORDER BY</span>
-          <TextInput
-            type="text"
-            readOnly
-            aria-label="Order by"
-            value={sort ? `${sort.column} ${sort.dir.toUpperCase()}` : ""}
-            placeholder="Click a column header to sort"
+        <div className="order-field where-field">
+          <span className="kw">WHERE</span>
+          <ConditionInput
+            value={filterDraft}
+            onChange={setFilterDraft}
+            onSubmit={run}
+            onEscape={() => applyFilter("")}
+            columns={table.columns}
+            label="Filter rows with a condition"
+            placeholder="e.g. status = 'active' AND total > 100"
           />
-        </label>
+        </div>
+        <div className="order-field">
+          <span className="kw">ORDER BY</span>
+          <ConditionInput
+            value={orderDraft}
+            onChange={setOrderDraft}
+            onSubmit={run}
+            onEscape={() => (setOrderDraft(""), setSort(null), setPageIndex(0))}
+            columns={table.columns}
+            words={["ASC", "DESC"]}
+            label="Order by"
+            placeholder="Type a column, or click a column header"
+          />
+        </div>
+        <Button type="button" disabled={filterDraft.trim() === filter && !filterError && orderDraft === formatOrderBy(sort)} onClick={run}>
+          Run
+        </Button>
+        <Button type="button" disabled={filterDraft === "" && filter === ""} onClick={() => applyFilter("")}>
+          Clear
+        </Button>
+        {filter && !filterError && <span className="dim filter-note">{fmt(total)} {total === 1 ? "row matches" : "rows match"}</span>}
+        {(orderError ?? filterError) && <span className="filter-error" role="alert">{orderError ?? filterError}</span>}
       </div>
 
       {error ? (

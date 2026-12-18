@@ -10,7 +10,7 @@ use sqlx::{
 
 use super::{
     ColumnInfo, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
-    all_columns_tie_break, clamp_paging, order_clause, query_error,
+    all_columns_tie_break, clamp_paging, order_clause, query_error, where_clause,
 };
 use crate::error::{AppError, AppResult};
 
@@ -210,6 +210,7 @@ pub async fn stream_table(
 /// sort column is checked against its real columns before either is quoted into
 /// the statement; that check plus `quote_ident` is what makes `AssertSqlSafe`
 /// sound here.
+#[allow(clippy::too_many_arguments)]
 pub async fn page(
     pool: &SqlitePool,
     _schema: &str,
@@ -218,24 +219,28 @@ pub async fn page(
     offset: i64,
     limit: i64,
     known_total: Option<i64>,
+    filter: Option<&str>,
 ) -> AppResult<Page> {
     let cols = table_columns(pool, table).await?;
     let tie_break = tie_break(pool, table, &cols).await?;
     let order = order_clause(&cols, sort, quote_ident, &tie_break)?;
     let (offset, limit) = clamp_paging(offset, limit);
+    let wher = where_clause(filter)?;
 
     let quoted = quote_ident(table);
     // A count of every row is the slow part of a big table, so a page turn reuses the
     // count the caller already has. Reload and every write ask for a fresh one.
     let total: i64 = match known_total {
         Some(t) if t >= 0 => t,
-        _ => sqlx::query(AssertSqlSafe(format!("SELECT count(*) FROM {quoted}")))
-            .fetch_one(pool)
-            .await?
-            .try_get(0)?,
+        _ => sqlx::query(AssertSqlSafe(format!(
+            "SELECT count(*) FROM {quoted}{wher}"
+        )))
+        .fetch_one(pool)
+        .await?
+        .try_get(0)?,
     };
     let rows = sqlx::query(AssertSqlSafe(format!(
-        "SELECT * FROM {quoted}{order} LIMIT ?1 OFFSET ?2"
+        "SELECT * FROM {quoted}{wher}{order} LIMIT ?1 OFFSET ?2"
     )))
     .bind(limit)
     .bind(offset)
@@ -488,23 +493,65 @@ mod tests {
     #[tokio::test]
     async fn pages_and_counts() {
         let pool = fixture().await;
-        let p = page(&pool, "main", "parent", None, 1, 1, None)
+        let p = page(&pool, "main", "parent", None, 1, 1, None, None)
             .await
             .unwrap();
         assert_eq!(p.total, 3);
         assert_eq!(p.rows, vec![vec![json!(2), json!("a")]]);
         // A known count is trusted, so page turns skip the count; a missing or negative one counts again.
-        let known = page(&pool, "main", "parent", None, 1, 1, Some(42))
+        let known = page(&pool, "main", "parent", None, 1, 1, Some(42), None)
             .await
             .unwrap();
         assert_eq!(known.total, 42);
         assert_eq!(known.rows, p.rows);
         assert_eq!(
-            page(&pool, "main", "parent", None, 1, 1, Some(-1))
+            page(&pool, "main", "parent", None, 1, 1, Some(-1), None)
                 .await
                 .unwrap()
                 .total,
             3
+        );
+    }
+
+    #[tokio::test]
+    async fn a_filter_narrows_the_rows_and_the_count_and_cannot_break_out() {
+        let pool = fixture().await;
+        let all = page(&pool, "main", "parent", None, 0, 10, None, None)
+            .await
+            .unwrap();
+        assert_eq!(all.total, 3);
+        let one = page(&pool, "main", "parent", None, 0, 10, None, Some("id = 2"))
+            .await
+            .unwrap();
+        assert_eq!(one.total, 1);
+        assert_eq!(one.rows.len(), 1);
+        // Blank means no filter; a bad one is refused before it reaches the database.
+        let blank = page(&pool, "main", "parent", None, 0, 10, None, Some("  "))
+            .await
+            .unwrap();
+        assert_eq!(blank.total, 3);
+        for bad in [
+            "id = 1; DROP TABLE parent",
+            "id = 1 -- x",
+            "id = 1) OR (1=1",
+            "name = 'x",
+        ] {
+            assert!(
+                page(&pool, "main", "parent", None, 0, 10, None, Some(bad))
+                    .await
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        let still = page(&pool, "main", "parent", None, 0, 10, None, None)
+            .await
+            .unwrap();
+        assert_eq!(still.total, 3);
+        // A mistake in the condition comes back as an error, not a panic.
+        assert!(
+            page(&pool, "main", "parent", None, 0, 10, None, Some("nope = 1"))
+                .await
+                .is_err()
         );
     }
 
@@ -523,7 +570,7 @@ mod tests {
             sqlx::query(sql).execute(&pool).await.unwrap();
         }
         let keys = |p: &Page| p.rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>();
-        let p = page(&pool, "main", "keyed", None, 0, 10, None)
+        let p = page(&pool, "main", "keyed", None, 0, 10, None, None)
             .await
             .unwrap();
         assert_eq!(keys(&p), [json!("a"), json!("b"), json!("c")]);
@@ -531,14 +578,14 @@ mod tests {
         let mut seen = Vec::new();
         for off in 0..3 {
             seen.extend(keys(
-                &page(&pool, "main", "keyed", None, off, 1, None)
+                &page(&pool, "main", "keyed", None, off, 1, None, None)
                     .await
                     .unwrap(),
             ));
         }
         assert_eq!(seen, [json!("a"), json!("b"), json!("c")]);
         // A composite key orders by its parts in key order (b, then a).
-        let p = page(&pool, "main", "pair", None, 0, 10, None)
+        let p = page(&pool, "main", "pair", None, 0, 10, None, None)
             .await
             .unwrap();
         assert_eq!(
@@ -550,11 +597,11 @@ mod tests {
             ]
         );
         // No key: row id order. A view: every column.
-        let p = page(&pool, "main", "loose", None, 0, 10, None)
+        let p = page(&pool, "main", "loose", None, 0, 10, None, None)
             .await
             .unwrap();
         assert_eq!(keys(&p), [json!("x"), json!("y"), json!("z")]);
-        let p = page(&pool, "main", "loose_view", None, 0, 10, None)
+        let p = page(&pool, "main", "loose_view", None, 0, 10, None, None)
             .await
             .unwrap();
         assert_eq!(keys(&p), [json!("x"), json!("y"), json!("z")]);
@@ -563,7 +610,7 @@ mod tests {
             column: "v".into(),
             dir: SortDir::Asc,
         };
-        let p = page(&pool, "main", "keyed", Some(&by_v), 0, 10, None)
+        let p = page(&pool, "main", "keyed", Some(&by_v), 0, 10, None, None)
             .await
             .unwrap();
         assert_eq!(keys(&p), [json!("c"), json!("a"), json!("b")]);
@@ -645,6 +692,7 @@ mod tests {
             0,
             10,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -655,6 +703,7 @@ mod tests {
             Some(&sort(SortDir::Desc)),
             0,
             10,
+            None,
             None,
         )
         .await
@@ -667,7 +716,7 @@ mod tests {
     #[tokio::test]
     async fn decodes_each_storage_class() {
         let pool = fixture().await;
-        let p = page(&pool, "main", "child", None, 0, 10, None)
+        let p = page(&pool, "main", "child", None, 0, 10, None, None)
             .await
             .unwrap();
         assert_eq!(p.rows[0][2], json!("hello"));
@@ -682,7 +731,7 @@ mod tests {
     async fn rejects_unknown_table_and_column() {
         let pool = fixture().await;
         assert!(matches!(
-            page(&pool, "main", "nope", None, 0, 10, None).await,
+            page(&pool, "main", "nope", None, 0, 10, None, None).await,
             Err(AppError::UnknownTable(_))
         ));
         let bad = Sort {
@@ -690,11 +739,11 @@ mod tests {
             dir: SortDir::Asc,
         };
         assert!(matches!(
-            page(&pool, "main", "parent", Some(&bad), 0, 10, None).await,
+            page(&pool, "main", "parent", Some(&bad), 0, 10, None, None).await,
             Err(AppError::UnknownColumn(_))
         ));
         assert_eq!(
-            page(&pool, "main", "parent", None, 0, 10, None)
+            page(&pool, "main", "parent", None, 0, 10, None, None)
                 .await
                 .unwrap()
                 .total,
@@ -706,7 +755,7 @@ mod tests {
     async fn quoted_table_names_work() {
         let pool = fixture().await;
         assert_eq!(
-            page(&pool, "main", "odd \"name\"", None, 0, 10, None)
+            page(&pool, "main", "odd \"name\"", None, 0, 10, None, None)
                 .await
                 .unwrap()
                 .total,
@@ -717,7 +766,7 @@ mod tests {
     #[tokio::test]
     async fn clamps_page_size_and_negative_offset() {
         let pool = fixture().await;
-        let p = page(&pool, "main", "parent", None, -5, 0, None)
+        let p = page(&pool, "main", "parent", None, -5, 0, None, None)
             .await
             .unwrap();
         assert_eq!(p.rows.len(), 1);
@@ -787,7 +836,7 @@ mod tests {
             ["customers", "order_items", "orders", "payments", "products"]
         );
         assert_eq!(
-            page(&pool, "main", "customers", None, 0, 1, None)
+            page(&pool, "main", "customers", None, 0, 1, None, None)
                 .await
                 .unwrap()
                 .total,
