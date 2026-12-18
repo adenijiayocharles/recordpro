@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { copyText } from "../lib/clipboard";
 import { api, errorMessage, type AggregateResult, type FindResult } from "../lib/api";
 import { describe, documentKey, fieldNames, idText, pretty, shellTokens, summary } from "../lib/ejson";
 import { hasNext, rangeText, type PageInfo } from "../lib/paging";
@@ -17,7 +18,7 @@ const NEW_DOCUMENT = "{\n  \n}";
 const NEW_PIPELINE = '[\n  { "$match": { } },\n  { "$limit": 10 }\n]';
 const READ_ONLY = "This data source is read-only";
 
-const copy = (doc: unknown) => void navigator.clipboard?.writeText(JSON.stringify(doc, null, 2)).catch(() => undefined);
+const copy = (doc: unknown) => void copyText(JSON.stringify(doc, null, 2));
 
 function Fields({ value, depth, path, open, onToggle }: { value: unknown; depth: number; path: string; open: Set<string>; onToggle: (path: string) => void }) {
   return (

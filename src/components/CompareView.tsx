@@ -4,6 +4,8 @@ import { changeText, defaultKey, sharedColumns } from "../lib/compareView";
 import type { Conn, Status } from "../lib/types";
 import { Icon, PATHS } from "./Icon";
 import { Button, Select } from "./ui";
+import { copyText } from "../lib/clipboard";
+import { useFlash } from "../lib/useFlash";
 
 interface Props {
   conns: Conn[];
@@ -94,7 +96,7 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [direction, setDirection] = useState<"lr" | "rl">("lr");
-  const [copied, setCopied] = useState(false);
+  const [copied, flashCopy] = useFlash<"Copied" | "Copy failed">();
 
   const lcols = columnsOf(conns, left);
   const rcols = columnsOf(conns, right);
@@ -270,14 +272,9 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
                 <div className="grow" />
                 <Button
                   type="button"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(script.text).then(() => {
-                      setCopied(true);
-                      window.setTimeout(() => setCopied(false), 1500);
-                    });
-                  }}
+                  onClick={() => void copyText(script.text).then((ok) => flashCopy(ok ? "Copied" : "Copy failed"))}
                 >
-                  {copied ? "Copied" : "Copy"}
+                  {copied ?? "Copy"}
                 </Button>
                 <Button type="button" disabled={!scriptConn} onClick={() => scriptConn && onOpenInEditor(scriptConn, script.text)}>
                   Open in editor

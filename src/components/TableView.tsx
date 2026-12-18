@@ -19,6 +19,8 @@ import { ConditionInput } from "./ConditionInput";
 import { formatOrderBy, parseOrderBy } from "../lib/orderBy";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { getSettings } from "../lib/settings";
+import { copyText } from "../lib/clipboard";
+import { useFlash } from "../lib/useFlash";
 
 export const PAGE_SIZE = 500;
 
@@ -61,7 +63,9 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
   const [detail, setDetail] = useState<TableDetail | null>(null);
   const [ddl, setDdl] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, flashCopy] = useFlash<"Copied" | "Copy failed">();
+  // Why the keys could not be read, shown instead of a loading message that would never end.
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [pending, setPending] = useState<Change[]>([]);
   const [dialog, setDialog] = useState<"column" | "index" | "review" | "review-rows" | null>(null);
   // Pending row edits, from the data grid.
@@ -113,8 +117,8 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
     let live = true;
     api
       .tableDetail(conn.id, schema, table.name)
-      .then((d) => live && setDetail(d))
-      .catch(() => undefined);
+      .then((d) => live && (setDetail(d), setDetailError(null)))
+      .catch((e) => live && setDetailError(errorMessage(e)));
     return () => {
       live = false;
     };
@@ -123,7 +127,9 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   const pkColumns = useMemo(() => detail?.columns.filter((c) => c.keys.includes("PK")).map((c) => c.name) ?? [], [detail]);
   const readOnly = conn.config.advanced.read_only;
   const whyNotEditable = !detail
-    ? "Loading the table's keys"
+    ? detailError
+      ? `Could not read the table's keys: ${detailError}`
+      : "Loading the table's keys"
     : detail.kind === "view"
       ? "Views cannot be edited"
       : readOnly
@@ -373,17 +379,10 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
               type="button"
               disabled={!ddl}
               onClick={async () => {
-                if (!ddl) return;
-                try {
-                  await navigator.clipboard.writeText(ddl);
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1500);
-                } catch {
-                  /* the clipboard can be unavailable; nothing else to do */
-                }
+                if (ddl) flashCopy((await copyText(ddl)) ? "Copied" : "Copy failed");
               }}
             >
-              {copied ? "Copied" : "Copy"}
+              {copied ?? "Copy"}
             </Button>
             <Button type="button" disabled={!ddl} onClick={() => void saveDdl()}>
               Save as .sql
