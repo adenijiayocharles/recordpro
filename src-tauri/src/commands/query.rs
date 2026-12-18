@@ -219,7 +219,7 @@ pub async fn console_txn(
 pub async fn history_keep(days: i64, state: State<'_, AppState>) -> AppResult<()> {
     state
         .history
-        .purge_days(crate::history::now_ms(), days)
+        .purge_days(crate::storage::history::now_ms(), days)
         .await?;
     Ok(())
 }

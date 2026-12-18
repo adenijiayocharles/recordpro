@@ -6,13 +6,13 @@ use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 
-use crate::config::{ConnectionConfig, Driver};
+use crate::connection::config::{ConnectionConfig, Driver};
 use crate::db::{self, Db};
 use crate::error::{AppError, AppResult};
-use crate::history::History;
-use crate::secrets::SecretStore;
-use crate::store::ConnectionStore;
-use crate::tunnel::{self, Tunnel};
+use crate::storage::history::History;
+use crate::storage::secrets::SecretStore;
+use crate::storage::store::ConnectionStore;
+use crate::connection::tunnel::{self, Tunnel};
 
 /// Everything the commands share.
 pub struct AppState {
@@ -103,7 +103,7 @@ pub async fn open(
         Driver::Sqlite => {
             let file = config.file.as_deref().unwrap_or_default();
             Db::Sqlite(
-                db::sqlite::open_file(
+                db::drivers::sqlite::open_file(
                     &tunnel::expand_home(file),
                     config.advanced.read_only,
                     timeout,
@@ -112,11 +112,11 @@ pub async fn open(
                 .await?,
             )
         }
-        Driver::Postgres => Db::Postgres(db::postgres::connect(config, password, port).await?),
-        Driver::Mysql => Db::MySql(db::mysql::connect(config, password, port).await?),
-        Driver::Mongodb => Db::Mongo(db::mongo::connect(config, password, port).await?),
+        Driver::Postgres => Db::Postgres(db::drivers::postgres::connect(config, password, port).await?),
+        Driver::Mysql => Db::MySql(db::drivers::mysql::connect(config, password, port).await?),
+        Driver::Mongodb => Db::Mongo(db::drivers::mongo::connect(config, password, port).await?),
         Driver::Redis => Db::Redis(std::sync::Arc::new(
-            db::redisdb::connect(config, password, port).await?,
+            db::drivers::redisdb::connect(config, password, port).await?,
         )),
     };
 
@@ -251,7 +251,7 @@ impl Connections {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::sqlite;
+    use crate::db::drivers::sqlite;
 
     async fn memory_conn(name: &str) -> OpenConn {
         OpenConn {
@@ -443,7 +443,7 @@ mod tests {
         cfg.ssh.host = "127.0.0.1".into();
         cfg.ssh.port = 1;
         cfg.ssh.user = "deploy".into();
-        cfg.ssh.auth = crate::config::SshAuth::Agent;
+        cfg.ssh.auth = crate::connection::config::SshAuth::Agent;
         cfg.advanced.connect_timeout_secs = 5;
         let err = test(&cfg, None, None, dir.path())
             .await

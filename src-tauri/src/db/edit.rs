@@ -8,7 +8,7 @@ use serde::Deserialize;
 use super::change::{Planned, check_name, invalid};
 use super::detail::{ColumnDetail, TableDetail};
 use super::quote::{literal, q, qualified};
-use crate::config::Driver;
+use crate::connection::config::Driver;
 use crate::error::AppResult;
 
 /// One column's value. `None` is NULL.

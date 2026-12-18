@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::config::Driver;
+use crate::connection::config::Driver;
 use crate::db::quote::{literal, q};
 use crate::error::{AppError, AppResult};
 

@@ -3,17 +3,13 @@
 
 pub mod change;
 pub mod detail;
+pub mod drivers;
 pub mod edit;
-pub mod mongo;
-pub mod mysql;
-pub mod postgres;
 pub mod query_error;
 pub mod quote;
-pub mod redis_console;
-pub mod redisdb;
 pub mod sample;
-pub mod sqlite;
 
+use drivers::{mongo, mysql, postgres, redis_console, redisdb, sqlite};
 use serde::{Deserialize, Serialize};
 use sqlx::{MySqlPool, PgPool, SqlitePool};
 
@@ -239,11 +235,11 @@ impl Isolation {
 
 /// The statements, in order, that carry out `action` on this kind of database.
 pub fn txn_statements(
-    driver: &crate::config::Driver,
+    driver: &crate::connection::config::Driver,
     action: TxnAction,
     iso: Isolation,
 ) -> Vec<String> {
-    use crate::config::Driver;
+    use crate::connection::config::Driver;
     match (action, driver) {
         (TxnAction::Commit, _) => vec!["COMMIT".into()],
         (TxnAction::Rollback, _) => vec!["ROLLBACK".into()],
@@ -587,7 +583,7 @@ mod tests {
 #[cfg(test)]
 mod txn_tests {
     use super::*;
-    use crate::config::Driver;
+    use crate::connection::config::Driver;
 
     #[test]
     fn statements_per_database() {

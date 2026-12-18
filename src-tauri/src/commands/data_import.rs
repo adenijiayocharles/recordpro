@@ -80,7 +80,7 @@ pub struct ImportSample {
 
 #[allow(clippy::too_many_arguments)]
 async fn plan_import(
-    conn: &crate::state::OpenConn,
+    conn: &crate::connection::state::OpenConn,
     schema: &str,
     table: &str,
     path: &str,

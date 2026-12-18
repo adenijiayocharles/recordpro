@@ -8,9 +8,9 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::config::Driver;
+use crate::connection::config::Driver;
 use crate::error::{AppError, AppResult};
-use crate::export::{ExportOptions, Exporter};
+use crate::transfer::export::{ExportOptions, Exporter};
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

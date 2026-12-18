@@ -1,7 +1,7 @@
 //! Passwords and SSH passphrases. They go to the macOS Keychain and nowhere
 //! else: not to the connections file, not to history, not to logs.
 
-use crate::config::{SecretStatus, Secrets};
+use crate::connection::config::{SecretStatus, Secrets};
 use crate::error::{AppError, AppResult};
 
 /// A password or passphrase held in memory. Its text is overwritten with zeros

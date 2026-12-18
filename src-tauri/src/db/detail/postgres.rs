@@ -8,7 +8,7 @@ use super::{
     TableStats,
 };
 use crate::db::TableKind;
-use crate::db::postgres::quote_ident;
+use crate::db::drivers::postgres::quote_ident;
 use crate::error::{AppError, AppResult};
 
 /// Words that must stay quoted when used as names.
@@ -461,7 +461,7 @@ fn serial_form(data_type: &str, default: &Option<String>) -> (String, Option<Str
 }
 
 fn literal(s: &str) -> String {
-    crate::db::quote::literal(crate::config::Driver::Postgres, s)
+    crate::db::quote::literal(crate::connection::config::Driver::Postgres, s)
 }
 
 async fn comments(pool: &PgPool, rel: &Rel, name: &str, out: &mut String) -> AppResult<()> {
@@ -538,8 +538,8 @@ pub async fn explain(pool: &PgPool, sql: &str, analyze: bool) -> AppResult<Plan>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ConnectionConfig, Driver};
-    use crate::db::postgres::connect;
+    use crate::connection::config::{ConnectionConfig, Driver};
+    use crate::db::drivers::postgres::connect;
 
     #[test]
     fn sequence_defaults_become_serial_types() {

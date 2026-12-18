@@ -413,7 +413,7 @@ fn changes_deserialize_from_the_front_end_shape() {
 // ---- execution ----
 
 async fn lite() -> (crate::db::Db, SqlitePool) {
-    let pool = crate::db::sqlite::open_memory().await.unwrap();
+    let pool = crate::db::drivers::sqlite::open_memory().await.unwrap();
     sqlx::query("CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, plan TEXT)")
         .execute(&pool)
         .await
@@ -520,14 +520,14 @@ async fn without_a_transaction_earlier_statements_stay_and_the_run_stops() {
 
 #[tokio::test]
 async fn live_postgres_apply() {
-    use crate::db::postgres::connect;
+    use crate::db::drivers::postgres::connect;
     let Ok(host) = std::env::var("RECORDPRO_TEST_PG_HOST") else {
         return;
     };
     let var = |k: &str, d: &str| {
         std::env::var(format!("RECORDPRO_TEST_PG_{k}")).unwrap_or_else(|_| d.into())
     };
-    let mut c = crate::config::ConnectionConfig::sqlite(
+    let mut c = crate::connection::config::ConnectionConfig::sqlite(
         "pg-change".into(),
         "pg-change".into(),
         String::new(),
@@ -643,14 +643,14 @@ async fn live_postgres_apply() {
 
 #[tokio::test]
 async fn live_mysql_apply() {
-    use crate::db::mysql::connect;
+    use crate::db::drivers::mysql::connect;
     let Ok(host) = std::env::var("RECORDPRO_TEST_MYSQL_HOST") else {
         return;
     };
     let var = |k: &str, d: &str| {
         std::env::var(format!("RECORDPRO_TEST_MYSQL_{k}")).unwrap_or_else(|_| d.into())
     };
-    let mut c = crate::config::ConnectionConfig::sqlite(
+    let mut c = crate::connection::config::ConnectionConfig::sqlite(
         "my-change".into(),
         "my-change".into(),
         String::new(),
@@ -1162,7 +1162,7 @@ async fn exercise_edits(db: &crate::db::Db, driver: Driver, schema: &str, table:
 
 #[tokio::test]
 async fn sqlite_row_edits() {
-    let pool = crate::db::sqlite::open_memory().await.unwrap();
+    let pool = crate::db::drivers::sqlite::open_memory().await.unwrap();
     sqlx::query("CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT)")
         .execute(&pool)
         .await
@@ -1185,14 +1185,14 @@ async fn live_postgres_row_edits() {
         std::env::var(format!("RECORDPRO_TEST_PG_{k}")).unwrap_or_else(|_| d.into())
     };
     let mut c =
-        crate::config::ConnectionConfig::sqlite("pg-edit".into(), "pg-edit".into(), String::new());
+        crate::connection::config::ConnectionConfig::sqlite("pg-edit".into(), "pg-edit".into(), String::new());
     c.driver = Driver::Postgres;
     c.file = None;
     c.host = host;
     c.port = var("PORT", "5432").parse().unwrap();
     c.user = var("USER", "postgres");
     c.database = var("DB", "postgres");
-    let pool = crate::db::postgres::connect(
+    let pool = crate::db::drivers::postgres::connect(
         &c,
         std::env::var("RECORDPRO_TEST_PG_PASSWORD").ok().as_deref(),
         None,
@@ -1227,7 +1227,7 @@ async fn live_mysql_row_edits() {
         std::env::var(format!("RECORDPRO_TEST_MYSQL_{k}")).unwrap_or_else(|_| d.into())
     };
     let mut c =
-        crate::config::ConnectionConfig::sqlite("my-edit".into(), "my-edit".into(), String::new());
+        crate::connection::config::ConnectionConfig::sqlite("my-edit".into(), "my-edit".into(), String::new());
     c.driver = Driver::Mysql;
     c.file = None;
     c.host = host;
@@ -1235,7 +1235,7 @@ async fn live_mysql_row_edits() {
     c.user = var("USER", "root");
     c.database = var("DB", "rp_test");
     let db_name = c.database.clone();
-    let pool = crate::db::mysql::connect(
+    let pool = crate::db::drivers::mysql::connect(
         &c,
         std::env::var("RECORDPRO_TEST_MYSQL_PASSWORD")
             .ok()
@@ -1370,14 +1370,14 @@ async fn live_postgres_destructive() {
         std::env::var(format!("RECORDPRO_TEST_PG_{k}")).unwrap_or_else(|_| d.into())
     };
     let mut c =
-        crate::config::ConnectionConfig::sqlite("pg-d".into(), "pg-d".into(), String::new());
+        crate::connection::config::ConnectionConfig::sqlite("pg-d".into(), "pg-d".into(), String::new());
     c.driver = Driver::Postgres;
     c.file = None;
     c.host = host;
     c.port = var("PORT", "5432").parse().unwrap();
     c.user = var("USER", "postgres");
     c.database = var("DB", "postgres");
-    let pool = crate::db::postgres::connect(
+    let pool = crate::db::drivers::postgres::connect(
         &c,
         std::env::var("RECORDPRO_TEST_PG_PASSWORD").ok().as_deref(),
         None,
@@ -1414,7 +1414,7 @@ async fn live_mysql_destructive() {
         std::env::var(format!("RECORDPRO_TEST_MYSQL_{k}")).unwrap_or_else(|_| d.into())
     };
     let mut c =
-        crate::config::ConnectionConfig::sqlite("my-d".into(), "my-d".into(), String::new());
+        crate::connection::config::ConnectionConfig::sqlite("my-d".into(), "my-d".into(), String::new());
     c.driver = Driver::Mysql;
     c.file = None;
     c.host = host;
@@ -1422,7 +1422,7 @@ async fn live_mysql_destructive() {
     c.user = var("USER", "root");
     c.database = var("DB", "rp_test");
     let db_name = c.database.clone();
-    let pool = crate::db::mysql::connect(
+    let pool = crate::db::drivers::mysql::connect(
         &c,
         std::env::var("RECORDPRO_TEST_MYSQL_PASSWORD")
             .ok()

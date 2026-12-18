@@ -7,7 +7,7 @@ use super::{
     TableStats,
 };
 use crate::db::TableKind;
-use crate::db::mysql::quote_ident;
+use crate::db::drivers::mysql::quote_ident;
 use crate::error::{AppError, AppResult};
 
 /// Text out of a column that may arrive as bytes (information_schema and SHOW
@@ -344,8 +344,8 @@ pub async fn explain(pool: &MySqlPool, sql: &str, analyze: bool) -> AppResult<Pl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ConnectionConfig, Driver};
-    use crate::db::mysql::connect;
+    use crate::connection::config::{ConnectionConfig, Driver};
+    use crate::db::drivers::mysql::connect;
 
     #[test]
     fn defaults_are_quoted_unless_numeric_or_expressions() {

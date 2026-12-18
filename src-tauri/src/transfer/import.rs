@@ -56,13 +56,13 @@ pub struct Parsed {
 /// Read a file as text. A UTF-8 byte order mark is dropped, and a file that is
 /// not valid UTF-8 is read as Latin-1, which accepts any bytes.
 pub fn read_text(path: &str) -> AppResult<(String, &'static str)> {
-    let path = crate::export::expand_path(path);
+    let path = crate::transfer::export::expand_path(path);
     // Checked as typed and again after symlinks are followed, so a link named
     // data.csv cannot lead to a key file.
-    crate::export::check_data_path(&path, crate::export::READ_EXTENSIONS)?;
+    crate::transfer::export::check_data_path(&path, crate::transfer::export::READ_EXTENSIONS)?;
     let path = std::fs::canonicalize(&path)
         .map_err(|e| AppError::Invalid(format!("Could not read {}: {e}", path.display())))?;
-    crate::export::check_data_path(&path, crate::export::READ_EXTENSIONS)?;
+    crate::transfer::export::check_data_path(&path, crate::transfer::export::READ_EXTENSIONS)?;
     let meta = std::fs::metadata(&path)
         .map_err(|e| AppError::Invalid(format!("Could not read {}: {e}", path.display())))?;
     if !meta.is_file() {
@@ -505,8 +505,8 @@ mod tests {
 
     #[tokio::test]
     async fn imports_a_file_into_a_table_and_rolls_back_on_a_bad_row() {
-        use crate::config::Driver;
-        use crate::db::{Db, edit::plan_edits, sqlite};
+        use crate::connection::config::Driver;
+        use crate::db::{Db, drivers::sqlite, edit::plan_edits};
         let pool = sqlite::open_memory().await.unwrap();
         sqlx::query("CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, mrr NUMERIC, created_at TEXT)")
             .execute(&pool)

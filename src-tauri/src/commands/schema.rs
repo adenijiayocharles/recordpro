@@ -70,7 +70,7 @@ pub async fn preview_changes(
 /// Look up what the changes depend on (the table, and tables a new foreign key
 /// points at), then plan.
 async fn plan_changes(
-    conn: &crate::state::OpenConn,
+    conn: &crate::connection::state::OpenConn,
     schema: &str,
     table: &str,
     changes: &[Change],

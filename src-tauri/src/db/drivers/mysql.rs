@@ -9,13 +9,13 @@ use sqlx::{
     AssertSqlSafe, Column, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo, ValueRef,
 };
 
-use super::{
+use crate::db::{
     ColumnInfo, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
     all_columns_tie_break, clamp_paging, order_clause, query_error, where_clause,
 };
-use crate::config::{ConnectionConfig, SslMode};
+use crate::connection::config::{ConnectionConfig, SslMode};
 use crate::error::{AppError, AppResult};
-use crate::tunnel::expand_home;
+use crate::connection::tunnel::expand_home;
 
 fn ssl_mode(cfg: &ConnectionConfig) -> MySqlSslMode {
     if !cfg.ssl.enabled {
@@ -340,7 +340,7 @@ pub async fn stream_table(
     schema: &str,
     table: &str,
     chunk: usize,
-    sink: super::RowSink<'_>,
+    sink: crate::db::RowSink<'_>,
 ) -> AppResult<u64> {
     let cols = table_columns(pool, schema, table).await?;
     let tie_break = tie_break(pool, schema, table, &cols).await?;
@@ -421,9 +421,9 @@ pub async fn run_from(
                     continue;
                 }
                 let values = row_values(&row);
-                bytes += super::row_bytes(&values);
+                bytes += crate::db::row_bytes(&values);
                 // Stop at the row count, or at the byte cap (always keeping one row).
-                if rows.len() >= fetch_size || (bytes > super::MAX_RESULT_BYTES && !rows.is_empty())
+                if rows.len() >= fetch_size || (bytes > crate::db::MAX_RESULT_BYTES && !rows.is_empty())
                 {
                     truncated = true;
                     break;
@@ -510,7 +510,7 @@ pub fn quote_ident(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Driver;
+    use crate::connection::config::Driver;
     use serde_json::json;
 
     #[test]
@@ -717,7 +717,7 @@ mod tests {
                 .unwrap();
         }
         let first =
-            |p: &super::super::Page| p.rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>();
+            |p: &crate::db::Page| p.rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>();
         let p = page(&pool, "rp_test", "keyed", None, 0, 10, None, None)
             .await
             .unwrap();
@@ -742,7 +742,7 @@ mod tests {
         let Some(pool) = live().await else { return };
         let asc = Sort {
             column: "label".into(),
-            dir: super::super::SortDir::Asc,
+            dir: crate::db::SortDir::Asc,
         };
         let p = page(&pool, "rp_test", "parent", Some(&asc), 0, 2, None, None)
             .await
@@ -756,7 +756,7 @@ mod tests {
         ));
         let bad = Sort {
             column: "x`; DROP TABLE parent; --".into(),
-            dir: super::super::SortDir::Asc,
+            dir: crate::db::SortDir::Asc,
         };
         assert!(matches!(
             page(&pool, "rp_test", "parent", Some(&bad), 0, 10, None, None).await,
@@ -866,7 +866,7 @@ mod tests {
         live().await;
         cfg.advanced.on_connect = "SELECT * FROM table_that_is_not_there".into();
         let dir = std::env::temp_dir();
-        let out = crate::state::test(&cfg, password().as_deref(), None, &dir).await;
+        let out = crate::connection::state::test(&cfg, password().as_deref(), None, &dir).await;
         assert!(out.is_ok(), "{:?}", out.err());
     }
 

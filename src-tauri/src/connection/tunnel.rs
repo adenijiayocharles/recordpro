@@ -15,7 +15,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 
-use crate::config::{SshAuth, SshConfig};
+use crate::connection::config::{SshAuth, SshConfig};
 use crate::error::{AppError, AppResult};
 
 const SECRET_ENV: &str = "RECORDPRO_SSH_SECRET";

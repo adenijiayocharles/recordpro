@@ -14,10 +14,10 @@ use mongodb::results::CollectionType;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::{ConnectionConfig, SslMode};
+use crate::connection::config::{ConnectionConfig, SslMode};
 use crate::db::{Schema, SchemaInfo, TableInfo, TableKind};
 use crate::error::{AppError, AppResult};
-use crate::tunnel::expand_home;
+use crate::connection::tunnel::expand_home;
 
 /// Most documents one find returns.
 pub const MAX_LIMIT: i64 = 1000;
@@ -713,7 +713,7 @@ impl Mongo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Driver;
+    use crate::connection::config::Driver;
 
     #[test]
     fn query_boxes_take_extended_json_objects_only() {

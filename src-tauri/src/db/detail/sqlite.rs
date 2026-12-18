@@ -7,7 +7,7 @@ use super::{
     TableStats,
 };
 use crate::db::TableKind;
-use crate::db::sqlite::quote_ident;
+use crate::db::drivers::sqlite::quote_ident;
 use crate::error::{AppError, AppResult};
 
 const SCHEMA: &str = "main";
@@ -287,7 +287,7 @@ pub async fn explain(pool: &SqlitePool, sql: &str) -> AppResult<Plan> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::sqlite::open_memory;
+    use crate::db::drivers::sqlite::open_memory;
 
     async fn fixture() -> SqlitePool {
         let pool = open_memory().await.unwrap();

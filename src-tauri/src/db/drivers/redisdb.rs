@@ -17,10 +17,10 @@ use redis::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{ColumnInfo, Schema, SchemaInfo, TableInfo, TableKind};
-use crate::config::{ConnectionConfig, SslMode};
+use crate::db::{ColumnInfo, Schema, SchemaInfo, TableInfo, TableKind};
+use crate::connection::config::{ConnectionConfig, SslMode};
 use crate::error::{AppError, AppResult};
-use crate::tunnel::expand_home;
+use crate::connection::tunnel::expand_home;
 
 /// Keys sampled per database to build the prefix groups in the explorer.
 const GROUP_SAMPLE: usize = 5_000;
@@ -865,7 +865,7 @@ impl Redis {
 
     /// Run one typed line like `redis-cli` would, on one logical database.
     pub async fn command(&self, db: i64, line: &str, confirmed: bool) -> AppResult<ConsoleReply> {
-        use super::redis_console::{Class, classify, format_value, split_args};
+        use crate::db::redis_console::{Class, classify, format_value, split_args};
         let args = split_args(line).map_err(AppError::Invalid)?;
         let class = classify(&args);
         let ask = |text: String| ConsoleReply {
@@ -1010,7 +1010,7 @@ mod tests {
     fn live_config() -> Option<ConnectionConfig> {
         let host = std::env::var("RECORDPRO_TEST_REDIS_HOST").ok()?;
         let mut c = ConnectionConfig::sqlite("t".into(), "t".into(), String::new());
-        c.driver = crate::config::Driver::Redis;
+        c.driver = crate::connection::config::Driver::Redis;
         c.file = None;
         c.host = host;
         c.port = std::env::var("RECORDPRO_TEST_REDIS_PORT")

@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::config::ConnectionConfig;
+use crate::connection::config::ConnectionConfig;
 use crate::error::{AppError, AppResult};
 
 pub struct ConnectionStore {

@@ -1,16 +1,9 @@
 mod commands;
-mod compare;
-mod config;
+mod connection;
 mod db;
 mod error;
-mod export;
-mod history;
-mod import;
-mod mongo_export;
-mod secrets;
-mod state;
-mod store;
-mod tunnel;
+mod storage;
+mod transfer;
 
 use std::sync::Arc;
 
@@ -23,14 +16,14 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
-            let history = tauri::async_runtime::block_on(history::History::open(
+            let history = tauri::async_runtime::block_on(storage::history::History::open(
                 &dir.join("history.sqlite"),
             ))?;
-            app.manage(state::AppState {
-                store: store::ConnectionStore::new(dir.join("connections.json")),
-                secrets: Arc::new(secrets::Keychain),
+            app.manage(connection::state::AppState {
+                store: storage::store::ConnectionStore::new(dir.join("connections.json")),
+                secrets: Arc::new(storage::secrets::Keychain),
                 history,
-                conns: state::Connections::default(),
+                conns: connection::state::Connections::default(),
                 dir,
             });
             Ok(())

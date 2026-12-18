@@ -143,7 +143,7 @@ impl History {
 
     #[cfg(test)]
     pub async fn open_memory() -> AppResult<Self> {
-        Self::init(crate::db::sqlite::open_memory().await?).await
+        Self::init(crate::db::drivers::sqlite::open_memory().await?).await
     }
 
     async fn init(pool: SqlitePool) -> AppResult<Self> {

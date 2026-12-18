@@ -4,7 +4,7 @@
 
 use super::detail::postgres::qi;
 use super::{mysql, sqlite};
-use crate::config::Driver;
+use crate::connection::config::Driver;
 
 /// A string literal for `driver`. MySQL always treats the backslash as an
 /// escape. PostgreSQL only does when `standard_conforming_strings` is off, so
