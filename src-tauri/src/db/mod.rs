@@ -302,6 +302,7 @@ impl Db {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn page(
         &self,
         schema: &str,
@@ -310,13 +311,18 @@ impl Db {
         offset: i64,
         limit: i64,
         known_total: Option<i64>,
+        filter: Option<&str>,
     ) -> AppResult<Page> {
         match self {
-            Db::Sqlite(p) => sqlite::page(p, schema, table, sort, offset, limit, known_total).await,
-            Db::Postgres(p) => {
-                postgres::page(p, schema, table, sort, offset, limit, known_total).await
+            Db::Sqlite(p) => {
+                sqlite::page(p, schema, table, sort, offset, limit, known_total, filter).await
             }
-            Db::MySql(p) => mysql::page(p, schema, table, sort, offset, limit, known_total).await,
+            Db::Postgres(p) => {
+                postgres::page(p, schema, table, sort, offset, limit, known_total, filter).await
+            }
+            Db::MySql(p) => {
+                mysql::page(p, schema, table, sort, offset, limit, known_total, filter).await
+            }
             Db::Mongo(_) | Db::Redis(_) => Err(not_sql()),
         }
     }
@@ -431,6 +437,21 @@ pub fn row_bytes(row: &[serde_json::Value]) -> usize {
 
 /// Where `stream_table` puts each chunk of rows. Returning an error stops the read.
 pub type RowSink<'a> = &'a mut (dyn FnMut(&[Vec<serde_json::Value>]) -> AppResult<()> + Send);
+
+/// The ` WHERE (...)` for a filter typed above the grid, or nothing for a blank one.
+/// It must be one expression (no `;`, no comments, balanced quotes and brackets), so it
+/// cannot end the statement it sits in. It goes on its own lines inside the brackets.
+pub fn where_clause(filter: Option<&str>) -> AppResult<String> {
+    let f = filter.map(str::trim).unwrap_or("");
+    if f.is_empty() {
+        return Ok(String::new());
+    }
+    if f.len() > 4000 {
+        return Err(AppError::Invalid("The filter is too long".into()));
+    }
+    change::check_fragment("The filter", f)?;
+    Ok(format!(" WHERE (\n{f}\n)"))
+}
 
 /// `ORDER BY` for a table page: the sort the caller asked for (checked against
 /// the table's real columns first), then `tie_break`, so that two pages never

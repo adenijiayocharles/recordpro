@@ -2778,3 +2778,10 @@ tr.st-row:hover .st-actions { display: inline-flex; }
 /* Dragging across cells */
 .grid.selecting { user-select: none; cursor: cell; }
 .grid .grid-row .cell.in-range { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+
+/* Condition above the data grid */
+.filter-bar { display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+.filter-label { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: var(--text-3); }
+.filter-input { flex: 1; min-width: 0; }
+.filter-note { font-size: 12px; white-space: nowrap; }
+.filter-error { font-size: 12px; color: var(--error); max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }

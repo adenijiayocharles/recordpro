@@ -11,7 +11,7 @@ use sqlx::{
 
 use super::{
     ColumnInfo, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
-    clamp_paging, order_clause, query_error,
+    clamp_paging, order_clause, query_error, where_clause,
 };
 use crate::config::{ConnectionConfig, SslMode};
 use crate::error::{AppError, AppResult};
@@ -308,6 +308,7 @@ async fn tie_break(pool: &PgPool, schema: &str, table: &str) -> AppResult<Vec<St
 /// See `sqlite::page` for why `AssertSqlSafe` is sound here: the table is
 /// looked up in the catalog, the sort column checked against its columns, and
 /// both are quoted. Paging numbers are integers.
+#[allow(clippy::too_many_arguments)]
 pub async fn page(
     pool: &PgPool,
     schema: &str,
@@ -316,24 +317,28 @@ pub async fn page(
     offset: i64,
     limit: i64,
     known_total: Option<i64>,
+    filter: Option<&str>,
 ) -> AppResult<Page> {
     let cols = table_columns(pool, schema, table).await?;
     let tie_break = tie_break(pool, schema, table).await?;
     let order = order_clause(&cols, sort, quote_ident, &tie_break)?;
     let (offset, limit) = clamp_paging(offset, limit);
+    let wher = where_clause(filter)?;
     let qualified = format!("{}.{}", quote_ident(schema), quote_ident(table));
 
     // A count of every row is the slow part of a big table, so a page turn reuses the
     // count the caller already has. Reload and every write ask for a fresh one.
     let total: i64 = match known_total {
         Some(t) if t >= 0 => t,
-        _ => sqlx::query(AssertSqlSafe(format!("SELECT count(*) FROM {qualified}")))
-            .fetch_one(pool)
-            .await?
-            .try_get(0)?,
+        _ => sqlx::query(AssertSqlSafe(format!(
+            "SELECT count(*) FROM {qualified}{wher}"
+        )))
+        .fetch_one(pool)
+        .await?
+        .try_get(0)?,
     };
     let rows = sqlx::raw_sql(AssertSqlSafe(format!(
-        "SELECT * FROM {qualified}{order} LIMIT {limit} OFFSET {offset}"
+        "SELECT * FROM {qualified}{wher}{order} LIMIT {limit} OFFSET {offset}"
     )))
     .fetch_all(pool)
     .await?;
@@ -670,7 +675,7 @@ mod tests {
                 .unwrap();
         }
         // The key is (a, b), whatever order the columns are stored in.
-        let p = page(&pool, "rp_test", "keyed", None, 0, 10, None)
+        let p = page(&pool, "rp_test", "keyed", None, 0, 10, None, None)
             .await
             .unwrap();
         let pairs: Vec<_> = p
@@ -687,7 +692,7 @@ mod tests {
             ]
         );
         // A table with no key still pages by physical position.
-        let p = page(&pool, "rp_test", "loose", None, 0, 2, None)
+        let p = page(&pool, "rp_test", "loose", None, 0, 2, None, None)
             .await
             .unwrap();
         assert_eq!(p.rows.len(), 2);
@@ -700,18 +705,18 @@ mod tests {
             column: "label".into(),
             dir: super::super::SortDir::Asc,
         };
-        let p = page(&pool, "rp_test", "parent", Some(&asc), 0, 2, None)
+        let p = page(&pool, "rp_test", "parent", Some(&asc), 0, 2, None, None)
             .await
             .unwrap();
         assert_eq!(p.total, 3);
         assert_eq!(p.rows.len(), 2);
         assert_eq!(p.rows[0][1], json!("a"));
         assert!(matches!(
-            page(&pool, "rp_test", "nope", None, 0, 10, None).await,
+            page(&pool, "rp_test", "nope", None, 0, 10, None, None).await,
             Err(AppError::UnknownTable(_))
         ));
         assert!(matches!(
-            page(&pool, "nope", "parent", None, 0, 10, None).await,
+            page(&pool, "nope", "parent", None, 0, 10, None, None).await,
             Err(AppError::UnknownTable(_))
         ));
         let bad = Sort {
@@ -719,11 +724,11 @@ mod tests {
             dir: super::super::SortDir::Asc,
         };
         assert!(matches!(
-            page(&pool, "rp_test", "parent", Some(&bad), 0, 10, None).await,
+            page(&pool, "rp_test", "parent", Some(&bad), 0, 10, None, None).await,
             Err(AppError::UnknownColumn(_))
         ));
         assert_eq!(
-            page(&pool, "rp_test", "parent", None, 0, 10, None)
+            page(&pool, "rp_test", "parent", None, 0, 10, None, None)
                 .await
                 .unwrap()
                 .total,

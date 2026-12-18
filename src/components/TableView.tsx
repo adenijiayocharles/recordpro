@@ -43,6 +43,10 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   const [pageIndex, setPageIndex] = useState(0);
   const [page, setPage] = useState<Page | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A condition typed above the grid (the part after WHERE). `filter` is the one in force.
+  const [filterDraft, setFilterDraft] = useState("");
+  const [filter, setFilter] = useState("");
+  const [filterError, setFilterError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [reloads, setReloads] = useState(0);
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
@@ -224,15 +228,16 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
     setLoading(true);
     // Counting every row is the slow part on a big table. Turning a page or changing the sort
     // reuses the count; Reload and every write change `reloads`, which counts again.
-    const countKey = `${conn.id}|${schema}|${table.name}|${reloads}`;
+    const countKey = `${conn.id}|${schema}|${table.name}|${reloads}|${filter}`;
     const known = counted.current?.key === countKey ? counted.current.total : undefined;
     api
-      .tablePage(conn.id, schema, table.name, sort, offset, PAGE_SIZE, known)
+      .tablePage(conn.id, schema, table.name, sort, offset, PAGE_SIZE, known, filter)
       .then((p) => {
         if (!current) return;
         counted.current = { key: countKey, total: p.total };
         setPage(p);
         setError(null);
+        setFilterError(null);
         // Rows can disappear between visits; land on the last page that exists. If the count was
         // reused it may be out of date, so count again instead.
         if (p.rows.length === 0 && p.total > 0 && pageIndex > 0) {
@@ -240,12 +245,22 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
           else setPageIndex(Math.max(0, Math.ceil(p.total / PAGE_SIZE) - 1));
         }
       })
-      .catch((e) => current && setError(errorMessage(e)))
+      // A mistake in the condition is shown beside it, and the rows already on screen stay.
+      .catch((e) => current && (filter ? setFilterError(errorMessage(e)) : setError(errorMessage(e))))
       .finally(() => current && setLoading(false));
     return () => {
       current = false;
     };
-  }, [conn.id, schema, table.name, sort, offset, reloads, pageIndex, view]);
+  }, [conn.id, schema, table.name, sort, offset, reloads, pageIndex, view, filter]);
+
+  const applyFilter = (text: string) => {
+    const f = text.trim();
+    setFilterDraft(text);
+    setPageIndex(0);
+    setPicked(null);
+    if (f === filter) setReloads((n) => n + 1);
+    else setFilter(f);
+  };
 
   const total = page?.total ?? 0;
   const shown = page?.rows.length ?? 0;
@@ -386,6 +401,33 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
           />
         </label>
       </div>
+
+      {view === "data" && (
+        <div className="filter-bar">
+          <span className="filter-label mono">WHERE</span>
+          <TextInput
+            type="text"
+            className="filter-input mono"
+            aria-label="Filter rows with a condition"
+            placeholder="e.g. status = 'active' AND total > 100"
+            spellCheck={false}
+            value={filterDraft}
+            onChange={(e) => setFilterDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") applyFilter(filterDraft);
+              if (e.key === "Escape") applyFilter("");
+            }}
+          />
+          <Button type="button" disabled={filterDraft.trim() === filter && !filterError} onClick={() => applyFilter(filterDraft)}>
+            Run
+          </Button>
+          <Button type="button" disabled={filterDraft === "" && filter === ""} onClick={() => applyFilter("")}>
+            Clear
+          </Button>
+          {filter && !filterError && <span className="dim filter-note">{fmt(total)} {total === 1 ? "row matches" : "rows match"}</span>}
+          {filterError && <span className="filter-error" role="alert">{filterError}</span>}
+        </div>
+      )}
 
       {error ? (
         <div className="grid-message error" role="alert">

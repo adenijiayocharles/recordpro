@@ -202,6 +202,7 @@ pub async fn table_page(
     offset: i64,
     limit: i64,
     known_total: Option<i64>,
+    filter: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<Page> {
     state
@@ -209,6 +210,14 @@ pub async fn table_page(
         .get(&id)
         .await?
         .db
-        .page(&schema, &table, sort.as_ref(), offset, limit, known_total)
+        .page(
+            &schema,
+            &table,
+            sort.as_ref(),
+            offset,
+            limit,
+            known_total,
+            filter.as_deref(),
+        )
         .await
 }
