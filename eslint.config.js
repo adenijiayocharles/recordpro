@@ -9,7 +9,8 @@ export default tseslint.config(
   ...tseslint.configs.recommended,
   {
     files: ["src/**/*.{ts,tsx}"],
-    languageOptions: { globals: globals.browser },
+    // Type information lets the rules below see which values are promises.
+    languageOptions: { globals: globals.browser, parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } },
     plugins: { "react-hooks": reactHooks },
     rules: {
       ...reactHooks.configs.recommended.rules,
@@ -18,6 +19,10 @@ export default tseslint.config(
       "react-hooks/set-state-in-effect": "off",
       // TanStack Table returns functions the compiler rule cannot track; the grid is not compiled.
       "react-hooks/incompatible-library": "off",
+      // A promise nobody awaits or catches turns a failure into silence. `void` marks one left on purpose.
+      "@typescript-eslint/no-floating-promises": "error",
+      // An async function passed where a plain callback is expected hides its rejection.
+      "@typescript-eslint/no-misused-promises": ["error", { checksVoidReturn: { attributes: false } }],
       // TypeScript already reports unused names (noUnusedLocals); `_name` marks one on purpose.
       "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", varsIgnorePattern: "^_", ignoreRestSiblings: true }],
     },
