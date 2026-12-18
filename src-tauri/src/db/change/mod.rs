@@ -322,6 +322,7 @@ impl Known {
 mod plan;
 mod run;
 #[cfg(test)]
+#[path = "../../../tests/unit/db/change/change.rs"]
 mod tests;
 
 pub use plan::plan;
