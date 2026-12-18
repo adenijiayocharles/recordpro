@@ -88,6 +88,11 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   const [range, setRange] = useState<Span | null>(null);
   const [selecting, setSelecting] = useState(false);
   const cellDrag = useRef<{ r: number; c: number; moved: boolean } | null>(null);
+  /** Let go of the dragged block, and of the rows it had picked for the trash icon. */
+  const clearRange = () => {
+    if (range) editRef.current?.onSelect(null);
+    setRange(null);
+  };
   const multi = range !== null && (range.r1 !== range.r2 || range.c1 !== range.c2);
   const inRange = (row: number, col: number) => multi && row >= range.r1 && row <= range.r2 && col >= range.c1 && col <= range.c2;
   // Dragging down the row numbers picks a run of rows; a plain click on the only picked row lets go of it.
@@ -256,13 +261,13 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
         return;
       }
       case "Escape":
-        setRange(null);
+        clearRange();
         return;
       default:
         return;
     }
     e.preventDefault();
-    setRange(null);
+    clearRange();
     setActive(next);
     keepInView(next.row, next.col);
     const id = headers[next.col]?.id;
@@ -349,7 +354,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                 role="row"
                 aria-rowindex={v.index + 2}
                 aria-selected={edit ? picked(v.index) : undefined}
-                className={"grid-row" + (state === "deleted" ? " row-deleted" : "") + (isNew ? " row-new" : "") + (picked(v.index) ? " row-selected" : "") + (v.index % 2 ? " odd" : "")}
+                className={"grid-row" + (state === "deleted" ? " row-deleted" : "") + (isNew ? " row-new" : "") + (picked(v.index) && !range ? " row-selected" : "") + (v.index % 2 ? " odd" : "")}
                 style={{ height: rowH, transform: `translateY(${v.start}px)` }}
                 onMouseEnter={() => {
                   const d = drag.current;
@@ -368,6 +373,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                       ? (e) => {
                           if (e.button !== 0) return;
                           e.preventDefault();
+                          setRange(null);
                           const sel = edit.selection;
                           const only = !!sel && sel.from === v.index && sel.to === v.index;
                           if (e.shiftKey && sel) {
@@ -448,7 +454,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                         setActive({ row: v.index, col: colIndex });
                         onSelectColumn(m.info);
                         // A click inside a selected block keeps it; anywhere else lets go of it.
-                        if (!inRange(v.index, colIndex)) setRange(null);
+                        if (!inRange(v.index, colIndex)) clearRange();
                         if (!st.doubleClickEdit && edit && state !== "deleted") startEdit(v.index, colIndex);
                       }}
                       onDoubleClick={st.doubleClickEdit && edit && state !== "deleted" ? () => startEdit(v.index, colIndex) : undefined}
