@@ -435,7 +435,12 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                       onMouseDown={
                         edit
                           ? (e) => {
-                              if (e.button === 0) cellDrag.current = { r: v.index, c: colIndex, moved: false };
+                              if (e.button !== 0) return;
+                              // Stops the webview's own text selection from painting across other columns.
+                              e.preventDefault();
+                              window.getSelection()?.removeAllRanges();
+                              gridRef.current?.focus();
+                              cellDrag.current = { r: v.index, c: colIndex, moved: false };
                             }
                           : undefined
                       }
