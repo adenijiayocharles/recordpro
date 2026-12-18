@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { convertZone, cutText, formatBinary, formatBool, formatDateTime, formatNumber } from "./format";
+import { convertZone, cutText, formatCount, formatBinary, formatBool, formatDateTime, formatNumber } from "./format";
 
 describe("formatNumber", () => {
   it("groups in each style", () => {
@@ -90,5 +90,13 @@ describe("formatBinary", () => {
     expect(formatBinary("<binary 4 bytes>", "base64")).toBe("<binary 4 bytes>");
     expect(formatBinary("\\x123", "base64")).toBe("\\x123");
     expect(formatBinary("plain", "size")).toBe("plain");
+  });
+});
+
+describe("formatCount", () => {
+  it("groups thousands the same way everywhere", () => {
+    expect(formatCount(0)).toBe("0");
+    expect(formatCount(999)).toBe("999");
+    expect(formatCount(1234567)).toBe("1,234,567");
   });
 });

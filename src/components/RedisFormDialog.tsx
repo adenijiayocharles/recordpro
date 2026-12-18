@@ -1,17 +1,7 @@
-import { useEffect, useId, useState } from "react";
-import { Icon, PATHS } from "./Icon";
+import { useState } from "react";
+import { Dialog } from "./Dialog";
 import { Button, TextInput } from "./ui";
-
-export interface FormField {
-  name: string;
-  label: string;
-  value: string;
-  multiline?: boolean;
-  /** Shown but not editable, for the part of an entry that identifies it. */
-  fixed?: boolean;
-  note?: string;
-  placeholder?: string;
-}
+import type { FormField } from "../lib/redisEdits";
 
 interface Props {
   title: string;
@@ -28,33 +18,20 @@ interface Props {
 
 /** A small form for one Redis change: a few labelled boxes and a button. */
 export function RedisFormDialog({ title, fields, submitLabel, error, busy, allowBlank = [], onSubmit, onCancel }: Props) {
-  const titleId = useId();
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(fields.map((f) => [f.name, f.value])));
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
   const ready = fields.every((f) => f.fixed || allowBlank.includes(f.name) || values[f.name].trim() !== "");
   const first = fields.find((f) => !f.fixed)?.name;
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
-      <form
-        className="dialog sm"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        onSubmit={(e) => {
+    <Dialog
+      title={title}
+      onClose={onCancel}
+      className="sm"
+      as="form"
+      onSubmit={(e) => {
           e.preventDefault();
           if (ready && !busy) onSubmit(values);
         }}
-      >
-        <div className="dialog-head">
-          <h1 id={titleId}>{title}</h1>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onCancel}>
-            <Icon d={PATHS.close} size={16} />
-          </button>
-        </div>
+    >
         <div className="sm-body">
           {fields.map((f) => (
             <label className="field" key={f.name}>
@@ -100,7 +77,6 @@ export function RedisFormDialog({ title, fields, submitLabel, error, busy, allow
             {busy ? "Saving…" : submitLabel}
           </Button>
         </div>
-      </form>
-    </div>
+    </Dialog>
   );
 }

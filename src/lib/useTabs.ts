@@ -1,0 +1,144 @@
+import { useCallback, useRef, useState } from "react";
+import { api } from "./api";
+import { afterClose, afterDrop, tabConnId } from "./tabs";
+import type { Conn, Tab, TableViewMode } from "./types";
+
+const HISTORY_TAB: Tab = { key: "history", kind: "history", title: "History" };
+
+/**
+ * The open tabs, which one is showing, how each kind opens, and how they close. Consoles with an
+ * open transaction ask before closing. `onActiveChanged` runs when the showing tab changes because
+ * of a close, so the caller can clear what it showed for the old one (the status bar).
+ */
+export function useTabs(onActiveChanged: () => void) {
+  const [tabs, setTabs] = useState<Tab[]>([]);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  /** Consoles with a manual transaction open, and a close waiting for a yes. */
+  const openTxns = useRef(new Set<string>());
+  const [pendingClose, setPendingClose] = useState<{ keys: string[]; keep?: string } | null>(null);
+  const consoles = useRef(0);
+  const compares = useRef(0);
+
+  const activeTab = tabs.find((t) => t.key === activeKey) ?? null;
+
+  const openTab = useCallback((tab: Tab) => {
+    setTabs((ts) => (ts.some((t) => t.key === tab.key) ? ts : [...ts, tab]));
+    setActiveKey(tab.key);
+  }, []);
+
+  const setTableView = (key: string, view: TableViewMode) => setTabs((ts) => ts.map((t) => (t.kind === "table" && t.key === key ? { ...t, view } : t)));
+
+  const openTable = (conn: Conn, schema: string, table: string, view: TableViewMode = "data") => {
+    const key = `${conn.id}/${schema}/${table}`;
+    // An open tab switches to the view asked for rather than opening a second one.
+    setTableView(key, view);
+    openTab({ key, kind: "table", connId: conn.id, schema, table, title: table, view });
+  };
+
+  const openDiagram = (conn: Conn, schema: string, focus?: string) => {
+    const key = `diagram:${conn.id}/${schema}`;
+    setTabs((ts) => ts.map((t) => (t.kind === "diagram" && t.key === key ? { ...t, focus } : t)));
+    openTab({ key, kind: "diagram", connId: conn.id, schema, focus, title: `${schema} diagram` });
+  };
+
+  const openCollection = (conn: Conn, database: string, collection: string) =>
+    openTab({ key: `${conn.id}/${database}/${collection}`, kind: "collection", connId: conn.id, database, collection, title: collection });
+
+  /** `group` is a key group from the explorer (`session:*`), or `(no prefix)`. */
+  const openRedis = (conn: Conn, database: string, group: string) => {
+    const db = Number(database.replace(/^db/, "")) || 0;
+    const pattern = group.endsWith(":*") ? group : "*";
+    openTab({ key: `redis:${conn.id}/${db}/${pattern}`, kind: "redis", connId: conn.id, db, pattern, title: `db${db} ${pattern}` });
+  };
+
+  const openCompare = (conn: Conn, schema?: string, table?: string) => {
+    compares.current += 1;
+    openTab({
+      key: `compare:${compares.current}`,
+      kind: "compare",
+      title: table ? `Compare ${table}` : "Data compare",
+      left: schema && table ? { connId: conn.id, schema, table } : undefined,
+    });
+  };
+
+  const openConsole = (conn: Conn, sql: string, run: boolean) => {
+    consoles.current += 1;
+    openTab({
+      key: `console:${consoles.current}`,
+      kind: "console",
+      connId: conn.id,
+      title: consoles.current === 1 ? "console" : `console ${consoles.current}`,
+      initialSql: sql,
+      autoRun: run,
+    });
+  };
+
+  const openHistory = () => openTab(HISTORY_TAB);
+
+  const closeNow = (keys: string[], keep?: string) => {
+    const gone = new Set(keys);
+    if (gone.size === 0) return;
+    gone.forEach((k) => openTxns.current.delete(k));
+    for (const t of tabs) {
+      // Closing a console closes its pinned connection, rolling back anything left open.
+      if (gone.has(t.key) && t.kind === "console") void api.endSession(t.connId, t.key).catch(() => undefined);
+    }
+    const next = afterClose(tabs, activeKey, gone, keep);
+    setTabs(next.rest);
+    if (next.activeChanged) {
+      setActiveKey(next.activeKey);
+      onActiveChanged();
+    }
+  };
+
+  /** Close several tabs at once. If the open tab goes, `keep` (or the nearest one left) takes its place. */
+  const closeTabs = (keys: string[], keep?: string) => {
+    if (keys.some((k) => openTxns.current.has(k))) setPendingClose({ keys, keep });
+    else closeNow(keys, keep);
+  };
+
+  const confirmClose = () => {
+    if (!pendingClose) return;
+    const { keys, keep } = pendingClose;
+    setPendingClose(null);
+    closeNow(keys, keep);
+  };
+
+  /** A console reports whether it has a transaction open. */
+  const setTxn = (key: string, open: boolean) => {
+    if (open) openTxns.current.add(key);
+    else openTxns.current.delete(key);
+  };
+
+  /** A data source went away: drop its tabs. */
+  const dropConnTabs = (connId: string) => {
+    const next = afterDrop(tabs, activeKey, connId);
+    setTabs(next.rest);
+    if (next.activeChanged) {
+      setActiveKey(next.activeKey);
+      onActiveChanged();
+    }
+  };
+
+  return {
+    tabs,
+    activeKey,
+    activeTab,
+    activeConnId: tabConnId(activeTab),
+    setActiveKey,
+    setTableView,
+    openTable,
+    openDiagram,
+    openCollection,
+    openRedis,
+    openCompare,
+    openConsole,
+    openHistory,
+    closeTabs,
+    pendingClose,
+    cancelClose: () => setPendingClose(null),
+    confirmClose,
+    setTxn,
+    dropConnTabs,
+  };
+}

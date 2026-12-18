@@ -1,7 +1,7 @@
 import { ConfirmDialog } from "./ConfirmDialog";
+import { Dialog } from "./Dialog";
 import { hasRefusedStartupWord, unqualifiedTables } from "../lib/sql";
-import { useEffect, useId, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { useEffect, useRef, useState } from "react";
 import { Icon, PATHS } from "./Icon";
 import {
   api,
@@ -10,11 +10,14 @@ import {
   type ConnectionConfig,
   type Driver,
   type Secrets,
-  type SshAuth,
-  type SslMode,
 } from "../lib/api";
 import { DRIVER_LABEL } from "../lib/types";
-import { Button, Select, TextInput } from "./ui";
+import { Button } from "./ui";
+import { AdvancedTab } from "./connect/AdvancedTab";
+import { GeneralTab } from "./connect/GeneralTab";
+import { SshTab } from "./connect/SshTab";
+import { SslTab } from "./connect/SslTab";
+import { TestResult, type Test } from "./connect/fields";
 
 const DRIVERS = [
   { id: "postgres", name: "PostgreSQL", sub: "Relational", path: PATHS.table, color: "var(--k-7aa2f7)" },
@@ -26,16 +29,7 @@ const DRIVERS = [
   { id: "redis", name: "Redis", sub: "Key-value", path: PATHS.key, color: "var(--k-7dcfff)" },
 ];
 
-const SSL_MODES: { id: SslMode; label: string }[] = [
-  { id: "verify-full", label: "verify-full (check the certificate and host name)" },
-  { id: "verify-ca", label: "verify-ca (check the certificate)" },
-  { id: "require", label: "require (encrypt, do not verify)" },
-  { id: "prefer", label: "prefer (encrypt if the server can)" },
-  { id: "disable", label: "disable" },
-];
-
 type TabId = "general" | "ssh" | "ssl" | "advanced";
-type Test = { state: "idle" } | { state: "running" } | { state: "ok"; text: string } | { state: "fail"; text: string };
 
 interface Props {
   /** The data source being edited, or null for a new one. */
@@ -55,14 +49,7 @@ const basename = (path: string) => path.split(/[\\/]/).pop() ?? path;
 const stem = (file: string) => file.replace(/\.[^.]+$/, "");
 const blankToNull = (s: string | null) => (s && s.trim() ? s.trim() : null);
 
-function urlPreview(c: ConnectionConfig): string {
-  if (c.driver === "sqlite") return `sqlite://${c.file ?? ""}`;
-  const scheme = c.driver === "postgres" ? "postgresql" : c.driver;
-  return `${scheme}://${c.user ? c.user + "@" : ""}${c.host}:${c.port}${c.database ? "/" + c.database : ""}`;
-}
-
 export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
-  const titleId = useId();
   const nameRef = useRef<HTMLInputElement>(null);
   const [cfg, setCfg] = useState<ConnectionConfig>(() => editing ?? blankConfig("postgres"));
   const [tab, setTab] = useState<TabId>("general");
@@ -83,17 +70,10 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
   const [error, setError] = useState<string | null>(null);
 
   const server = cfg.driver !== "sqlite";
-  const mongo = cfg.driver === "mongodb";
-  const redis = cfg.driver === "redis";
-  /** SQL-only settings: fetch size, time zone and session SQL. */
-  const sql = server && !mongo && !redis;
 
   useEffect(() => {
     nameRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
 
   useEffect(() => {
     if (editing) api.secretStatus(editing.id).then(setStored).catch(() => undefined);
@@ -123,11 +103,6 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
     setCfg({ ...fresh, name: cfg.name });
     setTab("general");
     setTest({ state: "idle" });
-  };
-
-  const browse = async (apply: (path: string) => void, filters?: { name: string; extensions: string[] }[]) => {
-    const picked = await open({ multiple: false, directory: false, filters });
-    if (typeof picked === "string") apply(picked);
   };
 
   const changeFile = (value: string) => {
@@ -224,79 +199,16 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
     { id: "advanced", label: "Advanced" },
   ];
 
-  const result = (t: Test) => (
-    <span className={"test-result " + (t.state === "ok" ? "ok" : t.state === "fail" ? "fail" : "")} role="status">
-      {t.state === "ok" && <Icon d={PATHS.check} size={14} width={2.5} />}
-      {(t.state === "ok" || t.state === "fail") && t.text}
-    </span>
-  );
-
-  const fileField = (id: string, label: string, value: string | null, apply: (v: string) => void) => (
-    <div className="field">
-      <label htmlFor={id}>{label}</label>
-      <div className="file-row">
-        <TextInput id={id} type="text" className="mono" value={value ?? ""} spellCheck={false} onChange={(e) => apply(e.target.value)} />
-        <Button type="button" onClick={() => browse(apply)}>
-          Browse…
-        </Button>
-      </div>
-    </div>
-  );
-
-  const secretField = (
-    id: string,
-    label: string,
-    value: string,
-    setValue: (v: string) => void,
-    isStored: boolean,
-    removed: boolean,
-    setRemoved: (v: boolean) => void,
-  ) => (
-    <div className="field">
-      <label htmlFor={id}>{label}</label>
-      <TextInput
-        id={id}
-        type="password"
-        autoComplete="off"
-        value={value}
-        disabled={removed}
-        placeholder={isStored && !removed ? "Saved in the macOS Keychain" : ""}
-        onChange={(e) => {
-          setValue(e.target.value);
-          setTest({ state: "idle" });
-        }}
-      />
-      <span className="field-note">
-        {isStored ? (
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={removed}
-              onChange={(e) => {
-                setRemoved(e.target.checked);
-                setValue("");
-              }}
-            />
-            Remove the saved value
-          </label>
-        ) : (
-          "Stored in the macOS Keychain, never in a file."
-        )}
-      </span>
-    </div>
-  );
-
-  const num = (v: string, fallback: number) => (v === "" ? 0 : Number.isFinite(+v) ? Math.max(0, Math.floor(+v)) : fallback);
 
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <form ref={formRef} className="dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} onSubmit={submit}>
-        <div className="dialog-head">
-          <h1 id={titleId}>{editing ? "Edit data source" : "New data source"}</h1>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <Icon d={PATHS.close} size={16} />
-          </button>
-        </div>
+    <>
+    <Dialog
+      title={editing ? "Edit data source" : "New data source"}
+      onClose={onClose}
+      as="form"
+      onSubmit={submit}
+      formRef={formRef}
+    >
 
         <div className="dialog-body">
           <div className="drivers">
@@ -344,290 +256,22 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
             </div>
 
             {tab === "general" && (
-              <>
-                <label className="field">
-                  Name
-                  <TextInput
-                    ref={nameRef}
-                    type="text"
-                    value={cfg.name}
-                    placeholder={server ? "production" : "my-database"}
-                    onChange={(e) => {
-                      patch({ name: e.target.value });
-                      setNameEdited(true);
-                    }}
-                  />
-                </label>
-
-                {cfg.driver === "sqlite" ? (
-                  <div className="field">
-                    <label htmlFor="sqlite-path">File</label>
-                    <div className="file-row">
-                      <TextInput
-                        id="sqlite-path"
-                        type="text"
-                        className="mono"
-                        value={cfg.file ?? ""}
-                        placeholder="/path/to/database.sqlite"
-                        spellCheck={false}
-                        onChange={(e) => changeFile(e.target.value)}
-                      />
-                      <Button
-                        type="button"
-                        onClick={() =>
-                          browse(changeFile, [
-                            { name: "SQLite database", extensions: ["sqlite", "sqlite3", "db", "db3", "s3db", "sl3"] },
-                            { name: "All files", extensions: ["*"] },
-                          ])
-                        }
-                      >
-                        Browse…
-                      </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    <div className="field-grid">
-                      <label className="field grow">
-                        Host
-                        <TextInput type="text" className="mono" value={cfg.host} spellCheck={false} onChange={(e) => patch({ host: e.target.value })} />
-                      </label>
-                      <label className="field port">
-                        Port
-                        <TextInput
-                          type="number"
-                          className="mono"
-                          min={1}
-                          max={65535}
-                          value={cfg.port || ""}
-                          onChange={(e) => patch({ port: Math.min(65535, num(e.target.value, cfg.port)) })}
-                        />
-                      </label>
-                    </div>
-                    <div className="field-grid">
-                      <label className="field grow">
-                        User
-                        <TextInput type="text" className="mono" value={cfg.user} spellCheck={false} autoComplete="off" onChange={(e) => patch({ user: e.target.value })} />
-                      </label>
-                      <div className="grow">
-                        {secretField("db-password", "Password", password, setPassword, stored.password, removePassword, setRemovePassword)}
-                      </div>
-                    </div>
-                    <label className="field">
-                      {redis ? "Database number" : "Database"}
-                      <TextInput
-                        type="text"
-                        className="mono"
-                        value={cfg.database}
-                        spellCheck={false}
-                        placeholder={cfg.driver === "postgres" ? "defaults to the user name" : mongo ? "blank shows every database" : redis ? "a number, 0 if blank" : "optional"}
-                        onChange={(e) => patch({ database: e.target.value })}
-                      />
-                    </label>
-                    {mongo && (
-                      <label className="field">
-                        Authentication database
-                        <TextInput type="text" className="mono" value={cfg.advanced.auth_source} spellCheck={false} placeholder="admin" onChange={(e) => patchAdv({ auth_source: e.target.value })} />
-                      </label>
-                    )}
-                  </>
-                )}
-
-                {unprotected && (
-                  <div className="banner warn" role="note">
-                    <p>
-                      This connection is not encrypted.{" "}
-                      {cfg.driver === "mysql"
-                        ? "MySQL sends the password using a key fetched over the same open connection, so someone on the network path could intercept it."
-                        : "Everything sent over it, including your data, could be read by someone on the network path."}{" "}
-                      RecordPro will not connect until you turn on SSL (verify-ca or verify-full) or an SSH tunnel, or
-                      accept the risk.
-                    </p>
-                    <label className="check">
-                      <input type="checkbox" checked={cfg.advanced.allow_insecure} onChange={(e) => patchAdv({ allow_insecure: e.target.checked })} />I accept this risk
-                    </label>
-                  </div>
-                )}
-
-                <div className="url-preview">
-                  <span className="muted-3">URL</span>
-                  <span className="url-text">{urlPreview(cfg)}</span>
-                </div>
-              </>
+              <GeneralTab cfg={cfg} patch={patch} patchAdv={patchAdv} nameRef={nameRef} onNameTyped={() => setNameEdited(true)} changeFile={changeFile} secret={{ value: password, setValue: setPassword, stored: stored.password, removed: removePassword, setRemoved: setRemovePassword }} onEdit={() => setTest({ state: "idle" })} unprotected={unprotected} />
             )}
 
             {tab === "ssh" && (
-              <>
-                <label className="check strong">
-                  <input type="checkbox" checked={cfg.ssh.enabled} onChange={(e) => patchSsh({ enabled: e.target.checked })} />
-                  Connect through an SSH tunnel
-                </label>
-                <fieldset className="fieldset" disabled={!cfg.ssh.enabled}>
-                  <div className="field-grid">
-                    <label className="field grow">
-                      Bastion host
-                      <TextInput type="text" className="mono" value={cfg.ssh.host} spellCheck={false} placeholder="bastion.example.com" onChange={(e) => patchSsh({ host: e.target.value })} />
-                    </label>
-                    <label className="field port">
-                      Port
-                      <TextInput type="number" className="mono" min={1} max={65535} value={cfg.ssh.port || ""} onChange={(e) => patchSsh({ port: Math.min(65535, num(e.target.value, 22)) })} />
-                    </label>
-                  </div>
-                  <label className="field">
-                    User
-                    <TextInput type="text" className="mono" value={cfg.ssh.user} spellCheck={false} autoComplete="off" onChange={(e) => patchSsh({ user: e.target.value })} />
-                  </label>
-                  <div className="field">
-                    <span id="ssh-auth-l">Authentication</span>
-                    <div className="segmented" role="radiogroup" aria-labelledby="ssh-auth-l">
-                      {(
-                        [
-                          ["key", "Key pair"],
-                          ["password", "Password"],
-                          ["agent", "SSH agent"],
-                        ] as [SshAuth, string][]
-                      ).map(([id, label]) => (
-                        <button key={id} type="button" role="radio" aria-checked={cfg.ssh.auth === id} className={"seg" + (cfg.ssh.auth === id ? " active" : "")} onClick={() => patchSsh({ auth: id })}>
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  {cfg.ssh.auth === "key" && fileField("ssh-key", "Private key file", cfg.ssh.key_file, (v) => patchSsh({ key_file: v }))}
-                  {cfg.ssh.auth !== "agent" &&
-                    secretField(
-                      "ssh-secret",
-                      cfg.ssh.auth === "key" ? "Key passphrase" : "SSH password",
-                      sshSecret,
-                      setSshSecret,
-                      stored.ssh_secret,
-                      removeSshSecret,
-                      setRemoveSshSecret,
-                    )}
-                  <label className="field narrow">
-                    Keep-alive interval (seconds)
-                    <TextInput type="number" className="mono" min={0} value={cfg.ssh.keepalive_secs} onChange={(e) => patchSsh({ keepalive_secs: num(e.target.value, 30) })} />
-                  </label>
-                </fieldset>
-                <div className="test-row">
-                  <Button type="button" disabled={!cfg.ssh.enabled || !ready || tunnel.state === "running"} onClick={runTunnelTest}>
-                    {tunnel.state === "running" ? "Opening…" : "Test tunnel"}
-                  </Button>
-                  {result(tunnel)}
-                </div>
-              </>
+              <SshTab cfg={cfg} patchSsh={patchSsh} secret={{ value: sshSecret, setValue: setSshSecret, stored: stored.ssh_secret, removed: removeSshSecret, setRemoved: setRemoveSshSecret }} onEdit={() => setTest({ state: "idle" })} tunnel={tunnel} ready={ready} onTest={runTunnelTest} />
             )}
 
-            {tab === "ssl" && (
-              <>
-                <label className="check strong">
-                  <input type="checkbox" checked={cfg.ssl.enabled} onChange={(e) => patchSsl({ enabled: e.target.checked })} />
-                  Use SSL
-                </label>
-                <fieldset className="fieldset" disabled={!cfg.ssl.enabled}>
-                  <label className="field">
-                    Mode
-                    <Select value={cfg.ssl.mode} onChange={(e) => patchSsl({ mode: e.target.value as SslMode })}>
-                      {SSL_MODES.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </Select>
-                  </label>
-                  {fileField("ssl-ca", "CA certificate", cfg.ssl.ca_cert, (v) => patchSsl({ ca_cert: v }))}
-                  {fileField("ssl-cert", "Client certificate", cfg.ssl.client_cert, (v) => patchSsl({ client_cert: v }))}
-                  {fileField("ssl-key", "Client key", cfg.ssl.client_key, (v) => patchSsl({ client_key: v }))}
-                </fieldset>
-              </>
-            )}
+            {tab === "ssl" && <SslTab cfg={cfg} patchSsl={patchSsl} />}
 
-            {tab === "advanced" && (
-              <>
-                <div className="field-grid">
-                  {server && (
-                    <label className="field grow">
-                      Connect timeout (seconds)
-                      <TextInput type="number" className="mono" min={1} value={cfg.advanced.connect_timeout_secs} onChange={(e) => patchAdv({ connect_timeout_secs: Math.max(1, num(e.target.value, 10)) })} />
-                    </label>
-                  )}
-                  <label className="field grow">
-                    Query timeout (seconds)
-                    <TextInput type="number" className="mono" min={1} value={cfg.advanced.query_timeout_secs} onChange={(e) => patchAdv({ query_timeout_secs: Math.max(1, num(e.target.value, 300)) })} />
-                  </label>
-                  {sql && (
-                  <label className="field grow">
-                    Fetch size (rows)
-                    <TextInput type="number" className="mono" min={1} max={10000} value={cfg.advanced.fetch_size} onChange={(e) => patchAdv({ fetch_size: Math.min(10000, Math.max(1, num(e.target.value, 500))) })} />
-                  </label>
-                  )}
-                </div>
-                {sql && (
-                  <label className="field">
-                    Session time zone
-                    <TextInput
-                      type="text"
-                      className="mono"
-                      value={cfg.advanced.time_zone ?? ""}
-                      spellCheck={false}
-                      placeholder="Server default, or a name such as Europe/London"
-                      onChange={(e) => patchAdv({ time_zone: e.target.value })}
-                    />
-                  </label>
-                )}
-                <label className="check">
-                  <input type="checkbox" checked={cfg.advanced.read_only} onChange={(e) => patchAdv({ read_only: e.target.checked })} />
-                  {mongo ? "Read-only: refuse changes to documents and indexes" : redis ? "Read-only: refuse commands that change keys" : "Read-only: refuse statements that change data"}
-                </label>
-                <label className="check">
-                  <input type="checkbox" checked={cfg.advanced.production} onChange={(e) => patchAdv({ production: e.target.checked })} />
-                  Production: ask before anything that changes data{mongo || redis ? "" : " or structure"}
-                </label>
-                <label className="check">
-                  <input type="checkbox" checked={cfg.advanced.record_history} onChange={(e) => patchAdv({ record_history: e.target.checked })} />
-                  Keep a history of what I run here
-                </label>
-                {server && (
-                  <>
-                    <label className="check">
-                      <input type="checkbox" checked={cfg.advanced.reconnect} onChange={(e) => patchAdv({ reconnect: e.target.checked })} />
-                      Reconnect automatically when the connection drops
-                    </label>
-                    <label className="check">
-                      <input type="checkbox" checked={cfg.advanced.keep_alive} onChange={(e) => patchAdv({ keep_alive: e.target.checked })} />
-                      Keep alive: ping the server every 30 seconds
-                    </label>
-                    {sql && (
-                    <label className="field">
-                      Session setup SQL (runs on every connection, results are not shown)
-                      <textarea
-                        className="mono"
-                        rows={3}
-                        spellCheck={false}
-                        value={cfg.advanced.on_connect}
-                        placeholder="Settings only, for example SET search_path TO app;"
-                        onChange={(e) => patchAdv({ on_connect: e.target.value })}
-                      />
-                      <span className="field-note">
-                        Runs silently each time a connection opens, for settings such as SET search_path. Rows it returns are discarded, and it is skipped by Test connection. To see a query's results, run it in a console.
-                      </span>
-                      {startupRefused && (
-                        <span className="field-note field-error" role="alert">
-                          DELETE, UPDATE, DROP, TRUNCATE, ALTER, RENAME, GRANT and REVOKE are not allowed here, because this runs every time a connection opens.
-                        </span>
-                      )}
-                    </label>
-                    )}
-                  </>
-                )}
-              </>
-            )}
+            {tab === "advanced" && <AdvancedTab cfg={cfg} patchAdv={patchAdv} startupRefused={startupRefused} />}
 
             <div className="test-row">
               <Button type="button" disabled={!ready || test.state === "running"} onClick={runTest}>
                 {test.state === "running" ? "Testing…" : "Test connection"}
               </Button>
-              {result(test)}
+              <TestResult test={test} />
             </div>
 
             {error && (
@@ -646,7 +290,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
             {saving ? "Connecting…" : editing ? (connected ? "Save & reconnect" : "Save & connect") : "Save & connect"}
           </Button>
         </div>
-      </form>
+    </Dialog>
       {askStartup && (
         <ConfirmDialog
           title="No database named in the session setup SQL"
@@ -663,6 +307,6 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
           }}
         />
       )}
-    </div>
+    </>
   );
 }

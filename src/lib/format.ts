@@ -143,3 +143,8 @@ export function cutText(text: string, max: number): string {
   const chars = Array.from(text);
   return chars.length <= max ? text : chars.slice(0, max).join("") + "…";
 }
+
+/** A count with thousands separators, the same way everywhere ("12,345"). */
+export function formatCount(n: number): string {
+  return n.toLocaleString("en-US");
+}

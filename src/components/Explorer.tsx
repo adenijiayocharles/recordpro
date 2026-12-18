@@ -6,6 +6,7 @@ import type { ColumnInfo, ConnectionConfig, SchemaInfo, TableInfo } from "../lib
 import { qualifiedName, quoteIdent, selectDistinct, selectTop } from "../lib/sql";
 import { DRIVER_LABEL, connDetail, type Conn, type TableViewMode } from "../lib/types";
 import { TextInput } from "./ui";
+import { copyText } from "../lib/clipboard";
 
 export interface ExplorerActions {
   onOpenTable: (conn: Conn, schema: string, table: string, view?: TableViewMode) => void;
@@ -49,7 +50,7 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
-const copy = (text: string) => void navigator.clipboard?.writeText(text).catch(() => undefined);
+const copy = (text: string) => void copyText(text);
 const later = (hint: string) => ({ disabled: true, hint });
 
 /** Show a schema level for server databases only: a SQLite file has just "main". */

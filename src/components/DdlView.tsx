@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, errorMessage, type DdlOptions } from "../lib/api";
+import { useLoad } from "../lib/useLoad";
+import { api, type DdlOptions } from "../lib/api";
 import { ddlHeader, tokenize } from "../lib/schemaTools";
 import type { Conn } from "../lib/types";
 import { Select } from "./ui";
@@ -17,34 +18,22 @@ const DIALECT: Record<string, string> = { postgres: "PostgreSQL", mysql: "MySQL"
 
 export function DdlView({ conn, schema, table, reloads, onLoaded }: Props) {
   const [options, setOptions] = useState<DdlOptions>({ indexes: true, comments: true, qualify: true });
-  const [text, setText] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const driver = conn.config.driver;
   const mysql = driver === "mysql";
   const sqlite = driver === "sqlite";
 
+  const { data, error } = useLoad(
+    async () => {
+      const t = await api.tableDdl(conn.id, schema, table, options);
+      const clock = new Date().toTimeString().slice(0, 5);
+      return `${ddlHeader(schema, table, clock)}\n${t.trimEnd()}`;
+    },
+    `${conn.id}|${schema}|${table}|${reloads}|${options.indexes}|${options.comments}|${options.qualify}`,
+  );
+  const text = error ? null : data;
   useEffect(() => {
-    let current = true;
-    setError(null);
-    api
-      .tableDdl(conn.id, schema, table, options)
-      .then((t) => {
-        if (!current) return;
-        const clock = new Date().toTimeString().slice(0, 5);
-        const full = `${ddlHeader(schema, table, clock)}\n${t.trimEnd()}`;
-        setText(full);
-        onLoaded(full);
-      })
-      .catch((e) => {
-        if (!current) return;
-        setError(errorMessage(e));
-        setText(null);
-        onLoaded(null);
-      });
-    return () => {
-      current = false;
-    };
-  }, [conn.id, schema, table, options, reloads, onLoaded]);
+    onLoaded(text);
+  }, [text, onLoaded]);
 
   const lines = useMemo(() => (text ?? "").split("\n"), [text]);
 

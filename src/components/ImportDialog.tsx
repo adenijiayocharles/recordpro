@@ -1,8 +1,9 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { formatCount } from "../lib/format";
+import { Dialog } from "./Dialog";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, type ColumnMapping, type DateFormat, type FileInfo, type ImportSample } from "../lib/api";
 import { autoMatch, statusOf, type Row } from "../lib/importMatch";
-import { Icon, PATHS } from "./Icon";
 import { SqlPreview } from "./SqlPreview";
 import type { Conn } from "../lib/types";
 import { Button, Select, TextInput } from "./ui";
@@ -16,7 +17,6 @@ interface Props {
   onImported: () => void;
 }
 
-const fmt = (n: number) => n.toLocaleString("en-US");
 const DELIMITERS: { value: string; label: string }[] = [
   { value: "", label: "Detect" },
   { value: ",", label: "Comma ," },
@@ -27,7 +27,6 @@ const DELIMITERS: { value: string; label: string }[] = [
 const DELIMITER_NAME: Record<string, string> = { ",": "comma", ";": "semicolon", "\\t": "tab", "|": "pipe" };
 
 export function ImportDialog({ conn, schema, table: initialTable, onClose, onImported }: Props) {
-  const titleId = useId();
   const driver = conn.config.driver;
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [path, setPath] = useState("");
@@ -44,12 +43,6 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
   const tables = useMemo(() => conn.schema.schemas.find((s) => s.name === schema)?.tables.filter((t) => t.kind === "table") ?? [], [conn.schema, schema]);
   const columns = useMemo(() => tables.find((t) => t.name === target)?.columns ?? [], [tables, target]);
   const subject = driver === "sqlite" ? target : `${schema}.${target}`;
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, busy]);
 
   const inspect = async (p: string, d: string, rematch: boolean) => {
     setBusy(true);
@@ -147,14 +140,12 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
   const total = info?.total_rows ?? 0;
 
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div className="dialog import" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <div className="dialog-head">
-          <h1 id={titleId}>Import data</h1>
-          <button type="button" className="icon-btn" aria-label="Close" disabled={busy} onClick={onClose}>
-            <Icon d={PATHS.close} size={16} />
-          </button>
-        </div>
+    <Dialog
+      title="Import data"
+      onClose={onClose}
+      busy={busy}
+      className="import"
+    >
 
         <ol className="import-steps" aria-label="Steps">
           {steps.map((s, i) => (
@@ -168,7 +159,7 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
         <div className="import-body">
           {imported !== null ? (
             <div className="banner ok" role="status">
-              Imported {fmt(imported)} {imported === 1 ? "row" : "rows"} into {subject}.
+              Imported {formatCount(imported)} {imported === 1 ? "row" : "rows"} into {subject}.
             </div>
           ) : step === 1 ? (
             <>
@@ -198,7 +189,7 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
               <div className="import-file">
                 <span className="mono">{path.split(/[\\/]/).pop()}</span>
                 <span className="dim">
-                  {fmt(total)} rows · {info.encoding} · {DELIMITER_NAME[info.delimiter] ?? info.delimiter}
+                  {formatCount(total)} rows · {info.encoding} · {DELIMITER_NAME[info.delimiter] ?? info.delimiter}
                 </span>
                 <div className="grow" />
                 <label className="inline-field">
@@ -281,7 +272,7 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
           ) : step === 3 && sample ? (
             <>
               <p className="export-summary">
-                Importing <b>{fmt(sample.rows)} {sample.rows === 1 ? "row" : "rows"}</b> into <code>{subject}</code> from <code>{path.split(/[\\/]/).pop()}</code>
+                Importing <b>{formatCount(sample.rows)} {sample.rows === 1 ? "row" : "rows"}</b> into <code>{subject}</code> from <code>{path.split(/[\\/]/).pop()}</code>
               </p>
               {sample.problems.length > 0 && (
                 <div className="alert-red" role="alert">
@@ -340,13 +331,12 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
               )}
               {step === 3 && (
                 <Button type="button" variant="primary" disabled={busy || !sample || sample.problems.length > 0 || sample.rows === 0} onClick={() => void run()}>
-                  {busy ? "Importing…" : `Import ${fmt(sample?.rows ?? 0)} ${sample?.rows === 1 ? "row" : "rows"}`}
+                  {busy ? "Importing…" : `Import ${formatCount(sample?.rows ?? 0)} ${sample?.rows === 1 ? "row" : "rows"}`}
                 </Button>
               )}
             </>
           )}
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

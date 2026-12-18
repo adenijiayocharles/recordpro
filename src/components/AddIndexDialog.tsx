@@ -1,7 +1,7 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { Dialog } from "./Dialog";
 import { api, errorMessage, type AddIndex, type Change } from "../lib/api";
 import { INDEX_METHODS, columnsAfter, defaultIndexName } from "../lib/changes";
-import { Icon, PATHS } from "./Icon";
 import { SqlPreview } from "./SqlPreview";
 import type { Conn } from "../lib/types";
 import { Button, Select, TextInput } from "./ui";
@@ -19,7 +19,6 @@ interface Props {
 export function AddIndexDialog({ conn, schema, table, existingColumns, pending, onCancel, onAdd }: Props) {
   const driver = conn.config.driver;
   const pg = driver === "postgres";
-  const titleId = useId();
   const columns = columnsAfter(existingColumns, pending);
   const [picked, setPicked] = useState<string[]>([]);
   const [name, setName] = useState("");
@@ -80,33 +79,21 @@ export function AddIndexDialog({ conn, schema, table, existingColumns, pending, 
     };
   }, [conn.id, schema, table, pending, change, picked.length]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
 
   const ready = picked.length > 0 && !!change.name && !problem && sql.length > 0;
   const toggle = (c: string) => setPicked((p) => (p.includes(c) ? p.filter((x) => x !== c) : [...p, c]));
 
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
-      <form
-        className="dialog sm"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        onSubmit={(e) => {
+    <Dialog
+      title={<>Add index to {driver === "sqlite" ? table : `${schema}.${table}`}</>}
+      onClose={onCancel}
+      className="sm"
+      as="form"
+      onSubmit={(e) => {
           e.preventDefault();
           if (ready) onAdd(change);
         }}
-      >
-        <div className="dialog-head">
-          <h1 id={titleId}>Add index to {driver === "sqlite" ? table : `${schema}.${table}`}</h1>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onCancel}>
-            <Icon d={PATHS.close} size={16} />
-          </button>
-        </div>
+    >
         <div className="sm-body">
           <div className="field-grid two">
             <label className="field">
@@ -193,7 +180,6 @@ export function AddIndexDialog({ conn, schema, table, existingColumns, pending, 
             Add to pending changes
           </Button>
         </div>
-      </form>
-    </div>
+    </Dialog>
   );
 }

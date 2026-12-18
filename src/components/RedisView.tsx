@@ -4,7 +4,9 @@ import { REDIS_KINDS, formatLength, formatTtl, kindColor, kindLabel, prettyText 
 import { formatBytes } from "../lib/schemaTools";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Icon, PATHS } from "./Icon";
-import { RedisFormDialog, type FormField } from "./RedisFormDialog";
+import { RedisFormDialog } from "./RedisFormDialog";
+import { RedisConsole } from "./RedisConsole";
+import { entryEdit, entryFields, removeEdit } from "../lib/redisEdits";
 import type { Conn, Status } from "../lib/types";
 import { Button, TextInput } from "./ui";
 
@@ -19,7 +21,6 @@ interface Props {
 
 const PAGE = 500;
 const READ_ONLY = "This data source is read-only";
-const MAX_LINES = 200;
 
 type Dialog =
   | { kind: "string" }
@@ -27,12 +28,6 @@ type Dialog =
   | { kind: "ttl" }
   /** `row` is the entry being changed, or none to add one. */
   | { kind: "entry"; row?: [string, string] };
-
-interface ConsoleLine {
-  cmd: string;
-  text: string;
-  error: boolean;
-}
 
 export function RedisView({ conn, db, pattern: initial, active, onStatus }: Props) {
   const [typed, setTyped] = useState(initial);
@@ -54,12 +49,6 @@ export function RedisView({ conn, db, pattern: initial, active, onStatus }: Prop
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [removing, setRemoving] = useState<[string, string] | null>(null);
-  const [lines, setLines] = useState<ConsoleLine[]>([]);
-  const [input, setInput] = useState("");
-  const [recall, setRecall] = useState<number | null>(null);
-  const [running, setRunning] = useState(false);
-  const [confirmLine, setConfirmLine] = useState<{ line: string; why: string } | null>(null);
-  const outputRef = useRef<HTMLDivElement>(null);
   const readOnly = conn.config.advanced.read_only;
   // Only the newest request may change what is shown.
   const scanSeq = useRef(0);
@@ -153,103 +142,6 @@ export function RedisView({ conn, db, pattern: initial, active, onStatus }: Prop
 
   const edit = (change: RedisEdit) => apply(() => api.redisEdit(conn.id, db, detail!.name, change), false);
 
-  /** The change that saves a form for this kind of key, or a message if the form is wrong. */
-  const entryEdit = (kind: string, v: Record<string, string>, adding: boolean): RedisEdit | string => {
-    switch (kind) {
-      case "hash":
-        return { op: "hash_set", field: v.field, value: v.value };
-      case "list":
-        return adding ? { op: "list_push", value: v.value } : { op: "list_set", index: Number(v.index), value: v.value };
-      case "set":
-        return { op: "set_add", member: v.member };
-      default: {
-        const score = Number(v.score);
-        if (v.score.trim() === "" || !Number.isFinite(score)) return "A score must be a number";
-        return { op: "z_add", member: v.member, score };
-      }
-    }
-  };
-
-  const removeEdit = (kind: string, row: [string, string]): RedisEdit =>
-    kind === "hash" ? { op: "hash_delete", field: row[0] } : kind === "set" ? { op: "set_remove", member: row[1] } : { op: "z_remove", member: row[0] };
-
-  const entryFields = (kind: string, row?: [string, string]): FormField[] => {
-    switch (kind) {
-      case "hash":
-        return [
-          { name: "field", label: "Field", value: row?.[0] ?? "", fixed: !!row },
-          { name: "value", label: "Value", value: row?.[1] ?? "", multiline: true },
-        ];
-      case "list":
-        return row
-          ? [
-              { name: "index", label: "Index", value: row[0], fixed: true },
-              { name: "value", label: "Value", value: row[1], multiline: true },
-            ]
-          : [{ name: "value", label: "Value to add at the end", value: "", multiline: true }];
-      case "set":
-        return [{ name: "member", label: "Member", value: "" }];
-      default:
-        return [
-          { name: "member", label: "Member", value: row?.[0] ?? "", fixed: !!row },
-          { name: "score", label: "Score", value: row?.[1] ?? "", note: "A number, such as 12 or 3.5." },
-        ];
-    }
-  };
-
-  /** Run a console line; a destructive one asks first. */
-  const runLine = async (line: string, confirmed: boolean) => {
-    setRunning(true);
-    try {
-      const r = await api.redisCommand(conn.id, db, line, confirmed);
-      if (r.confirm) {
-        setConfirmLine({ line, why: r.confirm });
-        return;
-      }
-      setLines((l) => [...l, { cmd: line, text: r.text, error: false }].slice(-MAX_LINES));
-      if (r.changed) {
-        void scan(true, "0");
-        if (selected) void open(selected, offset);
-      }
-    } catch (e) {
-      setLines((l) => [...l, { cmd: line, text: errorMessage(e), error: true }].slice(-MAX_LINES));
-    } finally {
-      setRunning(false);
-    }
-  };
-
-  useEffect(() => {
-    outputRef.current?.scrollTo({ top: outputRef.current.scrollHeight });
-  }, [lines]);
-
-  const onConsoleKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    const past = lines.map((l) => l.cmd);
-    if (e.key === "ArrowUp" && past.length) {
-      e.preventDefault();
-      const at = recall === null ? past.length - 1 : Math.max(0, recall - 1);
-      setRecall(at);
-      setInput(past[at]);
-    } else if (e.key === "ArrowDown" && recall !== null) {
-      e.preventDefault();
-      const at = recall + 1;
-      setRecall(at >= past.length ? null : at);
-      setInput(at >= past.length ? "" : past[at]);
-    }
-  };
-
-  const submitLine = (e: React.FormEvent) => {
-    e.preventDefault();
-    const line = input.trim();
-    if (!line || running) return;
-    setInput("");
-    setRecall(null);
-    if (line.toLowerCase() === "clear") {
-      setLines([]);
-      return;
-    }
-    void runLine(line, false);
-  };
-
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     const next = typed.trim() || "*";
@@ -258,7 +150,6 @@ export function RedisView({ conn, db, pattern: initial, active, onStatus }: Prop
   };
 
   const more = cursor !== "0";
-  const cliPrompt = `${conn.config.host}:${conn.config.port}${db ? `[${db}]` : ""}>`;
   const pageable = detail && (detail.kind === "list" || detail.kind === "zset");
 
   return (
@@ -435,23 +326,7 @@ export function RedisView({ conn, db, pattern: initial, active, onStatus }: Prop
             {detail.value.shape === "note" && <p className="redis-more">{detail.value.note}</p>}
           </>
         )}
-        <div className="redis-console" aria-label="Console">
-          <span className="redis-console-title">Console</span>
-          <div className="redis-output" ref={outputRef} aria-live="polite">
-            {lines.map((l, i) => (
-              <div key={i}>
-                <div className="redis-prompt">
-                  {cliPrompt} <span className="redis-cmd">{l.cmd}</span>
-                </div>
-                <pre className={"redis-reply" + (l.error ? " err" : "")}>{l.text}</pre>
-              </div>
-            ))}
-          </div>
-          <form className="redis-prompt redis-input-row" onSubmit={submitLine}>
-            <label htmlFor="redis-cli">{cliPrompt}</label>
-            <input id="redis-cli" type="text" className="redis-input" value={input} spellCheck={false} autoComplete="off" placeholder="Type a command" disabled={running} onChange={(e) => setInput(e.target.value)} onKeyDown={onConsoleKey} />
-          </form>
-        </div>
+        <RedisConsole conn={conn} db={db} onChanged={() => { void scan(true, "0"); if (selected) void open(selected, offset); }} />
       </section>
       {dialog?.kind === "string" && detail?.value.shape === "text" && (
         <RedisFormDialog
@@ -513,22 +388,6 @@ export function RedisView({ conn, db, pattern: initial, active, onStatus }: Prop
       )}
       {removing && detail && (
         <ConfirmDialog title="Remove this entry?" message={`“${removing[detail.kind === "set" ? 1 : 0]}” will be removed from ${detail.name}. It cannot be undone.`} confirmLabel="Remove" onCancel={() => setRemoving(null)} onConfirm={() => void apply(() => api.redisEdit(conn.id, db, detail.name, removeEdit(detail.kind, removing)), false)} />
-      )}
-      {confirmLine && (
-        <ConfirmDialog
-          title="Run this command?"
-          message={`${confirmLine.line}\n\n${confirmLine.why}. It cannot be undone.`}
-          confirmLabel="Run"
-          onCancel={() => {
-            setLines((l) => [...l, { cmd: confirmLine.line, text: "Cancelled", error: true }]);
-            setConfirmLine(null);
-          }}
-          onConfirm={() => {
-            const line = confirmLine.line;
-            setConfirmLine(null);
-            void runLine(line, true);
-          }}
-        />
       )}
     </div>
   );

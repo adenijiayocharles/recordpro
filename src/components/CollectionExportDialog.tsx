@@ -1,7 +1,8 @@
-import { useEffect, useId, useState } from "react";
+import { useState } from "react";
+import { formatCount } from "../lib/format";
+import { Dialog } from "./Dialog";
 import { save } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, type Destination, type DocumentFormat, type DocumentQuery, type ExportOptions, type ExportOutcome } from "../lib/api";
-import { Icon, PATHS } from "./Icon";
 import type { Conn } from "../lib/types";
 import { Button, Select, TextInput } from "./ui";
 
@@ -26,11 +27,8 @@ const NOTES: Record<DocumentFormat, string> = {
   tsv: "Like CSV, with tabs between the values.",
 };
 
-const fmt = (n: number) => n.toLocaleString("en-US");
-
 /** Writes every document a collection query matches to a file or the clipboard. */
 export function CollectionExportDialog({ conn, query, onClose }: Props) {
-  const titleId = useId();
   const [format, setFormat] = useState<DocumentFormat>("json");
   const [encoding, setEncoding] = useState<ExportOptions["encoding"]>("utf8");
   const [dest, setDest] = useState<"file" | "clipboard">("file");
@@ -46,12 +44,6 @@ export function CollectionExportDialog({ conn, query, onClose }: Props) {
   // The extension follows the format until the path is typed over.
   const shownPath = edited ? path : `~/Downloads/${query.collection}.${ext}`;
   const filtered = [query.filter, query.project].some((t) => t.trim() !== "");
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, busy]);
 
   const browse = async () => {
     try {
@@ -85,14 +77,12 @@ export function CollectionExportDialog({ conn, query, onClose }: Props) {
   };
 
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div className="dialog export" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <div className="dialog-head">
-          <h1 id={titleId}>Export documents</h1>
-          <button type="button" className="icon-btn" aria-label="Close" disabled={busy} onClick={onClose}>
-            <Icon d={PATHS.close} size={16} />
-          </button>
-        </div>
+    <Dialog
+      title="Export documents"
+      onClose={onClose}
+      busy={busy}
+      className="export"
+    >
         <div className="export-body">
           <div className="export-formats" role="listbox" aria-label="Format">
             <span className="export-label">Format</span>
@@ -106,7 +96,7 @@ export function CollectionExportDialog({ conn, query, onClose }: Props) {
           <div className="export-main">
             <p className="export-summary">
               Exporting <b>every document that matches</b> in <code>{query.database}.{query.collection}</code>
-              {filtered ? ", using the filter and projection on screen" : ""}. Up to {fmt(100_000)} documents.
+              {filtered ? ", using the filter and projection on screen" : ""}. Up to {formatCount(100_000)} documents.
             </p>
             <p className="field-note">{NOTES[format]}</p>
             <div className="field-grid three">
@@ -161,7 +151,7 @@ export function CollectionExportDialog({ conn, query, onClose }: Props) {
             )}
             {done && (
               <div className="banner ok" role="status">
-                {done.path ? `Saved ${fmt(done.rows)} documents (${fmt(done.bytes)} bytes) to ${done.path}` : `Copied ${fmt(done.rows)} documents to the clipboard`}
+                {done.path ? `Saved ${formatCount(done.rows)} documents (${formatCount(done.bytes)} bytes) to ${done.path}` : `Copied ${formatCount(done.rows)} documents to the clipboard`}
               </div>
             )}
           </div>
@@ -174,7 +164,6 @@ export function CollectionExportDialog({ conn, query, onClose }: Props) {
             {busy ? "Exporting…" : "Export"}
           </Button>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

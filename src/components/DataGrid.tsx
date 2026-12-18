@@ -1,11 +1,10 @@
-import { fromPickerValue, pickerKind, toPickerValue } from "../lib/datePick";
-import { DatePicker } from "./DatePicker";
+import { CellEditor } from "./CellEditor";
+import { cellColor, cellText } from "../lib/cellDisplay";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { columnSizingFeature, createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Icon, PATHS } from "./Icon";
-import { useSettings, type Settings } from "../lib/settings";
-import { convertZone, cutText, formatBinary, formatBool, formatDateTime, formatNumber } from "../lib/format";
+import { useSettings } from "../lib/settings";
 import { KINDS, MIN_COLUMN_WIDTH, columnWidth, kindOf, type Kind } from "../lib/columnKind";
 import type { Cell, ColumnInfo, Sort } from "../lib/api";
 
@@ -13,26 +12,6 @@ const ROW_HEIGHTS = { compact: 24, normal: 29, tall: 36 } as const;
 const NUM_WIDTH = 64;
 /** Height of the sticky header row (34px in styles.css). */
 const HEAD_HEIGHT = 34;
-
-/** The text a cell shows. Only display changes: edits, exports and the tooltip use the real value. */
-function display(value: Cell, kind: Kind, info: ColumnInfo, s: Settings): string {
-  if (/bool/i.test(info.data_type) || typeof value === "boolean") {
-    const b = formatBool(value, s.boolAs);
-    if (b !== null) return b;
-  }
-  let text = String(value);
-  if (typeof value === "string" && /bytea/i.test(info.data_type)) text = formatBinary(value, s.binaryAs);
-  else if (kind === "time" && typeof value === "string") text = formatDateTime(convertZone(value, s.timeZone), s.dateFormat, s.timeFormat);
-  else if ((kind === "int" || kind === "money") && s.numberFormat !== "raw" || s.decimals >= 0 && kind === "money") {
-    if (kind === "int") text = formatNumber(value as string | number, s.numberFormat, -1);
-    else if (kind === "money") {
-      // Money keeps at least two decimals unless a number of places is chosen.
-      const frac = /\.(\d+)$/.exec(String(value))?.[1].length ?? 0;
-      text = formatNumber(value as string | number, s.numberFormat, s.decimals >= 0 ? s.decimals : frac < 2 ? 2 : -1);
-    }
-  }
-  return cutText(text, s.cutoff);
-}
 
 interface Meta {
   kind: Kind;
@@ -471,7 +450,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                       onDoubleClick={st.doubleClickEdit && edit && state !== "deleted" ? () => startEdit(v.index, colIndex) : undefined}
                       title={value === null ? "NULL" : value === undefined ? "Uses the column's default" : String(value)}
                     >
-                      {value === null ? <span className="null">{nullText}</span> : value === undefined ? <span className="null">DEFAULT</span> : display(value, m.kind, m.info, st)}
+                      {value === null ? <span className="null">{nullText}</span> : value === undefined ? <span className="null">DEFAULT</span> : cellText(value, m.kind, m.info, st)}
                     </div>
                   );
                 })}
@@ -481,69 +460,5 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
         </div>
       </div>
     </div>
-  );
-}
-
-function cellColor(kind: Kind, info: ColumnInfo): string {
-  if (kind === "int") return "var(--k-ff9e64)";
-  if (kind === "money") return "var(--text)";
-  if (info.primary_key || info.name === "name") return "var(--text)";
-  return "var(--text-2)";
-}
-
-/** One cell's text box. Enter or leaving it keeps the value, Escape drops it. */
-function CellEditor({ initial, dataType, typed, onCommit, onCancel }: { initial: string; dataType: string; typed?: string; onCommit: (text: string | null) => void; onCancel: () => void }) {
-  // Started by typing: the typed character replaces the old value, and typing carries on after it.
-  const [text, setText] = useState(typed ?? initial);
-  const done = useRef(false);
-  const [box, setBox] = useState<HTMLInputElement | null>(null);
-  const pickerRef = useRef<HTMLDivElement>(null);
-  // Date and time columns open a calendar; the text box stays, so odd values can still be typed.
-  const kind = pickerKind(dataType);
-  const [open, setOpen] = useState(kind !== null);
-  const finish = (value: string | null) => {
-    if (done.current) return;
-    done.current = true;
-    onCommit(value);
-  };
-  const picked = kind ? (toPickerValue(text, kind) ?? "") : "";
-  return (
-    <>
-      <input
-        ref={setBox}
-        className="cell-input mono"
-        autoFocus
-        aria-label="Cell value"
-        value={text}
-        onFocus={(e) => (typed === undefined ? e.currentTarget.select() : e.currentTarget.setSelectionRange(e.currentTarget.value.length, e.currentTarget.value.length))}
-        onChange={(e) => setText(e.target.value)}
-        // Clicking the box again brings the calendar back if it was closed.
-        onClick={() => kind && setOpen(true)}
-        // Clicking inside the calendar moves focus there; that is not the end of the edit.
-        onBlur={(e) => !pickerRef.current?.contains(e.relatedTarget as Node | null) && finish(text)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") finish(text);
-          if (e.key === "Escape") {
-            done.current = true;
-            onCancel();
-          }
-          if (e.key === "ArrowDown" && kind) setOpen(true);
-        }}
-      />
-      <button type="button" className="cell-null" title="Set to NULL" onMouseDown={(e) => (e.preventDefault(), finish(null))}>
-        NULL
-      </button>
-      {kind && open && (
-        <DatePicker
-          ref={pickerRef}
-          kind={kind}
-          value={picked}
-          anchor={box}
-          onChange={(v) => setText(fromPickerValue(v, kind, initial))}
-          onDone={(v) => finish(v === undefined ? text : fromPickerValue(v, kind, initial))}
-          onClose={() => setOpen(false)}
-        />
-      )}
-    </>
   );
 }

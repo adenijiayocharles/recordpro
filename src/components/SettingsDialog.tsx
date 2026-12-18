@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { Dialog } from "./Dialog";
 import { ACTIONS, FIXED, bindingFor, bindingFromEvent, conflict, show, type ActionId } from "../lib/keymap";
 import { ACCENTS, DEFAULTS, getSettings, saveSettings, type Settings } from "../lib/settings";
 import { Button, Select, TextInput } from "./ui";
@@ -92,12 +93,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [recording, draft.keys]);
 
-  useEffect(() => {
-    if (recording) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, recording]);
 
   const drivers = [
     ["SQLite", "Files and the built-in sample"],
@@ -108,11 +103,15 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   ] as const;
 
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="dialog settings-dialog" role="dialog" aria-modal="true" aria-label="Settings">
-        <div className="dialog-head">
-          <h1>Settings</h1>
-        </div>
+    <Dialog
+      label="Settings"
+      title="Settings"
+      onClose={onClose}
+      closeButton={false}
+      // While a shortcut is being recorded, Escape belongs to the recorder.
+      escape={!recording}
+      className="settings-dialog"
+    >
         <div className="dialog-body">
           <nav className="set-nav" aria-label="Sections">
             {SECTIONS.map((s) => (
@@ -328,7 +327,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             OK
           </Button>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

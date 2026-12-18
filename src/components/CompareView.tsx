@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
+import { formatCount } from "../lib/format";
 import { api, errorMessage, type ColumnInfo, type CompareResult } from "../lib/api";
 import { changeText, defaultKey, sharedColumns } from "../lib/compareView";
 import type { Conn, Status } from "../lib/types";
 import { Icon, PATHS } from "./Icon";
 import { Button, Select } from "./ui";
+import { copyText } from "../lib/clipboard";
+import { useFlash } from "../lib/useFlash";
 
 interface Props {
   conns: Conn[];
@@ -18,8 +21,6 @@ interface Pick {
   schema: string;
   table: string;
 }
-
-const fmt = (n: number) => n.toLocaleString("en-US");
 
 function firstTable(conn: Conn | undefined): { schema: string; table: string } {
   const s = conn?.schema.schemas.find((x) => x.tables.length > 0) ?? conn?.schema.schemas[0];
@@ -73,7 +74,7 @@ function Side({ title, conns, value, onChange, rows }: { title: string; conns: C
           ))}
         </Select>
       </div>
-      <span className="dim">{rows === null ? " " : `${fmt(rows)} rows`}</span>
+      <span className="dim">{rows === null ? " " : `${formatCount(rows)} rows`}</span>
     </div>
   );
 }
@@ -94,7 +95,7 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [direction, setDirection] = useState<"lr" | "rl">("lr");
-  const [copied, setCopied] = useState(false);
+  const [copied, flashCopy] = useFlash<"Copied" | "Copy failed">();
 
   const lcols = columnsOf(conns, left);
   const rcols = columnsOf(conns, right);
@@ -117,7 +118,7 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
 
   useEffect(() => {
     if (!active) return;
-    onStatus(result ? { rows: `${fmt(result.changed + result.only_left + result.only_right)} differences` } : {});
+    onStatus(result ? { rows: `${formatCount(result.changed + result.only_left + result.only_right)} differences` } : {});
   }, [active, result, onStatus]);
 
   const lconn = conns.find((c) => c.id === left.connId);
@@ -206,10 +207,10 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
       {result && (
         <>
           <div className="cmp-pills">
-            <span className="pill grey">{fmt(result.identical)} identical</span>
-            <span className="pill blue">{fmt(result.changed)} changed</span>
-            <span className="pill green">{fmt(result.only_left)} only in {lname}</span>
-            <span className="pill red">{fmt(result.only_right)} only in {rname}</span>
+            <span className="pill grey">{formatCount(result.identical)} identical</span>
+            <span className="pill blue">{formatCount(result.changed)} changed</span>
+            <span className="pill green">{formatCount(result.only_left)} only in {lname}</span>
+            <span className="pill red">{formatCount(result.only_right)} only in {rname}</span>
             {(result.left_only_columns.length > 0 || result.right_only_columns.length > 0) && (
               <span className="dim cmp-cols">
                 Compared {result.columns.length} shared columns. Not compared: {[...result.left_only_columns, ...result.right_only_columns].join(", ")}
@@ -270,14 +271,9 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
                 <div className="grow" />
                 <Button
                   type="button"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(script.text).then(() => {
-                      setCopied(true);
-                      window.setTimeout(() => setCopied(false), 1500);
-                    });
-                  }}
+                  onClick={() => void copyText(script.text).then((ok) => flashCopy(ok ? "Copied" : "Copy failed"))}
                 >
-                  {copied ? "Copied" : "Copy"}
+                  {copied ?? "Copy"}
                 </Button>
                 <Button type="button" disabled={!scriptConn} onClick={() => scriptConn && onOpenInEditor(scriptConn, script.text)}>
                   Open in editor
@@ -291,8 +287,8 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
           )}
 
           <div className="cmp-foot dim">
-            Compared {fmt(result.left_rows)} and {fmt(result.right_rows)} rows in {(result.elapsed_ms / 1000).toFixed(1)} s
-            {total > 0 && ` · Showing ${fmt(result.shown)} of ${fmt(total)} differences`}
+            Compared {formatCount(result.left_rows)} and {formatCount(result.right_rows)} rows in {(result.elapsed_ms / 1000).toFixed(1)} s
+            {total > 0 && ` · Showing ${formatCount(result.shown)} of ${formatCount(total)} differences`}
           </div>
         </>
       )}

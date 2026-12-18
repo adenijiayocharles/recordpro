@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { formatCount } from "../lib/format";
 import { DataGrid, type GridEdit } from "./DataGrid";
 import { Icon, PATHS } from "./Icon";
-import { api, errorMessage, type Cell, type ColumnInfo, type Page, type Sort, type Change, type RowEdit, type TableDetail, type TableInfo, type Value } from "../lib/api";
+import { api, errorMessage, type Cell, type ColumnInfo, type Change, type RowEdit, type TableInfo, type Value } from "../lib/api";
 import { addInsert, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, setDeleted, summarizeEdit } from "../lib/edits";
 import { badge as changeBadge, summarize as summarizeChange } from "../lib/changes";
 import { describeColumn } from "../lib/columnKind";
@@ -15,12 +16,16 @@ import type { RowAction } from "./StructureView";
 import { save } from "@tauri-apps/plugin-dialog";
 import type { Conn, Status, TableViewMode } from "../lib/types";
 import { Button } from "./ui";
-import { ConditionInput } from "./ConditionInput";
-import { formatOrderBy, parseOrderBy } from "../lib/orderBy";
+import { DataFilterBar } from "./DataFilterBar";
+import { formatOrderBy } from "../lib/orderBy";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { getSettings } from "../lib/settings";
+import { copyText } from "../lib/clipboard";
+import { useFlash } from "../lib/useFlash";
+import { useTablePage } from "../lib/useTablePage";
+import { useLoad } from "../lib/useLoad";
 
-export const PAGE_SIZE = 500;
+export { PAGE_SIZE } from "../lib/useTablePage";
 
 interface Props {
   conn: Conn;
@@ -38,36 +43,20 @@ interface Props {
   externalReload: number;
 }
 
-const fmt = (n: number) => n.toLocaleString("en-US");
-
 export function TableView({ conn, schema, table, active, onStatus, view, onView, onOpenInEditor, onSchemaChanged, externalReload }: Props) {
-  const [sort, setSort] = useState<Sort | null>(null);
-  const [pageIndex, setPageIndex] = useState(0);
-  const [page, setPage] = useState<Page | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  // A condition typed above the grid (the part after WHERE). `filter` is the one in force.
-  const [filterDraft, setFilterDraft] = useState("");
-  const [filter, setFilter] = useState("");
-  const [filterError, setFilterError] = useState<string | null>(null);
-  // The ORDER BY box can be typed in as well as set by clicking a column header.
-  const [orderDraft, setOrderDraft] = useState("");
-  const [orderError, setOrderError] = useState<string | null>(null);
-  useEffect(() => {
-    setOrderDraft(formatOrderBy(sort));
-    setOrderError(null);
-  }, [sort]);
-  const [loading, setLoading] = useState(true);
-  const [reloads, setReloads] = useState(0);
+  const [picked, setPicked] = useState<{ from: number; to: number } | null>(null);
+  const {
+    sort, setSort, pageIndex, setPageIndex, page, error, setError, loading, filter, filterDraft, setFilterDraft, filterError,
+    orderDraft, setOrderDraft, orderError, applyFilter, run, cycleSort, reloads, reload, offset, total, shown, from, to, lastPage,
+  } = useTablePage({ conn, schema, table, view, externalReload, onFilterApplied: () => setPicked(null) });
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
-  const [detail, setDetail] = useState<TableDetail | null>(null);
   const [ddl, setDdl] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, flashCopy] = useFlash<"Copied" | "Copy failed">();
+  // Why the keys could not be read, shown instead of a loading message that would never end.
   const [pending, setPending] = useState<Change[]>([]);
   const [dialog, setDialog] = useState<"column" | "index" | "review" | "review-rows" | null>(null);
   // Pending row edits, from the data grid.
   const [rowEdits, setRowEdits] = useState<RowEdit[]>([]);
-  const counted = useRef<{ key: string; total: number } | null>(null);
-  const [picked, setPicked] = useState<{ from: number; to: number } | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [edit, setEdit] = useState<{ mode: "rename" | "type"; column: string } | null>(null);
   const queue = (c: Change) => setPending((p) => [...p, c]);
@@ -78,12 +67,6 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   };
   const [pendingSql, setPendingSql] = useState<string[]>([]);
   const [pendingProblem, setPendingProblem] = useState<string | null>(null);
-
-  const offset = pageIndex * PAGE_SIZE;
-
-  useEffect(() => {
-    if (externalReload > 0) setReloads((n) => n + 1);
-  }, [externalReload]);
 
   const schemaSource = useMemo<ReviewSource<Change>>(
     () => ({
@@ -108,22 +91,18 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   );
 
   // Row editing needs the table's primary key, which the grid's own columns do not carry.
-  useEffect(() => {
-    if (view !== "data") return;
-    let live = true;
-    api
-      .tableDetail(conn.id, schema, table.name)
-      .then((d) => live && setDetail(d))
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [conn.id, schema, table.name, view, reloads]);
+  // Why they could not be read is shown instead of a loading message that would never end.
+  const { data: detail, error: detailError } = useLoad(
+    () => (view === "ddl" ? Promise.resolve(null) : api.tableDetail(conn.id, schema, table.name)),
+    `${conn.id}|${schema}|${table.name}|${view === "ddl"}|${reloads}`,
+  );
 
   const pkColumns = useMemo(() => detail?.columns.filter((c) => c.keys.includes("PK")).map((c) => c.name) ?? [], [detail]);
   const readOnly = conn.config.advanced.read_only;
   const whyNotEditable = !detail
-    ? "Loading the table's keys"
+    ? detailError
+      ? `Could not read the table's keys: ${detailError}`
+      : "Loading the table's keys"
     : detail.kind === "view"
       ? "Views cannot be edited"
       : readOnly
@@ -232,69 +211,6 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   }, [conn.id, schema, table.name, pending]);
 
   useEffect(() => {
-    if (view !== "data") return;
-    let current = true;
-    setLoading(true);
-    // Counting every row is the slow part on a big table. Turning a page or changing the sort
-    // reuses the count; Reload and every write change `reloads`, which counts again.
-    const countKey = `${conn.id}|${schema}|${table.name}|${reloads}|${filter}`;
-    const known = counted.current?.key === countKey ? counted.current.total : undefined;
-    api
-      .tablePage(conn.id, schema, table.name, sort, offset, PAGE_SIZE, known, filter)
-      .then((p) => {
-        if (!current) return;
-        counted.current = { key: countKey, total: p.total };
-        setPage(p);
-        setError(null);
-        setFilterError(null);
-        // Rows can disappear between visits; land on the last page that exists. If the count was
-        // reused it may be out of date, so count again instead.
-        if (p.rows.length === 0 && p.total > 0 && pageIndex > 0) {
-          if (known !== undefined) setReloads((n) => n + 1);
-          else setPageIndex(Math.max(0, Math.ceil(p.total / PAGE_SIZE) - 1));
-        }
-      })
-      // A mistake in the condition is shown beside it, and the rows already on screen stay.
-      .catch((e) => current && (filter ? setFilterError(errorMessage(e)) : setError(errorMessage(e))))
-      .finally(() => current && setLoading(false));
-    return () => {
-      current = false;
-    };
-  }, [conn.id, schema, table.name, sort, offset, reloads, pageIndex, view, filter]);
-
-  const applyOrder = (text: string): boolean => {
-    const r = parseOrderBy(text, table.columns.map((c) => c.name));
-    if (!r.ok) {
-      setOrderError(r.error);
-      return false;
-    }
-    setOrderError(null);
-    setPageIndex(0);
-    setSort(r.sort);
-    // Reading it back normalises the text (`name desc` becomes `name DESC`).
-    setOrderDraft(formatOrderBy(r.sort));
-    return true;
-  };
-  const run = () => {
-    if (applyOrder(orderDraft)) applyFilter(filterDraft);
-  };
-
-  const applyFilter = (text: string) => {
-    const f = text.trim();
-    setFilterDraft(text);
-    setPageIndex(0);
-    setPicked(null);
-    if (f === filter) setReloads((n) => n + 1);
-    else setFilter(f);
-  };
-
-  const total = page?.total ?? 0;
-  const shown = page?.rows.length ?? 0;
-  const from = shown === 0 ? 0 : offset + 1;
-  const to = offset + shown;
-  const lastPage = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1);
-
-  useEffect(() => {
     if (!active) return;
     if (view === "structure") {
       onStatus({
@@ -306,20 +222,11 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       onStatus({ rows: ddl ? `${ddl.split("\n").length} lines · read-only` : undefined });
     } else {
       onStatus({
-        rows: page ? `${fmt(shown)} of ${fmt(total)} rows loaded` : undefined,
+        rows: page ? `${formatCount(shown)} of ${formatCount(total)} rows loaded` : undefined,
         column: selected ? describeColumn(selected) : undefined,
       });
     }
   }, [active, onStatus, page, shown, total, selected, view, detail, ddl]);
-
-  // Click cycles a column: ascending, then descending, then back to table order.
-  const cycleSort = useCallback((column: string) => {
-    setPageIndex(0);
-    setSort((s) => {
-      if (!s || s.column !== column) return { column, dir: "asc" };
-      return s.dir === "asc" ? { column, dir: "desc" } : null;
-    });
-  }, []);
 
   return (
     <div className="table-view">
@@ -338,14 +245,14 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
               <Icon d={PATHS.prev} size={14} />
             </button>
             <span className="pager-text" aria-live="polite">
-              {page ? (total === 0 ? "0 rows" : `${fmt(from)}–${fmt(to)} of ${fmt(total)}`) : "…"}
+              {page ? (total === 0 ? "0 rows" : `${formatCount(from)}–${formatCount(to)} of ${formatCount(total)}`) : "…"}
             </span>
             <button type="button" aria-label="Next page" disabled={pageIndex >= lastPage} onClick={() => setPageIndex((i) => i + 1)}>
               <Icon d={PATHS.next} size={14} />
             </button>
           </div>
         )}
-        <button type="button" className="icon-btn bordered" aria-label="Reload" onClick={() => setReloads((n) => n + 1)}>
+        <button type="button" className="icon-btn bordered" aria-label="Reload" onClick={() => reload()}>
           <Icon d={PATHS.reload} size={15} />
         </button>
         {view === "data" && (
@@ -373,17 +280,10 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
               type="button"
               disabled={!ddl}
               onClick={async () => {
-                if (!ddl) return;
-                try {
-                  await navigator.clipboard.writeText(ddl);
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1500);
-                } catch {
-                  /* the clipboard can be unavailable; nothing else to do */
-                }
+                if (ddl) flashCopy((await copyText(ddl)) ? "Copied" : "Copy failed");
               }}
             >
-              {copied ? "Copied" : "Copy"}
+              {copied ?? "Copy"}
             </Button>
             <Button type="button" disabled={!ddl} onClick={() => void saveDdl()}>
               Save as .sql
@@ -410,52 +310,32 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       </div>
 
       {view === "structure" ? (
-        <StructureView conn={conn} schema={schema} table={table.name} reloads={reloads} onLoaded={setDetail} pending={pending} pendingSql={pendingSql} pendingProblem={pendingProblem} onDiscard={() => setPending([])} onAction={detail && detail.kind !== "view" && !conn.config.advanced.read_only ? onRowAction : null} canChangeType={conn.config.driver === "postgres"} />
+        <StructureView table={table.name} detail={detail} error={detailError} pending={pending} pendingSql={pendingSql} pendingProblem={pendingProblem} onDiscard={() => setPending([])} onAction={detail && detail.kind !== "view" && !conn.config.advanced.read_only ? onRowAction : null} canChangeType={conn.config.driver === "postgres"} />
       ) : view === "ddl" ? (
         <DdlView conn={conn} schema={schema} table={table.name} reloads={reloads} onLoaded={setDdl} />
       ) : (
         <>
-      <div className="orderbar">
-        <div className="order-field where-field">
-          <span className="kw">WHERE</span>
-          <ConditionInput
-            value={filterDraft}
-            onChange={setFilterDraft}
-            onSubmit={run}
-            onEscape={() => applyFilter("")}
-            columns={table.columns}
-            label="Filter rows with a condition"
-            placeholder="e.g. status = 'active' AND total > 100"
-          />
-        </div>
-        <div className="order-field">
-          <span className="kw">ORDER BY</span>
-          <ConditionInput
-            value={orderDraft}
-            onChange={setOrderDraft}
-            onSubmit={run}
-            onEscape={() => (setOrderDraft(""), setSort(null), setPageIndex(0))}
-            columns={table.columns}
-            words={["ASC", "DESC"]}
-            label="Order by"
-            placeholder="Type a column, or click a column header"
-          />
-        </div>
-        <Button type="button" disabled={filterDraft.trim() === filter && !filterError && orderDraft === formatOrderBy(sort)} onClick={run}>
-          Run
-        </Button>
-        <Button type="button" disabled={filterDraft === "" && filter === ""} onClick={() => applyFilter("")}>
-          Clear
-        </Button>
-        {filter && !filterError && <span className="dim filter-note">{fmt(total)} {total === 1 ? "row matches" : "rows match"}</span>}
-        {(orderError ?? filterError) && <span className="filter-error" role="alert">{orderError ?? filterError}</span>}
-      </div>
+      <DataFilterBar
+        columns={table.columns}
+        filter={filter}
+        filterDraft={filterDraft}
+        onFilterDraft={setFilterDraft}
+        filterError={filterError}
+        orderDraft={orderDraft}
+        onOrderDraft={setOrderDraft}
+        orderError={orderError}
+        orderApplied={orderDraft === formatOrderBy(sort)}
+        total={total}
+        onRun={run}
+        onClearFilter={() => applyFilter("")}
+        onClearOrder={() => (setOrderDraft(""), setSort(null), setPageIndex(0))}
+      />
 
       {error ? (
         <div className="grid-message error" role="alert">
           <strong>Could not load {table.name}</strong>
           <span>{error}</span>
-          <Button type="button" onClick={() => setReloads((n) => n + 1)}>
+          <Button type="button" onClick={() => reload()}>
             Try again
           </Button>
         </div>
@@ -536,7 +416,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
           onApplied={(applied) => {
             // Drop what is now in the database; keep what was left out or did not run.
             setPending((p) => p.filter((c) => !applied.includes(c)));
-            setReloads((n) => n + 1);
+            reload();
             onSchemaChanged();
             if (applied.length === pending.length) setDialog(null);
           }}
@@ -552,7 +432,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
           onApplied={(applied) => {
             setRowEdits((e) => e.filter((x) => !applied.includes(x)));
             setPicked(null);
-            setReloads((n) => n + 1);
+            reload();
             if (applied.length === rowEdits.length) setDialog(null);
           }}
         />
