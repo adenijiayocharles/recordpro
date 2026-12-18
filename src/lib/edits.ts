@@ -35,12 +35,6 @@ export function toggleDelete(edits: RowEdit[], key: Value[]): RowEdit[] {
   return [...edits.filter((e) => !sameKey(e, k)), { kind: "delete", key }];
 }
 
-/** Drop everything staged for one loaded row (its cell edits, or its delete mark). */
-export const revertRow = (edits: RowEdit[], key: Value[]): RowEdit[] => edits.filter((e) => !sameKey(e, keyOf(key)));
-
-/** Whether a loaded row has anything staged. */
-export const rowHasEdits = (edits: RowEdit[], key: Value[]): boolean => edits.some((e) => sameKey(e, keyOf(key)));
-
 export const insertsOf = (edits: RowEdit[]): Insert[] => edits.filter((e): e is Insert => e.kind === "insert");
 
 export const addInsert = (edits: RowEdit[]): RowEdit[] => [...edits, { kind: "insert", values: [] }];
