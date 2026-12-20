@@ -45,6 +45,8 @@ jobs:
   version:
     needs: check
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       version: ${{ steps.next.outputs.version }}
       skip: ${{ steps.next.outputs.skip }}
@@ -59,6 +61,9 @@ jobs:
       - id: next
         env:
           LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.merge_commit_sha }}
         run: |
           version=$(node scripts/next-version.mjs "$(git tag --list 'v*')" "$LABELS")
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -67,6 +72,10 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
+            # Create the draft once here, so the two builds below only upload to it
+            # (creating it from both at the same moment can make two drafts).
+            gh release create "v$version" --draft --generate-notes \
+              --title "RecordPro v$version" --target "$SHA"
           fi
 
   build:
@@ -120,7 +129,6 @@ jobs:
           releaseName: RecordPro v${{ needs.version.outputs.version }}
           releaseCommitish: ${{ github.event.pull_request.merge_commit_sha }}
           releaseDraft: true
-          generateReleaseNotes: true
           args: --target ${{ matrix.target }} --bundles dmg
 
   publish:
