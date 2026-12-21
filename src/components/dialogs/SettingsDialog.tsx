@@ -131,7 +131,7 @@ export function SettingsDialog({ onClose, onInstall, section: first }: { onClose
             {section === "appearance" && (
               <>
                 <h2>Appearance</h2>
-                <Row label="Theme">{pick("theme", [["dark", "Dark"], ["light", "Light"], ["system", "Match system"]])}</Row>
+                <Row label="Theme">{pick("theme", [["dark", "Dark"], ["black", "True dark"], ["light", "Light"], ["system", "Match system"]])}</Row>
                 <Row label="Accent colour">
                   <div className="swatches" role="radiogroup" aria-label="Accent colour">
                     {ACCENTS.map((c) => (

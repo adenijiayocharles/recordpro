@@ -93,6 +93,33 @@
   --k-ffb3c0: #ffb3c0;
   --k-ffffff: #ffffff;
 }
+/* True dark: the dark theme on black, for OLED screens. Only the near-black greys change; text, accents and the coloured tints stay. */
+:root[data-theme="black"] {
+  --bg: #000000;
+  --panel: #0a0a0b;
+  --panel-2: #050506;
+  --line: #1d1e22;
+  --line-2: #292b31;
+  --control: #131417;
+  --active: #0f1a2c;
+  --head: #0a0a0b;
+  --row-line: #111214;
+  --col-line: #151619;
+  --k-0b0d11: #040507;
+  --k-14181f: #080a0c;
+  --k-161920: var(--panel);
+  --k-181c23: var(--head);
+  --k-191d25: #0a0c0f;
+  --k-1a1e26: #0a0c0f;
+  --k-1b1f27: #0b0c10;
+  --k-1d212a: #0c0d11;
+  --k-1d222b: #0c0e11;
+  --k-1e222a: var(--row-line);
+  --k-1f2a3d: var(--active);
+  --k-22262e: var(--col-line);
+  --k-252a33: #0f1114;
+  --k-2e333e: var(--line-2);
+}
 /* Light theme: the same tokens with light values. The --k-* colours are every other colour the app uses, each with a matching light one. */
 :root[data-theme="light"] {
   --bg: #f6f7f9;
