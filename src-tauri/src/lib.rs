@@ -59,6 +59,7 @@ pub fn run() {
             commands::connections::get_schema,
             commands::connections::table_page,
             commands::schema::table_detail,
+            commands::schema::list_column_types,
             commands::schema::table_ddl,
             commands::schema::schema_relations,
             commands::schema::explain_query,

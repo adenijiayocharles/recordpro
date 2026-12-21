@@ -464,6 +464,8 @@ export const api = {
   /** `knownTotal` skips counting the table again when only the page or sort changed. */
   tablePage: (id: string, schema: string, table: string, sort: Sort | null, offset: number, limit: number, knownTotal?: number, filter?: string) =>
     invoke<Page>("table_page", { id, schema, table, sort, offset, limit, knownTotal, filter: filter || null }),
+  /** Types the database defines itself (PostgreSQL enums, domains, extension types); empty for the others. */
+  listColumnTypes: (id: string) => invoke<string[]>("list_column_types", { id }),
   tableDetail: (id: string, schema: string, table: string) => invoke<TableDetail>("table_detail", { id, schema, table }),
   tableDdl: (id: string, schema: string, table: string, options: DdlOptions) =>
     invoke<string>("table_ddl", { id, schema, table, options }),
