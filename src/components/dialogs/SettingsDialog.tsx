@@ -3,14 +3,16 @@ import { Dialog } from "@/components/dialogs/Dialog";
 import { ACTIONS, FIXED, bindingFor, bindingFromEvent, conflict, show, type ActionId } from "@/lib/app/keymap";
 import { ACCENTS, DEFAULTS, getSettings, saveSettings, type Settings } from "@/lib/app/settings";
 import { Button, Select, TextInput } from "@/components/common/ui";
+import { appVersion, updater, useUpdate } from "@/lib/app/updater";
 
-type Section = "appearance" | "editor" | "data" | "keymap" | "queries" | "drivers";
+type Section = "appearance" | "editor" | "data" | "keymap" | "queries" | "updates" | "drivers";
 const SECTIONS: { id: Section; label: string }[] = [
   { id: "appearance", label: "Appearance" },
   { id: "editor", label: "Editor" },
   { id: "data", label: "Data views" },
   { id: "keymap", label: "Keymap" },
   { id: "queries", label: "Queries and history" },
+  { id: "updates", label: "Updates" },
   { id: "drivers", label: "Drivers" },
 ];
 
@@ -40,9 +42,14 @@ function Check({ label, checked, onChange }: { label: string; checked: boolean; 
 type Choice = readonly [string, string];
 
 /** Settings are a draft until Apply or OK, so Cancel throws every change away. */
-export function SettingsDialog({ onClose }: { onClose: () => void }) {
+export function SettingsDialog({ onClose, onInstall, section: first }: { onClose: () => void; onInstall: () => void; section?: Section }) {
   const [draft, setDraft] = useState<Settings>(getSettings);
-  const [section, setSection] = useState<Section>("appearance");
+  const [section, setSection] = useState<Section>(first ?? "appearance");
+  const update = useUpdate();
+  const [version, setVersion] = useState("");
+  useEffect(() => {
+    appVersion().then(setVersion, () => setVersion(""));
+  }, []);
   const [recording, setRecording] = useState<ActionId | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setDraft((d) => ({ ...d, [k]: v }));
@@ -281,6 +288,38 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   {pick("historyDays", [["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"]])}
                 </Row>
                 <p className="set-foot">Statements that change data without a WHERE clause, and DROP or TRUNCATE, always ask first. That cannot be turned off.</p>
+              </>
+            )}
+            {section === "updates" && (
+              <>
+                <h2>Updates</h2>
+                <Row label="Version">RecordPro {version || "…"}</Row>
+                <Row label="Checking" note="Looks at startup and every six hours while the app is open. Nothing is downloaded or installed until you choose to.">
+                  {check("autoUpdate", "Check for updates automatically")}
+                </Row>
+                <Row label="Status">
+                  <div className="set-update">
+                    <span role="status">
+                      {update.phase === "idle" && "Not checked yet."}
+                      {update.phase === "checking" && "Checking…"}
+                      {update.phase === "uptodate" && "RecordPro is up to date."}
+                      {update.phase === "available" && `Version ${update.version} is available.`}
+                      {update.phase === "downloading" && `Downloading ${update.version}…`}
+                      {update.phase === "error" && `Could not update: ${update.message}`}
+                    </span>
+                    <span className="set-update-actions">
+                      <Button onClick={() => void updater.checkNow()} disabled={update.phase === "checking" || update.phase === "downloading"}>
+                        Check for updates
+                      </Button>
+                      {update.phase === "available" && (
+                        <Button variant="primary" onClick={onInstall}>
+                          Install and restart
+                        </Button>
+                      )}
+                    </span>
+                  </div>
+                </Row>
+                {update.phase === "available" && update.notes && <p className="set-foot">{update.notes}</p>}
               </>
             )}
             {section === "drivers" && (

@@ -58,6 +58,8 @@ export interface Settings {
   newFetch: number;
   /** Days of query history to keep. */
   historyDays: 7 | 30 | 90 | 365;
+  /** Look for a new version at startup and every few hours. */
+  autoUpdate: boolean;
   /** Shortcuts changed from their defaults. */
   keys: Partial<Record<ActionId, string>>;
 }
@@ -110,6 +112,7 @@ export const DEFAULTS: Settings = {
   newTimeout: 300,
   newFetch: 500,
   historyDays: 90,
+  autoUpdate: true,
   keys: {},
 };
 
@@ -168,6 +171,7 @@ const RULES: { [K in Exclude<keyof Settings, "keys">]: readonly Settings[K][] | 
   newTimeout: range(5, 3600),
   newFetch: range(100, 10000),
   historyDays: [7, 30, 90, 365],
+  autoUpdate: "bool",
 };
 
 /** Take whatever was stored and keep only values that make sense, so a hand-edited or old file cannot break the app. */

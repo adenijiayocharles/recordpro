@@ -6,12 +6,14 @@ interface Props {
   title: string;
   message: string;
   confirmLabel: string;
+  /** Danger (red) by default, because most confirmations delete something. */
+  confirmVariant?: "danger" | "primary";
   onConfirm: () => void;
   onCancel: () => void;
 }
 
 /** A small in-page confirmation, used instead of the browser's own dialogs. */
-export function ConfirmDialog({ title, message, confirmLabel, onConfirm, onCancel }: Props) {
+export function ConfirmDialog({ title, message, confirmLabel, confirmVariant = "danger", onConfirm, onCancel }: Props) {
   const cancelRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     cancelRef.current?.focus();
@@ -29,7 +31,7 @@ export function ConfirmDialog({ title, message, confirmLabel, onConfirm, onCance
           <Button ref={cancelRef} type="button" onClick={onCancel}>
             Cancel
           </Button>
-          <Button type="button" variant="danger" onClick={onConfirm}>
+          <Button type="button" variant={confirmVariant} onClick={onConfirm}>
             {confirmLabel}
           </Button>
         </div>

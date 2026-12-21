@@ -473,6 +473,20 @@ p {
   align-items: center;
   gap: 6px;
 }
+.status-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+}
+.status-link:hover {
+  text-decoration: underline;
+}
+.status-link.warn {
+  color: var(--k-ff9e64);
+}
 
 /* Explorer */
 .explorer {
@@ -2657,6 +2671,16 @@ tr.st-row:hover .st-actions { display: inline-flex; }
   margin-top: 2px;
   font-size: 11.5px;
   color: var(--text-3);
+}
+.set-update {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.set-update-actions {
+  display: flex;
+  gap: 8px;
 }
 .set-foot {
   margin: 14px 0 0;

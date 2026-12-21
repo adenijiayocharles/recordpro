@@ -5,13 +5,14 @@ import { ConnectDialog } from "@/components/dialogs/ConnectDialog";
 import { SearchDialog } from "@/components/dialogs/SearchDialog";
 import type { Target } from "@/lib/app/search";
 import { SettingsDialog } from "@/components/dialogs/SettingsDialog";
-import { useSettings } from "@/lib/app/settings";
+import { getSettings, useSettings } from "@/lib/app/settings";
 import { markProduction, setProductionAsker } from "@/lib/app/production";
 import { ExportDialog, type ExportSource } from "@/components/dialogs/ExportDialog";
 import { Explorer } from "@/components/layout/Explorer";
 import { Header } from "@/components/layout/Header";
 import { Icon, PATHS } from "@/components/common/Icon";
 import { StatusBar } from "@/components/layout/StatusBar";
+import { CHECK_EVERY_MS, FIRST_CHECK_MS, updater, useUpdate } from "@/lib/app/updater";
 import { ToolRail } from "@/components/layout/ToolRail";
 import { defaultSchema } from "@/lib/db/defaultSchema";
 import { Welcome } from "@/components/layout/Welcome";
@@ -31,8 +32,17 @@ export default function App() {
   const [conns, setConns] = useState<Conn[]>([]);
   const [dialog, setDialog] = useState<{ editing: ConnectionConfig | null } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsAt, setSettingsAt] = useState<"updates" | undefined>();
+  const [updateAsk, setUpdateAsk] = useState(false);
+  const update = useUpdate();
   const [searchOpen, setSearchOpen] = useState(false);
   const { historyDays } = useSettings();
+
+  // Look for a new version shortly after start and every few hours, while the setting is on. A dev build is not an installed app, so it never does.
+  useEffect(() => {
+    if (import.meta.env.DEV) return;
+    return updater.schedule(() => getSettings().autoUpdate, { first: FIRST_CHECK_MS, every: CHECK_EVERY_MS });
+  }, []);
 
   // Trim old history to the chosen length at start and whenever the choice changes.
   useEffect(() => {
@@ -277,7 +287,29 @@ export default function App() {
   };
 
   const searchEl = searchOpen && <SearchDialog conns={conns} saved={saved} sqlOpen={sqlConn !== null} onOpen={openFromSearch} onClose={() => setSearchOpen(false)} />;
-  const settingsEl = settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />;
+  const settingsEl = settingsOpen && (
+    <SettingsDialog
+      section={settingsAt}
+      onInstall={() => setUpdateAsk(true)}
+      onClose={() => {
+        setSettingsOpen(false);
+        setSettingsAt(undefined);
+      }}
+    />
+  );
+  const updateEl = updateAsk && update.phase === "available" && (
+    <ConfirmDialog
+      title={`Install RecordPro ${update.version}?`}
+      message="RecordPro downloads the update and restarts. Open consoles with an uncommitted transaction and edits you have not saved are lost, so finish those first."
+      confirmLabel="Install and restart"
+      confirmVariant="primary"
+      onCancel={() => setUpdateAsk(false)}
+      onConfirm={() => {
+        setUpdateAsk(false);
+        void updater.install();
+      }}
+    />
+  );
   const dialogEl = dialog && (
     <ConnectDialog
       editing={dialog.editing}
@@ -438,7 +470,16 @@ export default function App() {
           )}
         </main>
       </div>
-      <StatusBar conn={activeConn} status={status} />
+      <StatusBar
+        conn={activeConn}
+        status={status}
+        onInstallUpdate={() => setUpdateAsk(true)}
+        onUpdateProblem={() => {
+          setSettingsAt("updates");
+          setSettingsOpen(true);
+        }}
+      />
+      {updateEl}
       {dialogEl}
       {confirmEl}
       {prodEl}
