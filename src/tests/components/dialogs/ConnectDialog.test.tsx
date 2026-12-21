@@ -60,6 +60,27 @@ describe("ConnectDialog", () => {
     expect(screen.getByRole("checkbox", { name: /I accept this risk/ })).toBeTruthy();
   });
 
+  it("fills the form from a pasted connection URL, then clears the box so the password is not left on screen", async () => {
+    render(<ConnectDialog editing={null} connected={false} onClose={noop} onSave={saveStub} />);
+    const box = screen.getByLabelText("Connection URL") as HTMLInputElement;
+    await userEvent.click(box);
+    await userEvent.paste("postgres://avn:p%40ss@db.example.com:22238/defaultdb?sslmode=require");
+    expect((screen.getByLabelText("Host") as HTMLInputElement).value).toBe("db.example.com");
+    expect((screen.getByLabelText("Port") as HTMLInputElement).value).toBe("22238");
+    expect((screen.getByLabelText("User") as HTMLInputElement).value).toBe("avn");
+    expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe("p@ss");
+    expect((screen.getByLabelText("Database") as HTMLInputElement).value).toBe("defaultdb");
+    expect(box.value).toBe("");
+  });
+
+  it("says why a URL cannot be used, and keeps the text", async () => {
+    render(<ConnectDialog editing={null} connected={false} onClose={noop} onSave={saveStub} />);
+    const box = screen.getByLabelText("Connection URL") as HTMLInputElement;
+    await userEvent.type(box, "ftp://u:p@h/db{Enter}");
+    expect(screen.getByRole("alert").textContent).toContain("not a supported database");
+    expect(box.value).toContain("ftp://");
+  });
+
   it("hides the network fields for a SQLite file", () => {
     const editing = { ...blankConfig("sqlite"), id: "s1", name: "local", file: "/tmp/a.db" };
     render(<ConnectDialog editing={editing} connected={false} onClose={noop} onSave={saveStub} />);

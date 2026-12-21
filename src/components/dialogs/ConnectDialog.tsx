@@ -14,6 +14,7 @@ import {
 import { DRIVER_LABEL } from "@/lib/types";
 import { Button } from "@/components/common/ui";
 import { AdvancedTab } from "@/components/dialogs/connect/AdvancedTab";
+import { parseConnectionUrl } from "@/lib/app/connectionUrl";
 import { GeneralTab } from "@/components/dialogs/connect/GeneralTab";
 import { SshTab } from "@/components/dialogs/connect/SshTab";
 import { SslTab } from "@/components/dialogs/connect/SslTab";
@@ -103,6 +104,32 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
     setCfg({ ...fresh, name: cfg.name });
     setTab("general");
     setTest({ state: "idle" });
+  };
+
+  /**
+   * Fill the form from a pasted connection URL. Returns why it could not, or null. The password
+   * goes to the password box like a typed one (and on to the Keychain); the URL is not kept.
+   */
+  const applyUrl = (text: string): string | null => {
+    const r = parseConnectionUrl(text);
+    if (!r.ok) return r.reason;
+    const v = r.value;
+    if (editing && v.driver !== cfg.driver) return `This data source is ${DRIVER_LABEL[cfg.driver]}, but the URL is for ${DRIVER_LABEL[v.driver]}. Add a new data source for it.`;
+    const base = v.driver === cfg.driver ? cfg : { ...blankConfig(v.driver), name: cfg.name };
+    setCfg({
+      ...base,
+      host: v.host,
+      port: v.port,
+      user: v.user,
+      database: v.database,
+      ssl: v.ssl ? { ...base.ssl, enabled: v.ssl !== "disable", mode: v.ssl } : base.ssl,
+      advanced: v.authSource ? { ...base.advanced, auth_source: v.authSource } : base.advanced,
+    });
+    setPassword(v.password);
+    setRemovePassword(false);
+    setTab("general");
+    setTest({ state: "idle" });
+    return null;
   };
 
   const changeFile = (value: string) => {
@@ -256,7 +283,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
             </div>
 
             {tab === "general" && (
-              <GeneralTab cfg={cfg} patch={patch} patchAdv={patchAdv} nameRef={nameRef} onNameTyped={() => setNameEdited(true)} changeFile={changeFile} secret={{ value: password, setValue: setPassword, stored: stored.password, removed: removePassword, setRemoved: setRemovePassword }} onEdit={() => setTest({ state: "idle" })} unprotected={unprotected} />
+              <GeneralTab cfg={cfg} patch={patch} patchAdv={patchAdv} nameRef={nameRef} onNameTyped={() => setNameEdited(true)} changeFile={changeFile} onUrl={applyUrl} secret={{ value: password, setValue: setPassword, stored: stored.password, removed: removePassword, setRemoved: setRemovePassword }} onEdit={() => setTest({ state: "idle" })} unprotected={unprotected} />
             )}
 
             {tab === "ssh" && (

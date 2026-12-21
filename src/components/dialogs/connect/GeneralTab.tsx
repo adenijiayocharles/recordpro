@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { ConnectionConfig } from "@/lib/api";
 import { Button, TextInput } from "@/components/common/ui";
 import { SecretField, browseFile, num, type SecretState } from "@/components/dialogs/connect/fields";
@@ -16,6 +17,8 @@ interface Props {
   /** The name was typed by hand, so choosing a file no longer renames the source. */
   onNameTyped: () => void;
   changeFile: (path: string) => void;
+  /** Fill the form from a connection URL; returns why it could not, or null. */
+  onUrl: (text: string) => string | null;
   /** The database password. */
   secret: SecretState;
   onEdit: () => void;
@@ -24,7 +27,15 @@ interface Props {
 }
 
 /** General: the name, where the database is, and who connects to it. */
-export function GeneralTab({ cfg, patch, patchAdv, nameRef, onNameTyped, changeFile, secret, onEdit, unprotected }: Props) {
+export function GeneralTab({ cfg, patch, patchAdv, nameRef, onNameTyped, changeFile, onUrl, secret, onEdit, unprotected }: Props) {
+  const [url, setUrl] = useState("");
+  const [urlProblem, setUrlProblem] = useState<string | null>(null);
+  // The URL holds the password, so it is cleared as soon as it has filled the form.
+  const fillFromUrl = (text: string) => {
+    const problem = onUrl(text);
+    setUrlProblem(problem);
+    setUrl(problem ? text : "");
+  };
   const server = cfg.driver !== "sqlite";
   const mongo = cfg.driver === "mongodb";
   const redis = cfg.driver === "redis";
@@ -72,6 +83,45 @@ export function GeneralTab({ cfg, patch, patchAdv, nameRef, onNameTyped, changeF
           </div>
         ) : (
           <>
+            <div className="field">
+              <label htmlFor="conn-url">Connection URL</label>
+              <div className="file-row">
+                <TextInput
+                  id="conn-url"
+                  type="text"
+                  className="mono"
+                  value={url}
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder="Paste postgres://user:password@host:5432/db?sslmode=require"
+                  aria-invalid={urlProblem ? true : undefined}
+                  onChange={(e) => {
+                    setUrl(e.target.value);
+                    setUrlProblem(null);
+                  }}
+                  onPaste={(e) => {
+                    const text = e.clipboardData.getData("text");
+                    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(text.trim())) return;
+                    e.preventDefault();
+                    fillFromUrl(text);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      fillFromUrl(url);
+                    }
+                  }}
+                />
+                <Button type="button" disabled={!url.trim()} onClick={() => fillFromUrl(url)}>
+                  Fill in
+                </Button>
+              </div>
+              {urlProblem && (
+                <span className="field-note field-error" role="alert">
+                  {urlProblem}
+                </span>
+              )}
+            </div>
             <div className="field-grid">
               <label className="field grow">
                 Host
