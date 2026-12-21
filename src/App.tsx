@@ -495,6 +495,7 @@ export default function App() {
       </div>
       <StatusBar
         conn={activeConn}
+        tab={activeTab}
         status={status}
         onInstallUpdate={() => setUpdateAsk(true)}
         onUpdateProblem={() => {

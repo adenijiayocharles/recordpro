@@ -1,8 +1,11 @@
-import type { Conn, Status } from "@/lib/types";
+import type { Conn, Status, Tab } from "@/lib/types";
+import { scopeOf } from "@/lib/app/scope";
 import { useUpdate } from "@/lib/app/updater";
 
 interface Props {
   conn: Conn | null;
+  /** The open tab, so the bar can name the database it works in. */
+  tab?: Tab | null;
   status: Status;
   /** The user clicked "Update available". */
   onInstallUpdate: () => void;
@@ -10,14 +13,16 @@ interface Props {
   onUpdateProblem: () => void;
 }
 
-export function StatusBar({ conn, status, onInstallUpdate, onUpdateProblem }: Props) {
+export function StatusBar({ conn, tab, status, onInstallUpdate, onUpdateProblem }: Props) {
   const update = useUpdate();
+  const scope = scopeOf(conn, tab);
   return (
     <footer className="statusbar">
       {conn ? (
         <span className="status-item">
           <span className="dot dot-ok small" />
           Connected · {conn.config.name}
+          {scope && <> · <strong className="status-scope">{scope}</strong></>}
         </span>
       ) : (
         <span className="status-item">Not connected</span>
