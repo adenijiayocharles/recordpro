@@ -2004,6 +2004,7 @@ table.st td.from { color: var(--k-7aa2f7); }
 .st-code { display: block; padding: 10px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; font: 12px/1.6 "JetBrains Mono", ui-monospace, monospace; white-space: pre-wrap; user-select: text; }
 .toolbar .toolbar-gap { flex: 1 1 16px; }
 .btn.primary-lite { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.btn.primary-lite:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1); }
 
 /* Schema diagram, as in the design */
 .diagram { position: relative; flex: 1; min-height: 0; display: flex; }
