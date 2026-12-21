@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RowEdit, Value } from "@/lib/api";
-import { addInsert, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, setDeleted, toggleDelete } from "@/lib/db/edits";
+import { addInsert, addInsertValues, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, setDeleted, toggleDelete } from "@/lib/db/edits";
 
 const key = (id: string): Value[] => [{ column: "id", value: id }];
 
@@ -60,5 +60,12 @@ describe("row edits", () => {
     expect(cellText(null)).toBeNull();
     expect(cellText(5)).toBe("5");
     expect(cellText(true)).toBe("true");
+  });
+});
+
+describe("new rows with values", () => {
+  it("adds a row that already has its values, after existing edits", () => {
+    const e = addInsertValues(addInsert([]), [{ column: "name", value: "ann" }, { column: "note", value: null }]);
+    expect(insertsOf(e)).toEqual([{ kind: "insert", values: [] }, { kind: "insert", values: [{ column: "name", value: "ann" }, { column: "note", value: null }] }]);
   });
 });
