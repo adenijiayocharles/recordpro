@@ -1,0 +1,253 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tokio::sync::RwLock;
+use tokio::task::JoinHandle;
+
+use crate::connection::config::{ConnectionConfig, Driver};
+use crate::db::{self, Db};
+use crate::error::{AppError, AppResult};
+use crate::storage::history::History;
+use crate::storage::secrets::SecretStore;
+use crate::storage::store::ConnectionStore;
+use crate::connection::tunnel::{self, Tunnel};
+
+/// Everything the commands share.
+pub struct AppState {
+    pub dir: PathBuf,
+    pub store: ConnectionStore,
+    pub secrets: Arc<dyn SecretStore>,
+    pub history: History,
+    pub conns: Connections,
+}
+
+/// A connected data source: the pool, and the things that must live as long as
+/// it does (the SSH tunnel, the keep-alive task).
+pub struct OpenConn {
+    pub db: Db,
+    pub config: ConnectionConfig,
+    _tunnel: Option<Tunnel>,
+    keepalive: Option<JoinHandle<()>>,
+}
+
+impl OpenConn {
+    /// A connection with no tunnel and no keep-alive, for built-in data.
+    pub fn new(db: Db, config: ConnectionConfig) -> Self {
+        Self {
+            db,
+            config,
+            _tunnel: None,
+            keepalive: None,
+        }
+    }
+}
+
+impl Drop for OpenConn {
+    fn drop(&mut self) {
+        if let Some(task) = &self.keepalive {
+            task.abort();
+        }
+    }
+}
+
+const KEEPALIVE_EVERY: Duration = Duration::from_secs(30);
+
+/// Connect to a data source, opening its SSH tunnel first when it has one.
+pub async fn open(
+    config: &ConnectionConfig,
+    password: Option<&str>,
+    ssh_secret: Option<&str>,
+    askpass_dir: &Path,
+) -> AppResult<OpenConn> {
+    config.validate().map_err(AppError::Invalid)?;
+    if config.is_unprotected_remote() && !config.advanced.allow_insecure {
+        let (kind, risk) = match config.driver {
+            Driver::Mysql => ("MySQL", "the password could be intercepted"),
+            Driver::Postgres => (
+                "PostgreSQL",
+                "everything sent, data included, could be read",
+            ),
+            Driver::Redis => (
+                "Redis",
+                "the password and everything sent, data included, could be read",
+            ),
+            _ => ("MongoDB", "everything sent, data included, could be read"),
+        };
+        return Err(AppError::Invalid(format!(
+            "{} is a remote {kind} server and this connection is not encrypted, so {risk}. \
+             Turn on SSL (verify-ca or verify-full) or an SSH tunnel, or tick \"I accept this risk\" in the data source settings.",
+            config.host
+        )));
+    }
+    let timeout = Duration::from_secs(config.advanced.connect_timeout_secs.max(1));
+
+    let mut tunnel = None;
+    let mut port = None;
+    if config.ssh.enabled {
+        let t = tunnel::open(
+            &config.ssh,
+            &config.host,
+            config.port,
+            ssh_secret,
+            askpass_dir,
+            timeout.as_secs(),
+        )
+        .await?;
+        port = Some(t.local_port);
+        tunnel = Some(t);
+    }
+
+    let db = match config.driver {
+        Driver::Sqlite => {
+            let file = config.file.as_deref().unwrap_or_default();
+            Db::Sqlite(
+                db::drivers::sqlite::open_file(
+                    &tunnel::expand_home(file),
+                    config.advanced.read_only,
+                    timeout,
+                    config.advanced.reconnect,
+                )
+                .await?,
+            )
+        }
+        Driver::Postgres => Db::Postgres(db::drivers::postgres::connect(config, password, port).await?),
+        Driver::Mysql => Db::MySql(db::drivers::mysql::connect(config, password, port).await?),
+        Driver::Mongodb => Db::Mongo(db::drivers::mongo::connect(config, password, port).await?),
+        Driver::Redis => Db::Redis(std::sync::Arc::new(
+            db::drivers::redisdb::connect(config, password, port).await?,
+        )),
+    };
+
+    let keepalive = config.advanced.keep_alive.then(|| {
+        let db = db.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(KEEPALIVE_EVERY).await;
+                let _ = db.ping().await;
+            }
+        })
+    });
+    Ok(OpenConn {
+        db,
+        config: config.clone(),
+        _tunnel: tunnel,
+        keepalive,
+    })
+}
+
+/// What "Test connection" reports.
+pub struct TestOutcome {
+    pub version: String,
+    pub millis: u128,
+}
+
+pub async fn test(
+    config: &ConnectionConfig,
+    password: Option<&str>,
+    ssh_secret: Option<&str>,
+    askpass_dir: &Path,
+) -> AppResult<TestOutcome> {
+    let started = Instant::now();
+    // A test only checks that the server can be reached and logged in to, so
+    // the user's "Session setup SQL" is left out: it may be slow, or fail
+    // for reasons that have nothing to do with the connection.
+    let mut config = config.clone();
+    config.advanced.on_connect.clear();
+    let conn = open(&config, password, ssh_secret, askpass_dir).await?;
+    let version = conn.db.version().await?;
+    let millis = started.elapsed().as_millis();
+    conn.db.close().await;
+    Ok(TestOutcome { version, millis })
+}
+
+/// Open connections by id.
+type SessionMap = HashMap<(String, String), Arc<tokio::sync::Mutex<db::Session>>>;
+
+#[derive(Default)]
+pub struct Connections {
+    map: RwLock<HashMap<String, Arc<OpenConn>>>,
+    /// Pinned console sessions by (connection id, console id). One query runs
+    /// per session at a time.
+    sessions: tokio::sync::Mutex<SessionMap>,
+    /// The server's id for each session's connection, kept apart from the
+    /// session itself so a running query (which holds the session) can be stopped.
+    backends: tokio::sync::Mutex<HashMap<(String, String), i64>>,
+}
+
+impl Connections {
+    /// Register a connection, replacing (and closing) any earlier one with the same id.
+    pub async fn insert(&self, id: String, conn: OpenConn) {
+        self.sessions.lock().await.retain(|(c, _), _| c != &id);
+        self.backends.lock().await.retain(|(c, _), _| c != &id);
+        let previous = self.map.write().await.insert(id, Arc::new(conn));
+        if let Some(old) = previous {
+            old.db.close().await;
+        }
+    }
+
+    /// The pinned session for a console, opened on first use.
+    pub async fn session(
+        &self,
+        id: &str,
+        console: &str,
+    ) -> AppResult<Arc<tokio::sync::Mutex<db::Session>>> {
+        let conn = self.get(id).await?;
+        let mut sessions = self.sessions.lock().await;
+        let key = (id.to_string(), console.to_string());
+        if let Some(s) = sessions.get(&key) {
+            return Ok(s.clone());
+        }
+        let mut session = conn.db.open_session().await?;
+        if let Some(backend) = session.backend_id().await {
+            self.backends.lock().await.insert(key.clone(), backend);
+        }
+        let s = Arc::new(tokio::sync::Mutex::new(session));
+        sessions.insert(key, s.clone());
+        Ok(s)
+    }
+
+    /// Drop a console's session (closing its connection and so any open transaction).
+    pub async fn end_session(&self, id: &str, console: &str) {
+        let key = (id.to_string(), console.to_string());
+        self.sessions.lock().await.remove(&key);
+        self.backends.lock().await.remove(&key);
+    }
+
+    /// Stop the statement a console is running, if the server can. The session
+    /// stays open. Returns whether a stop was asked for.
+    pub async fn cancel(&self, id: &str, console: &str) -> AppResult<bool> {
+        let key = (id.to_string(), console.to_string());
+        let backend = self.backends.lock().await.get(&key).copied();
+        match backend {
+            Some(b) => {
+                self.get(id).await?.db.cancel(b).await?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    pub async fn get(&self, id: &str) -> AppResult<Arc<OpenConn>> {
+        self.map
+            .read()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or_else(|| AppError::UnknownConnection(id.to_string()))
+    }
+
+    pub async fn remove(&self, id: &str) {
+        self.sessions.lock().await.retain(|(conn, _), _| conn != id);
+        self.backends.lock().await.retain(|(conn, _), _| conn != id);
+        let conn = self.map.write().await.remove(id);
+        if let Some(conn) = conn {
+            conn.db.close().await;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/connection/state.rs"]
+mod tests;

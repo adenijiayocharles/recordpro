@@ -1,4 +1,4 @@
-import type { ConnectionConfig, Schema } from "./api";
+import type { ConnectionConfig, Schema } from "@/lib/api";
 
 /** A connected data source. `id` is the handle the Rust side knows it by. */
 export interface Conn {
@@ -10,9 +10,15 @@ export interface Conn {
   schema: Schema;
 }
 
+export type TableViewMode = "data" | "structure" | "ddl";
+
 export type Tab =
-  | { key: string; kind: "table"; connId: string; schema: string; table: string; title: string }
+  | { key: string; kind: "table"; connId: string; schema: string; table: string; title: string; view: TableViewMode }
+  | { key: string; kind: "diagram"; connId: string; schema: string; focus?: string; title: string }
   | { key: string; kind: "console"; connId: string; title: string; initialSql: string; autoRun?: boolean }
+  | { key: string; kind: "compare"; title: string; left?: { connId: string; schema: string; table: string } }
+  | { key: string; kind: "collection"; connId: string; database: string; collection: string; title: string }
+  | { key: string; kind: "redis"; connId: string; db: number; pattern: string; title: string }
   | { key: string; kind: "history"; title: string };
 
 export interface Status {
@@ -27,4 +33,4 @@ export function connDetail(c: ConnectionConfig, sample = false): string {
   return `${c.host}:${c.port}${c.database ? "/" + c.database : ""}`;
 }
 
-export const DRIVER_LABEL = { sqlite: "SQLite", postgres: "PostgreSQL", mysql: "MySQL" } as const;
+export const DRIVER_LABEL = { sqlite: "SQLite", postgres: "PostgreSQL", mysql: "MySQL", mongodb: "MongoDB", redis: "Redis" } as const;

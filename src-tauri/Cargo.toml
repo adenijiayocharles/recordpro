@@ -18,18 +18,20 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+zeroize = { version = "1.9", features = ["serde"] }
 tauri = { version = "2", features = [] }
-tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["mysql", "mysql-rsa", "postgres", "runtime-tokio", "sqlite", "tls-rustls-ring-native-roots"] }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "sync", "macros", "process", "time", "net", "io-util"] }
 thiserror = "2.0.21"
 tauri-plugin-dialog = "2.9.0"
 uuid = { version = "1.29.3", features = ["v4"] }
 futures-util = "0.3.34"
-chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 keyring = "4.2.0"
+csv = "1.4.0"
+mongodb = { version = "3.11.0", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver"] }
+redis = { version = "1.8.5", default-features = false, features = ["tokio-comp", "tls-rustls", "tls-rustls-webpki-roots"] }
 
 # Keep target/ small: line tables only for our code, no debug info for dependencies.
 [profile.dev]

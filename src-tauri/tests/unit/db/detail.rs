@@ -1,0 +1,157 @@
+use super::*;
+
+#[test]
+fn only_a_final_semicolon_is_allowed() {
+    for ok in [
+        "SELECT 1",
+        "SELECT 1;",
+        "SELECT 1 ;\n  ",
+        "/* c */ SELECT 'a'",
+    ] {
+        assert!(is_single_statement(ok), "{ok}");
+    }
+    for sql in [
+        "SELECT 1; DROP TABLE t",
+        "SELECT 1;SELECT 2;",
+        "SELECT 1; -- x\n DELETE FROM t",
+        "SELECT ';'",
+        // Writes that only one database's quoting rules reveal.
+        r"SELECT 'a\'; COMMIT; DELETE FROM t; --'",
+        "SELECT 1 # '\n; COMMIT; DELETE FROM t",
+        "SELECT 1 /* /* */ ' */ ; COMMIT; DELETE FROM t; --'",
+    ] {
+        assert!(!is_single_statement(sql), "{sql}");
+    }
+}
+
+#[test]
+fn destructive_statements_are_noticed() {
+    for sql in [
+        "DROP TABLE t",
+        "  drop schema s cascade",
+        "TRUNCATE t",
+        "DELETE FROM t",
+        "update t set a = 1",
+        "SELECT 1; DELETE FROM t",
+        "-- tidy\nDROP INDEX i",
+    ] {
+        assert!(destructive_reason(sql).is_some(), "{sql}");
+    }
+    for sql in [
+        "SELECT * FROM t",
+        "DELETE FROM t WHERE id = 1",
+        "update t set a = 1 where b = 2",
+        "INSERT INTO t VALUES (1)",
+        "CREATE TABLE t (a int)",
+        "ALTER TABLE t ADD COLUMN b int",
+        "",
+    ] {
+        assert_eq!(destructive_reason(sql), None, "{sql}");
+    }
+}
+
+#[test]
+fn a_read_only_source_runs_only_reads() {
+    for ok in [
+        "SELECT * FROM t",
+        "select 1;",
+        "(SELECT 1) UNION (SELECT 2)",
+        "VALUES (1)",
+        "TABLE t",
+        "SHOW TABLES",
+        "DESCRIBE t",
+        "EXPLAIN SELECT 1",
+        "WITH a AS (SELECT 1) SELECT * FROM a",
+        "-- note\nSELECT 1",
+    ] {
+        assert_eq!(read_only_violation(ok), None, "{ok}");
+    }
+    for bad in [
+        // The ways a console can switch writes back on.
+        "SET default_transaction_read_only = off",
+        "SET SESSION TRANSACTION READ WRITE",
+        "BEGIN READ WRITE",
+        "START TRANSACTION READ WRITE",
+        "SET TRANSACTION READ WRITE",
+        "RESET default_transaction_read_only",
+        // Writes and things that look like reads.
+        "INSERT INTO t VALUES (1)",
+        "UPDATE t SET a = 1",
+        "DELETE FROM t",
+        "DROP TABLE t",
+        "TRUNCATE t",
+        "CALL p()",
+        "COPY t TO '/tmp/x'",
+        "SELECT * INTO newt FROM t",
+        "SELECT 1 INTO OUTFILE '/tmp/x'",
+        "EXPLAIN ANALYZE SELECT 1",
+        "EXPLAIN (ANALYZE) DELETE FROM t",
+        "EXPLAIN DELETE FROM t",
+        "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
+        // Comment tricks that the two databases read differently.
+        "/*!50000 DROP TABLE t */",
+        "/*!50000 SELECT 1 */ ; DROP TABLE t",
+        "/* /* */ DROP TABLE t */ SELECT 1",
+        "/* hi */ SELECT 1",
+        // Functions that reach outside the tables.
+        "SELECT set_config('default_transaction_read_only', 'off', false)",
+        "SELECT \"set_config\"('x', 'y', false)",
+        "SELECT U&\"set\\005fconfig\"('x', 'y', false)",
+        "SELECT dblink_exec('host=x', 'DROP TABLE t')",
+        "SELECT pg_terminate_backend(1)",
+        "SELECT LOAD_FILE('/etc/passwd')",
+        "SELECT pg_read_file('/etc/passwd')",
+        "SELECT lo_import('/etc/passwd')",
+        "SELECT dblink_connect('x')",
+        "SELECT query_to_xml('DELETE FROM t', true, false, '')",
+        "SELECT pg_create_logical_replication_slot('a', 'b')",
+        "SELECT 1; DROP TABLE t",
+        "SELECT 1; SET default_transaction_read_only = off",
+        "",
+    ] {
+        assert!(read_only_violation(bad).is_some(), "{bad:?} was allowed");
+    }
+}
+
+#[test]
+fn leading_keyword_skips_comments_and_parens() {
+    assert_eq!(leading_keyword("  select 1"), "SELECT");
+    assert_eq!(leading_keyword("-- hi\n/* x */ (SELECT 1)"), "SELECT");
+    assert_eq!(leading_keyword("delete from t"), "DELETE");
+    assert_eq!(leading_keyword(""), "");
+}
+
+#[test]
+fn analyze_is_only_for_plain_selects() {
+    assert!(is_safe_to_analyze("SELECT * FROM t"));
+    assert!(is_safe_to_analyze("(select 1);"));
+    assert!(is_safe_to_analyze("VALUES (1)"));
+    for sql in [
+        "UPDATE t SET a = 1",
+        "DELETE FROM t",
+        "INSERT INTO t VALUES (1)",
+        "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x",
+        "SELECT 1; DELETE FROM t",
+        "CREATE TABLE x AS SELECT 1",
+        "EXPLAIN SELECT 1",
+    ] {
+        assert!(!is_safe_to_analyze(sql), "{sql}");
+    }
+}
+
+#[test]
+fn only_a_single_plain_read_can_be_paged() {
+    assert!(can_page("SELECT * FROM t ORDER BY id;"));
+    for sql in [
+        "DELETE FROM t RETURNING *",
+        "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x",
+        "SELECT 1; DELETE FROM t",
+        "UPDATE t SET a = 1",
+        // Second statements that only some databases' quoting rules reveal.
+        r"SELECT 'a\'; DELETE FROM t; --'",
+        "SELECT 1 # '\n; DELETE FROM t",
+        "SELECT 1 /* /* */ ' */ ; DELETE FROM t; --'",
+    ] {
+        assert!(!can_page(sql), "{sql}");
+    }
+}

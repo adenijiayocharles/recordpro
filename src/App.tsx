@@ -1,35 +1,90 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ConfirmDialog } from "./components/ConfirmDialog";
-import { ConnectDialog } from "./components/ConnectDialog";
-import { ConsoleView } from "./components/ConsoleView";
-import { Explorer } from "./components/Explorer";
-import { Header } from "./components/Header";
-import { HistoryView } from "./components/HistoryView";
-import { Icon, PATHS } from "./components/Icon";
-import { StatusBar } from "./components/StatusBar";
-import { TableView } from "./components/TableView";
-import { ToolRail } from "./components/ToolRail";
-import { Welcome } from "./components/Welcome";
-import { api, blankConfig, errorMessage, type ConnectionConfig, type HistoryEntry, type Opened, type Secrets } from "./lib/api";
-import type { Conn, Status, Tab } from "./lib/types";
+import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
+import { ConnectDialog } from "@/components/dialogs/ConnectDialog";
+import { SearchDialog } from "@/components/dialogs/SearchDialog";
+import type { Target } from "@/lib/app/search";
+import { SettingsDialog } from "@/components/dialogs/SettingsDialog";
+import { useSettings } from "@/lib/app/settings";
+import { markProduction, setProductionAsker } from "@/lib/app/production";
+import { ExportDialog, type ExportSource } from "@/components/dialogs/ExportDialog";
+import { Explorer } from "@/components/layout/Explorer";
+import { Header } from "@/components/layout/Header";
+import { Icon, PATHS } from "@/components/common/Icon";
+import { StatusBar } from "@/components/layout/StatusBar";
+import { ToolRail } from "@/components/layout/ToolRail";
+import { defaultSchema } from "@/lib/db/defaultSchema";
+import { Welcome } from "@/components/layout/Welcome";
+import { api, blankConfig, errorMessage, type ConnectionConfig, type HistoryEntry, type Opened, type Secrets } from "@/lib/api";
+import type { Conn, Status } from "@/lib/types";
+import { Button } from "@/components/common/ui";
+import { TabStrip } from "@/components/layout/TabStrip";
+import { TabPages } from "@/components/layout/TabPages";
+import { useTabs } from "@/lib/hooks/useTabs";
+import { useGlobalErrors } from "@/lib/hooks/useGlobalErrors";
+import { useShortcuts } from "@/lib/hooks/useShortcuts";
 
-const HISTORY_TAB: Tab = { key: "history", kind: "history", title: "History" };
+const ImportDialog = lazy(() => import("@/components/dialogs/ImportDialog").then((m) => ({ default: m.ImportDialog })));
 
 export default function App() {
   const [saved, setSaved] = useState<ConnectionConfig[]>([]);
   const [conns, setConns] = useState<Conn[]>([]);
-  const [tabs, setTabs] = useState<Tab[]>([]);
-  const [activeKey, setActiveKey] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ editing: ConnectionConfig | null } | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const { historyDays } = useSettings();
+
+  // Trim old history to the chosen length at start and whenever the choice changes.
+  useEffect(() => {
+    void api.historyKeep(historyDays).catch(() => {});
+  }, [historyDays]);
+
   const [removing, setRemoving] = useState<ConnectionConfig | null>(null);
+  const [importing, setImporting] = useState<{ conn: Conn; schema: string; table: string } | null>(null);
+  const [importTick, setImportTick] = useState(0);
+  const [exporting, setExporting] = useState<{ conn: Conn; source: ExportSource } | null>(null);
   const [status, setStatus] = useState<Status>({});
+  const {
+    tabs,
+    activeKey,
+    activeTab,
+    activeConnId,
+    setActiveKey,
+    setTableView,
+    openTable,
+    openDiagram,
+    openCollection,
+    openRedis,
+    openCompare,
+    openConsole,
+    openHistory,
+    closeTabs,
+    pendingClose,
+    cancelClose,
+    confirmClose,
+    setTxn,
+    dropConnTabs,
+  } = useTabs(() => setStatus({}));
+  useShortcuts({ search: () => setSearchOpen(true), settings: () => setSettingsOpen(true), history: openHistory });
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useGlobalErrors(setNotice);
+
   const [connecting, setConnecting] = useState<Set<string>>(new Set());
   const [canRun, setCanRun] = useState(false);
   const runRef = useRef<(() => void) | null>(null);
-  const consoles = useRef(0);
+  /** A write waiting for a yes on a production data source. */
+  const [prodAsk, setProdAsk] = useState<{ what: string; answer: (yes: boolean) => void } | null>(null);
+
+  // Tell the write guard which sources are production, and give it a way to ask.
+  useEffect(() => {
+    conns.forEach((c) => markProduction(c.id, c.config.advanced.production));
+  }, [conns]);
+  useEffect(() => {
+    setProductionAsker((what) => new Promise<boolean>((resolve) => setProdAsk({ what, answer: resolve })));
+    return () => setProductionAsker(null);
+  }, []);
 
   useEffect(() => {
     api.listConnections().then(setSaved).catch((e) => setNotice(`Could not read your saved data sources: ${errorMessage(e)}`));
@@ -40,9 +95,11 @@ export default function App() {
     setCanRun(fn !== null);
   }, []);
 
-  const activeTab = tabs.find((t) => t.key === activeKey) ?? null;
-  const tabConnId = activeTab && activeTab.kind !== "history" ? activeTab.connId : null;
-  const activeConn = conns.find((c) => c.id === tabConnId) ?? conns[conns.length - 1] ?? null;
+  const activeConn = conns.find((c) => c.id === activeConnId) ?? conns[conns.length - 1] ?? null;
+  // Consoles, diagrams and compare are SQL tools.
+  const isSql = (c: Conn) => c.config.driver !== "mongodb" && c.config.driver !== "redis";
+  const sqlConns = conns.filter(isSql);
+  const sqlConn = activeConn && isSql(activeConn) ? activeConn : null;
 
   const toConn = (opened: Opened, config: ConnectionConfig, sample = false): Conn => ({
     id: opened.id,
@@ -52,9 +109,14 @@ export default function App() {
     schema: opened.schema,
   });
 
+  // Ids being connected right now. A second request for the same source (a double click, a search
+  // result chosen twice) must not open a second connection while the first is still starting.
+  const connectingNow = useRef(new Set<string>());
   const connectConfig = async (config: ConnectionConfig): Promise<Conn | null> => {
     const existing = conns.find((c) => c.id === config.id);
     if (existing) return existing;
+    if (connectingNow.current.has(config.id)) return null;
+    connectingNow.current.add(config.id);
     setConnecting((s) => new Set(s).add(config.id));
     setNotice(null);
     try {
@@ -65,6 +127,7 @@ export default function App() {
       setNotice(`Could not connect to ${config.name}: ${errorMessage(e)}`);
       return null;
     } finally {
+      connectingNow.current.delete(config.id);
       setConnecting((s) => {
         const next = new Set(s);
         next.delete(config.id);
@@ -119,48 +182,9 @@ export default function App() {
       await connectConfig(config);
     });
 
-  // ---- tabs ----
-
-  const openTab = useCallback((tab: Tab) => {
-    setTabs((ts) => (ts.some((t) => t.key === tab.key) ? ts : [...ts, tab]));
-    setActiveKey(tab.key);
-  }, []);
-
-  const openTable = (conn: Conn, schema: string, table: string) =>
-    openTab({ key: `${conn.id}/${schema}/${table}`, kind: "table", connId: conn.id, schema, table, title: table });
-
-  const openConsole = (conn: Conn, sql: string, run: boolean) => {
-    consoles.current += 1;
-    openTab({
-      key: `console:${consoles.current}`,
-      kind: "console",
-      connId: conn.id,
-      title: consoles.current === 1 ? "console" : `console ${consoles.current}`,
-      initialSql: sql,
-      autoRun: run,
-    });
-  };
-
-  const openHistory = () => openTab(HISTORY_TAB);
-
-  const closeTab = (key: string) => {
-    const index = tabs.findIndex((t) => t.key === key);
-    const rest = tabs.filter((t) => t.key !== key);
-    setTabs(rest);
-    if (activeKey === key) {
-      setActiveKey(rest.length ? rest[Math.min(index, rest.length - 1)].key : null);
-      setStatus({});
-    }
-  };
-
   const dropConn = (id: string) => {
-    const rest = tabs.filter((t) => t.kind === "history" || t.connId !== id);
     setConns((cs) => cs.filter((c) => c.id !== id));
-    setTabs(rest);
-    if (activeTab && activeTab.kind !== "history" && activeTab.connId === id) {
-      setActiveKey(rest.length ? rest[rest.length - 1].key : null);
-      setStatus({});
-    }
+    dropConnTabs(id);
   };
 
   // ---- data sources ----
@@ -189,7 +213,7 @@ export default function App() {
       const conn = toConn(await api.connect(stored.id), stored);
       setConns((cs) => [...cs.filter((c) => c.id !== conn.id), conn]);
       setDialog(null);
-      if (!was) openConsole(conn, "", false);
+      if (!was && stored.driver !== "mongodb" && stored.driver !== "redis") openConsole(conn, "", false);
       return { id: stored.id, error: null };
     } catch (e) {
       return { id: stored.id, error: errorMessage(e) };
@@ -212,12 +236,69 @@ export default function App() {
     if (conn) openConsole(conn, entry.sql, run);
   };
 
+  const closeEl = pendingClose && (
+    <ConfirmDialog
+      title="Close with an open transaction?"
+      message="A console has changes that are not committed. Closing it rolls them back."
+      confirmLabel="Roll back and close"
+      onCancel={cancelClose}
+      onConfirm={confirmClose}
+    />
+  );
+  /** Open what a search result points at. Shift opens a table on its structure. */
+  const openFromSearch = (t: Target, shift: boolean) => {
+    setSearchOpen(false);
+    if (t.kind === "table" || t.kind === "column") {
+      const conn = conns.find((c) => c.id === t.connId);
+      if (!conn) return;
+      if (conn.config.driver === "mongodb") openCollection(conn, t.schema, t.table);
+      else if (conn.config.driver === "redis") openRedis(conn, t.schema, t.table);
+      else openTable(conn, t.schema, t.table, shift ? "structure" : "data");
+    } else if (t.kind === "file") {
+      const config = saved.find((c) => c.id === t.configId);
+      if (!config) return;
+      const open = conns.find((c) => c.id === config.id);
+      if (open) {
+        const tab = tabs.find((x) => "connId" in x && x.connId === open.id);
+        if (tab) setActiveKey(tab.key);
+        else if (isSql(open)) openConsole(open, "", false);
+      } else void connectConfig(config);
+    } else if (t.id === "settings") setSettingsOpen(true);
+    else if (t.id === "history") openHistory();
+    else if (t.id === "add") setDialog({ editing: null });
+    else if (sqlConn) {
+      if (t.id === "console") openConsole(sqlConn, "", false);
+      else if (t.id === "compare") openCompare(sqlConn);
+      else if (t.id === "diagram") {
+        const s = activeTab?.kind === "table" || activeTab?.kind === "diagram" ? activeTab.schema : defaultSchema(sqlConn.schema)?.name;
+        if (s) openDiagram(sqlConn, s);
+      }
+    }
+  };
+
+  const searchEl = searchOpen && <SearchDialog conns={conns} saved={saved} sqlOpen={sqlConn !== null} onOpen={openFromSearch} onClose={() => setSearchOpen(false)} />;
+  const settingsEl = settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />;
   const dialogEl = dialog && (
     <ConnectDialog
       editing={dialog.editing}
       connected={!!dialog.editing && conns.some((c) => c.id === dialog.editing!.id)}
       onClose={() => setDialog(null)}
       onSave={save}
+    />
+  );
+  const prodEl = prodAsk && (
+    <ConfirmDialog
+      title="Change a production data source?"
+      message={`You are about to ${prodAsk.what} on a data source marked as production.`}
+      confirmLabel="Continue"
+      onCancel={() => {
+        prodAsk.answer(false);
+        setProdAsk(null);
+      }}
+      onConfirm={() => {
+        prodAsk.answer(true);
+        setProdAsk(null);
+      }}
     />
   );
   const confirmEl = removing && (
@@ -229,6 +310,22 @@ export default function App() {
       onCancel={() => setRemoving(null)}
     />
   );
+
+  const importEl = importing && (
+    <Suspense fallback={null}>
+    <ImportDialog
+      conn={importing.conn}
+      schema={importing.schema}
+      table={importing.table}
+      onClose={() => setImporting(null)}
+      onImported={() => {
+        setImportTick((n) => n + 1);
+        void refresh(importing.conn);
+      }}
+    />
+    </Suspense>
+  );
+  const exportEl = exporting && <ExportDialog conn={exporting.conn} source={exporting.source} onClose={() => setExporting(null)} />;
 
   if (conns.length === 0) {
     return (
@@ -242,26 +339,58 @@ export default function App() {
           onOpenSample={openSample}
           onOpenSaved={openSaved}
           onRemove={setRemoving}
+          onSettings={() => setSettingsOpen(true)}
         />
+        {settingsEl}
+        {searchEl}
         {dialogEl}
         {confirmEl}
+{exportEl}
+{importEl}
       </>
     );
   }
 
-  const icon = (t: Tab) => (t.kind === "table" ? PATHS.table : t.kind === "console" ? PATHS.console : PATHS.history);
-
   return (
     <div className="app">
-      <Header conn={activeConn} onRun={activeTab?.kind === "console" && canRun ? () => runRef.current?.() : null} />
+      <Header conn={activeConn} onRun={activeTab?.kind === "console" && canRun ? () => runRef.current?.() : null} onSettings={() => setSettingsOpen(true)} onSearch={() => setSearchOpen(true)} />
+      {settingsEl}
+      {searchEl}
+      {closeEl}
       <div className="workspace">
-        <ToolRail historyActive={activeTab?.kind === "history"} onHistory={openHistory} />
+        <ToolRail
+          historyActive={activeTab?.kind === "history"}
+          onHistory={openHistory}
+          compareActive={activeTab?.kind === "compare"}
+          onCompare={sqlConn ? () => openCompare(sqlConn) : null}
+          diagramActive={activeTab?.kind === "diagram"}
+          onDiagram={
+            sqlConn
+              ? () => {
+                  const s = activeTab?.kind === "table" || activeTab?.kind === "diagram" ? activeTab.schema : defaultSchema(sqlConn.schema)?.name;
+                  if (s) openDiagram(sqlConn, s);
+                }
+              : null
+          }
+        />
         <Explorer
           saved={saved}
           conns={conns}
           connecting={connecting}
-          activeTable={activeTab?.kind === "table" ? { connId: activeTab.connId, schema: activeTab.schema, table: activeTab.table } : null}
+          activeTable={
+            activeTab?.kind === "table"
+              ? { connId: activeTab.connId, schema: activeTab.schema, table: activeTab.table }
+              : activeTab?.kind === "collection"
+                ? { connId: activeTab.connId, schema: activeTab.database, table: activeTab.collection }
+                : null
+          }
+          onOpenCollection={openCollection}
+          onOpenRedis={openRedis}
           onOpenTable={openTable}
+          onOpenDiagram={openDiagram}
+          onCompare={openCompare}
+          onImport={(conn, schema, table) => setImporting({ conn, schema, table })}
+          onExport={(conn, schema, table) => setExporting({ conn, source: { kind: "table", schema, table, columns: conn.schema.schemas.find((s) => s.name === schema)?.tables.find((t) => t.name === table)?.columns.map((c) => c.name) ?? [] } })}
           onOpenConsole={openConsole}
           onConnect={(c) => void connectConfig(c)}
           onDisconnect={disconnect}
@@ -279,74 +408,31 @@ export default function App() {
               </button>
             </div>
           )}
-          {tabs.length > 0 && (
-            <div className="tabstrip" role="tablist" aria-label="Open tabs">
-              {tabs.map((t) => {
-                const active = t.key === activeKey;
-                return (
-                  <div key={t.key} className={"doc-tab" + (active ? " active" : "")}>
-                    <button type="button" role="tab" aria-selected={active} className="doc-tab-main" onClick={() => setActiveKey(t.key)}>
-                      <Icon d={icon(t)} size={13} color="var(--text-3)" />
-                      {t.title}
-                    </button>
-                    <button type="button" className="doc-tab-close" aria-label={`Close ${t.title}`} onClick={() => closeTab(t.key)}>
-                      <Icon d={PATHS.close} size={12} width={2.5} />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          {tabs.map((t) => {
-            const active = t.key === activeKey;
-            if (t.kind === "history") {
-              return (
-                <div key={t.key} className="tab-pane" hidden={!active}>
-                  <HistoryView conns={conns} active={active} onOpen={openFromHistory} />
-                </div>
-              );
-            }
-            const conn = conns.find((c) => c.id === t.connId);
-            if (!conn) return null;
-            if (t.kind === "console") {
-              return (
-                <div key={t.key} className="tab-pane" hidden={!active}>
-                  <ConsoleView
-                    conn={conn}
-                    initialSql={t.initialSql}
-                    autoRun={!!t.autoRun}
-                    active={active}
-                    onSql={noop}
-                    onStatus={setStatus}
-                    onOpenHistory={openHistory}
-                    registerRun={registerRun}
-                  />
-                </div>
-              );
-            }
-            const table = conn.schema.schemas.find((s) => s.name === t.schema)?.tables.find((x) => x.name === t.table);
-            return (
-              <div key={t.key} className="tab-pane" hidden={!active}>
-                {table ? (
-                  <TableView conn={conn} schema={t.schema} table={table} active={active} onStatus={setStatus} />
-                ) : (
-                  <div className="main-empty">
-                    <strong>{t.table} is gone</strong>
-                    <span>It no longer exists in {conn.config.name}. Refresh the explorer or close this tab.</span>
-                  </div>
-                )}
-              </div>
-            );
-          })}
+          <TabStrip tabs={tabs} activeKey={activeKey} onSelect={setActiveKey} onClose={closeTabs} />
+          <TabPages
+            tabs={tabs}
+            activeKey={activeKey}
+            conns={conns}
+            sqlConns={sqlConns}
+            importTick={importTick}
+            onStatus={setStatus}
+            onTableView={setTableView}
+            onOpenConsole={openConsole}
+            onOpenHistory={openHistory}
+            onOpenFromHistory={openFromHistory}
+            onRefresh={(c) => void refresh(c)}
+            onTxn={setTxn}
+            registerRun={registerRun}
+          />
           {!activeTab && (
             <div className="main-empty">
               <Icon d={PATHS.table} size={32} width={1.5} />
-              <strong>Open a table or a console</strong>
-              <span>Pick a table in the Database Explorer, or write SQL in a console.</span>
-              {activeConn && (
-                <button type="button" className="btn" onClick={() => openConsole(activeConn, "", false)}>
+              <strong>{sqlConn || !activeConn ? "Open a table or a console" : activeConn.config.driver === "redis" ? "Open a key group" : "Open a collection"}</strong>
+              <span>{sqlConn || !activeConn ? "Pick a table in the Database Explorer, or write SQL in a console." : activeConn.config.driver === "redis" ? "Pick a key group in the Database Explorer to browse its keys." : "Pick a collection in the Database Explorer."}</span>
+              {sqlConn && (
+                <Button type="button" onClick={() => openConsole(sqlConn, "", false)}>
                   Open query console
-                </button>
+                </Button>
               )}
             </div>
           )}
@@ -355,8 +441,10 @@ export default function App() {
       <StatusBar conn={activeConn} status={status} />
       {dialogEl}
       {confirmEl}
+      {prodEl}
+{exportEl}
+{importEl}
     </div>
   );
 }
 
-const noop = () => undefined;

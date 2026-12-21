@@ -1,0 +1,19 @@
+#!/bin/sh
+# Refuses pushes to main and development. Both take pull requests only.
+# This guards pushes from this machine; it is not server-side protection
+# (GitHub branch protection needs a paid plan for a private repo), and
+# `git push --no-verify` skips it.
+
+protected="refs/heads/main refs/heads/development"
+
+# stdin: <local ref> <local sha> <remote ref> <remote sha>, one line per ref
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+  for p in $protected; do
+    if [ "$remote_ref" = "$p" ]; then
+      echo "Blocked: ${p#refs/heads/} accepts pull requests only. Push a feature branch and open a PR." >&2
+      echo "(main takes PRs from development; development takes PRs from feature branches.)" >&2
+      exit 1
+    fi
+  done
+done
+exit 0

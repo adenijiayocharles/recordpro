@@ -2,7 +2,7 @@
 
 use sqlx::sqlite::SqlitePool;
 
-use super::sqlite;
+use super::drivers::sqlite;
 use crate::error::AppResult;
 
 const STATEMENTS: &[&str] = &[

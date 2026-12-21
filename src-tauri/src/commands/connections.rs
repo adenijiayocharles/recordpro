@@ -1,0 +1,223 @@
+use super::*;
+
+const SAMPLE_ID: &str = "sample";
+
+#[derive(Serialize)]
+pub struct Opened {
+    pub id: String,
+    pub schema: Schema,
+}
+
+#[derive(Serialize)]
+pub struct TestResult {
+    pub version: String,
+    pub millis: u128,
+}
+
+#[derive(Serialize)]
+pub struct TunnelResult {
+    /// For example `localhost:54012 → db.internal:5432`.
+    pub description: String,
+}
+
+// ---- saved data sources ----
+
+#[tauri::command]
+pub async fn list_connections(state: State<'_, AppState>) -> AppResult<Vec<ConnectionConfig>> {
+    state.store.list()
+}
+
+#[tauri::command]
+pub async fn secret_status(id: String, state: State<'_, AppState>) -> AppResult<SecretStatus> {
+    let store = state.secrets.clone();
+    blocking(move || secrets::status(store.as_ref(), &id)).await
+}
+
+/// Save a data source and its secrets. A blank `id` means a new data source.
+/// Returns the saved config, with its id.
+#[tauri::command]
+pub async fn save_connection(
+    mut config: ConnectionConfig,
+    secrets: Secrets,
+    state: State<'_, AppState>,
+) -> AppResult<ConnectionConfig> {
+    config.validate().map_err(AppError::Invalid)?;
+    if config.id.trim().is_empty() {
+        config.id = uuid::Uuid::new_v4().to_string();
+    }
+    let store = state.secrets.clone();
+    let account = config.id.clone();
+    blocking(move || secrets::save(store.as_ref(), &account, &secrets)).await?;
+    state.store.upsert(config.clone())?;
+    Ok(config)
+}
+
+/// Save a SQLite file as a data source, named after the file.
+#[tauri::command]
+pub async fn add_sqlite_file(
+    path: String,
+    state: State<'_, AppState>,
+) -> AppResult<ConnectionConfig> {
+    let name = std::path::Path::new(&path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.clone());
+    let config = ConnectionConfig::sqlite(uuid::Uuid::new_v4().to_string(), name, path);
+    config.validate().map_err(AppError::Invalid)?;
+    state.store.upsert(config.clone())?;
+    Ok(config)
+}
+
+#[tauri::command]
+pub async fn remove_connection(id: String, state: State<'_, AppState>) -> AppResult<()> {
+    state.conns.remove(&id).await;
+    let store = state.secrets.clone();
+    let account = id.clone();
+    blocking(move || secrets::remove_all(store.as_ref(), &account)).await?;
+    state.store.remove(&id)
+}
+
+// ---- trying settings out ----
+
+#[tauri::command]
+pub async fn test_connection(
+    config: ConnectionConfig,
+    secrets: Secrets,
+    state: State<'_, AppState>,
+) -> AppResult<TestResult> {
+    let (password, ssh) = {
+        let store = state.secrets.clone();
+        let (account, given) = (config.id.clone(), secrets);
+        blocking(move || secrets::resolve(store.as_ref(), &account, &given)).await?
+    };
+    let outcome = state::test(
+        &config,
+        secrets::exposed(&password),
+        secrets::exposed(&ssh),
+        &state.dir,
+    )
+    .await?;
+    Ok(TestResult {
+        version: outcome.version,
+        millis: outcome.millis,
+    })
+}
+
+/// Open the SSH tunnel alone, report where it goes, and close it again.
+#[tauri::command]
+pub async fn test_tunnel(
+    config: ConnectionConfig,
+    secrets: Secrets,
+    state: State<'_, AppState>,
+) -> AppResult<TunnelResult> {
+    if !config.ssh.enabled {
+        return Err(AppError::Invalid("Turn on the SSH tunnel first".into()));
+    }
+    if config.host.trim().is_empty() || config.port == 0 {
+        return Err(AppError::Invalid(
+            "Fill in the host and port on the General tab first".into(),
+        ));
+    }
+    let (_, ssh) = {
+        let store = state.secrets.clone();
+        let (account, given) = (config.id.clone(), secrets);
+        blocking(move || secrets::resolve(store.as_ref(), &account, &given)).await?
+    };
+    let t = tunnel::open(
+        &config.ssh,
+        &config.host,
+        config.port,
+        secrets::exposed(&ssh),
+        &state.dir,
+        config.advanced.connect_timeout_secs.max(1),
+    )
+    .await?;
+    Ok(TunnelResult {
+        description: format!(
+            "localhost:{} → {}:{}",
+            t.local_port, config.host, config.port
+        ),
+    })
+}
+
+// ---- connected data sources ----
+
+#[tauri::command]
+pub async fn connect(id: String, state: State<'_, AppState>) -> AppResult<Opened> {
+    let config = state.store.get(&id)?;
+    let (password, ssh) = {
+        let store = state.secrets.clone();
+        let account = id.clone();
+        blocking(move || secrets::resolve(store.as_ref(), &account, &Secrets::default())).await?
+    };
+    let conn = state::open(
+        &config,
+        secrets::exposed(&password),
+        secrets::exposed(&ssh),
+        &state.dir,
+    )
+    .await?;
+    let schema = match conn.db.schema().await {
+        Ok(schema) => schema,
+        Err(e) => {
+            conn.db.close().await;
+            return Err(e);
+        }
+    };
+    state.conns.insert(id.clone(), conn).await;
+    Ok(Opened { id, schema })
+}
+
+#[tauri::command]
+pub async fn open_sample(state: State<'_, AppState>) -> AppResult<Opened> {
+    let config = ConnectionConfig::sqlite(SAMPLE_ID.into(), "sample".into(), String::new());
+    let conn = OpenConn::new(Db::Sqlite(sample::open().await?), config);
+    let schema = conn.db.schema().await?;
+    state.conns.insert(SAMPLE_ID.into(), conn).await;
+    Ok(Opened {
+        id: SAMPLE_ID.into(),
+        schema,
+    })
+}
+
+#[tauri::command]
+pub async fn disconnect(id: String, state: State<'_, AppState>) -> AppResult<()> {
+    state.conns.remove(&id).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_schema(id: String, state: State<'_, AppState>) -> AppResult<Schema> {
+    state.conns.get(&id).await?.db.schema().await
+}
+
+// Tauri passes each argument by name, so the command cannot take a struct instead.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn table_page(
+    id: String,
+    schema: String,
+    table: String,
+    sort: Option<Sort>,
+    offset: i64,
+    limit: i64,
+    known_total: Option<i64>,
+    filter: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<Page> {
+    state
+        .conns
+        .get(&id)
+        .await?
+        .db
+        .page(
+            &schema,
+            &table,
+            sort.as_ref(),
+            offset,
+            limit,
+            known_total,
+            filter.as_deref(),
+        )
+        .await
+}

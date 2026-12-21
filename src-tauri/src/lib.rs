@@ -1,12 +1,9 @@
 mod commands;
-mod config;
+mod connection;
 mod db;
 mod error;
-mod history;
-mod secrets;
-mod state;
-mod store;
-mod tunnel;
+mod storage;
+mod transfer;
 
 use std::sync::Arc;
 
@@ -15,40 +12,85 @@ use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
-            let history = tauri::async_runtime::block_on(history::History::open(
+            let history = tauri::async_runtime::block_on(storage::history::History::open(
                 &dir.join("history.sqlite"),
             ))?;
-            app.manage(state::AppState {
-                store: store::ConnectionStore::new(dir.join("connections.json")),
-                secrets: Arc::new(secrets::Keychain),
+            app.manage(connection::state::AppState {
+                store: storage::store::ConnectionStore::new(dir.join("connections.json")),
+                secrets: Arc::new(storage::secrets::Keychain),
                 history,
-                conns: state::Connections::default(),
+                conns: connection::state::Connections::default(),
                 dir,
             });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::list_connections,
-            commands::secret_status,
-            commands::save_connection,
-            commands::add_sqlite_file,
-            commands::remove_connection,
-            commands::test_connection,
-            commands::test_tunnel,
-            commands::connect,
-            commands::open_sample,
-            commands::disconnect,
-            commands::get_schema,
-            commands::table_page,
-            commands::run_query,
-            commands::history_list,
-            commands::history_clear,
+            commands::connections::list_connections,
+            commands::connections::secret_status,
+            commands::connections::save_connection,
+            commands::connections::add_sqlite_file,
+            commands::connections::remove_connection,
+            commands::connections::test_connection,
+            commands::connections::test_tunnel,
+            commands::connections::connect,
+            commands::connections::open_sample,
+            commands::connections::disconnect,
+            commands::connections::get_schema,
+            commands::connections::table_page,
+            commands::schema::table_detail,
+            commands::schema::table_ddl,
+            commands::schema::schema_relations,
+            commands::schema::explain_query,
+            commands::query::end_session,
+            commands::data_export::export_table,
+            commands::data_export::export_rows,
+            commands::data_export::export_preview,
+            commands::data_export::save_text,
+            commands::data_import::import_inspect,
+            commands::data_import::import_sample,
+            commands::data_import::import_apply,
+            commands::data_compare::compare_tables,
+            commands::mongo::mongo_find,
+            commands::redis::redis_scan,
+            commands::redis::redis_key,
+            commands::redis::redis_memory,
+            commands::redis::redis_edit,
+            commands::redis::redis_rename,
+            commands::redis::redis_delete,
+            commands::redis::redis_ttl,
+            commands::redis::redis_command,
+            commands::mongo::mongo_insert,
+            commands::mongo::mongo_replace,
+            commands::mongo::mongo_delete,
+            commands::mongo::mongo_indexes,
+            commands::mongo::mongo_create_index,
+            commands::mongo::mongo_drop_index,
+            commands::mongo::mongo_aggregate,
+            commands::mongo::mongo_export,
+            commands::schema::preview_edits,
+            commands::schema::apply_edits,
+            commands::schema::edit_current_rows,
+            commands::schema::preview_changes,
+            commands::schema::apply_changes,
+            commands::query::run_query,
+            commands::query::cancel_query,
+            commands::query::history_list,
+            commands::query::history_clear,
+            commands::query::history_keep,
+            commands::query::console_txn,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/lib_app_config.rs"]
+mod app_config_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/lib_capability.rs"]
+mod capability_tests;

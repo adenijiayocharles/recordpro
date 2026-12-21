@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getSettings } from "@/lib/app/settings";
+import { guard } from "@/lib/app/production";
 
 export interface ColumnInfo {
   name: string;
@@ -12,6 +14,8 @@ export interface TableInfo {
   name: string;
   kind: "table" | "view";
   columns: ColumnInfo[];
+  /** Rough number of documents in a MongoDB collection. */
+  documents?: number;
 }
 
 export interface SchemaInfo {
@@ -46,7 +50,7 @@ export interface Sort {
 
 // ---- saved data sources (mirrors src-tauri/src/config.rs) ----
 
-export type Driver = "sqlite" | "postgres" | "mysql";
+export type Driver = "sqlite" | "postgres" | "mysql" | "mongodb" | "redis";
 export type SslMode = "disable" | "prefer" | "require" | "verify-ca" | "verify-full";
 export type SshAuth = "key" | "password" | "agent";
 
@@ -81,11 +85,17 @@ export interface ConnectionConfig {
     fetch_size: number;
     time_zone: string | null;
     read_only: boolean;
+    /** Ask before any statement or command that changes data or structure. */
+    production: boolean;
     reconnect: boolean;
     keep_alive: boolean;
     on_connect: string;
     /** Accepts a MySQL password over an unencrypted remote connection. */
     allow_insecure: boolean;
+    /** MongoDB database that holds the user; blank means `admin`. */
+    auth_source: string;
+    /** Keep what is run on this data source in the query history. */
+    record_history: boolean;
   };
 }
 
@@ -102,13 +112,15 @@ export interface SecretStatus {
 
 // ---- running SQL ----
 
-export interface ResultColumn extends ColumnInfo {}
+export type ResultColumn = ColumnInfo;
 
 export interface QueryResult {
   columns: ColumnInfo[];
   rows: Cell[][];
   /** More rows matched than the fetch size; the rest were not read. */
   truncated: boolean;
+  /** Later pages can be fetched by running the statement again. */
+  pageable: boolean;
   /** Rows changed by a command; null for a query that returns rows. */
   affected: number | null;
   elapsed_ms: number;
@@ -137,11 +149,272 @@ export interface HistoryEntry {
 }
 
 /** Commands reject with a plain string. */
+export interface ColumnDetail {
+  name: string;
+  data_type: string;
+  not_null: boolean;
+  default: string | null;
+  generated: string | null;
+  keys: string[];
+  comment: string | null;
+}
+
+export interface IndexDetail {
+  name: string;
+  columns: string[];
+  method: string;
+  unique: boolean;
+  primary: boolean;
+  size_bytes: number | null;
+}
+
+export interface ForeignKey {
+  name: string;
+  from_schema: string;
+  from_table: string;
+  from_columns: string[];
+  to_schema: string;
+  to_table: string;
+  to_columns: string[];
+  on_delete: string;
+  on_update: string;
+}
+
+export interface TableDetail {
+  schema: string;
+  name: string;
+  kind: "table" | "view";
+  columns: ColumnDetail[];
+  indexes: IndexDetail[];
+  foreign_keys: ForeignKey[];
+  referenced_by: ForeignKey[];
+  checks: { name: string; definition: string }[];
+  stats: {
+    rows_estimate: number | null;
+    total_bytes: number | null;
+    owner: string | null;
+    last_analyzed: string | null;
+    comment: string | null;
+  };
+}
+
+export interface DdlOptions {
+  indexes: boolean;
+  comments: boolean;
+  qualify: boolean;
+}
+
+export interface PlanNode {
+  label: string;
+  detail: string | null;
+  est_rows: number | null;
+  actual_rows: number | null;
+  self_ms: number | null;
+  total_ms: number | null;
+  loops: number | null;
+  extra: [string, string][];
+  children: PlanNode[];
+}
+
+export interface Plan {
+  root: PlanNode | null;
+  raw: string;
+  planning_ms: number | null;
+  execution_ms: number | null;
+  analyzed: boolean;
+  summary: [string, string][];
+}
+
+export type ColumnKey = "none" | "primary_key" | "unique" | "index";
+export type ColumnPosition = { at: "last" } | { at: "first" } | { at: "after"; column: string };
+
+export interface AddColumn {
+  kind: "add_column";
+  name: string;
+  data_type: string;
+  default: string | null;
+  not_null: boolean;
+  key: ColumnKey;
+  comment: string | null;
+  position: ColumnPosition;
+  check: string | null;
+  references: Reference | null;
+}
+
+export interface Reference {
+  schema: string | null;
+  table: string;
+  column: string;
+  on_delete: string | null;
+  on_update: string | null;
+}
+
+export interface AddIndex {
+  kind: "add_index";
+  name: string;
+  columns: string[];
+  method: string | null;
+  unique: boolean;
+  descending: boolean;
+  nulls_first: boolean | null;
+  partial: string | null;
+  concurrently: boolean;
+  if_not_exists: boolean;
+}
+
+export interface DropColumn {
+  kind: "drop_column";
+  name: string;
+}
+export interface DropIndex {
+  kind: "drop_index";
+  name: string;
+}
+export interface RenameColumn {
+  kind: "rename_column";
+  from: string;
+  to: string;
+}
+export interface ChangeType {
+  kind: "change_type";
+  name: string;
+  data_type: string;
+  using: string | null;
+}
+
+export type Change = AddColumn | AddIndex | DropColumn | DropIndex | RenameColumn | ChangeType;
+
+export interface Value {
+  column: string;
+  /** `null` is NULL. */
+  value: string | null;
+}
+
+export type RowEdit =
+  | { kind: "update"; key: Value[]; set: Value[] }
+  | { kind: "insert"; values: Value[] }
+  | { kind: "delete"; key: Value[] };
+
+export interface CurrentRow {
+  columns: string[];
+  row: Cell[] | null;
+}
+
+export type ExportFormat = "csv" | "tsv" | "json" | "sql_insert" | "markdown";
+
+export interface ExportOptions {
+  format: ExportFormat;
+  delimiter: string;
+  quoting: "when_needed" | "always" | "never";
+  null_text: string;
+  encoding: "utf8" | "utf8_bom" | "latin1";
+  header: boolean;
+}
+
+export type Destination = { kind: "file"; path: string; overwrite: boolean } | { kind: "clipboard" };
+
+export interface ExportOutcome {
+  rows: number;
+  bytes: number;
+  path: string | null;
+  /** For the clipboard. */
+  text: string | null;
+}
+
+export type DateFormat = "dmy" | "mdy";
+
+export interface ColumnMapping {
+  file_index: number;
+  /** `null` skips the column. */
+  column: string | null;
+  clean_number: boolean;
+  date_format: DateFormat | null;
+}
+
+export interface ImportOptions {
+  empty_as_null: boolean;
+}
+
+export interface FileInfo {
+  headers: string[];
+  sample: string[][];
+  total_rows: number;
+  delimiter: string;
+  encoding: string;
+  guesses: { needs_number_cleanup: boolean; date_format: DateFormat | null }[];
+}
+
+export interface ImportSample {
+  rows: number;
+  statements: Planned[];
+  problems: string[];
+}
+
+export interface CompareSide {
+  id: string;
+  schema: string;
+  table: string;
+}
+
+export type DiffKind = "changed" | "only_left" | "only_right";
+
+export interface DiffRow {
+  kind: DiffKind;
+  key: (string | null)[];
+  left: (string | null)[] | null;
+  right: (string | null)[] | null;
+  differs: boolean[];
+}
+
+export interface Script {
+  text: string;
+  statements: number;
+}
+
+export interface CompareResult {
+  columns: string[];
+  left_only_columns: string[];
+  right_only_columns: string[];
+  left_rows: number;
+  right_rows: number;
+  identical: number;
+  changed: number;
+  only_left: number;
+  only_right: number;
+  rows: DiffRow[];
+  shown: number;
+  left_to_right: Script;
+  right_to_left: Script;
+  elapsed_ms: number;
+}
+
+export interface Planned {
+  sql: string;
+  label: string;
+  change: number;
+  no_transaction: boolean;
+  /** Drops or renames something, or converts data: needs an explicit confirmation. */
+  destructive: boolean;
+}
+
+export interface ApplyReport {
+  statements: { sql: string; ran: boolean; error: string | null }[];
+  committed: boolean;
+  rolled_back: boolean;
+  note: string | null;
+}
+
 export function errorMessage(e: unknown): string {
   if (typeof e === "string") return e;
   if (e instanceof Error) return e.message;
   return "Something went wrong";
 }
+
+/** Run a write on a data source, after asking first if it is marked Production. */
+const write = async <T>(id: string, what: string, call: () => Promise<T>): Promise<T> => {
+  await guard(id, what);
+  return call();
+};
 
 export const api = {
   listConnections: () => invoke<ConnectionConfig[]>("list_connections"),
@@ -158,12 +431,185 @@ export const api = {
   openSample: () => invoke<Opened>("open_sample"),
   disconnect: (id: string) => invoke<void>("disconnect", { id }),
   getSchema: (id: string) => invoke<Schema>("get_schema", { id }),
-  tablePage: (id: string, schema: string, table: string, sort: Sort | null, offset: number, limit: number) =>
-    invoke<Page>("table_page", { id, schema, table, sort, offset, limit }),
-  runQuery: (id: string, sql: string) => invoke<QueryRun>("run_query", { id, sql }),
+  /** `knownTotal` skips counting the table again when only the page or sort changed. */
+  tablePage: (id: string, schema: string, table: string, sort: Sort | null, offset: number, limit: number, knownTotal?: number, filter?: string) =>
+    invoke<Page>("table_page", { id, schema, table, sort, offset, limit, knownTotal, filter: filter || null }),
+  tableDetail: (id: string, schema: string, table: string) => invoke<TableDetail>("table_detail", { id, schema, table }),
+  tableDdl: (id: string, schema: string, table: string, options: DdlOptions) =>
+    invoke<string>("table_ddl", { id, schema, table, options }),
+  schemaRelations: (id: string, schema: string) => invoke<ForeignKey[]>("schema_relations", { id, schema }),
+  explainQuery: (id: string, sql: string, analyze: boolean) => invoke<Plan>("explain_query", { id, sql, analyze }),
+  previewChanges: (id: string, schema: string, table: string, changes: Change[]) =>
+    invoke<Planned[]>("preview_changes", { id, schema, table, changes }),
+  applyChanges: (id: string, schema: string, table: string, changes: Change[], oneTransaction: boolean, confirmDestructive: boolean) =>
+    write(id, "change the structure of this table", () => invoke<ApplyReport>("apply_changes", { id, schema, table, changes, oneTransaction, confirmDestructive })),
+  previewEdits: (id: string, schema: string, table: string, edits: RowEdit[]) => invoke<Planned[]>("preview_edits", { id, schema, table, edits }),
+  applyEdits: (id: string, schema: string, table: string, edits: RowEdit[], oneTransaction: boolean) =>
+    write(id, "write these row changes to the table", () => invoke<ApplyReport>("apply_edits", { id, schema, table, edits, oneTransaction })),
+  editCurrentRows: (id: string, schema: string, table: string, edits: RowEdit[]) =>
+    invoke<(CurrentRow | null)[]>("edit_current_rows", { id, schema, table, edits }),
+  exportTable: (id: string, schema: string, table: string, options: ExportOptions, to: Destination) =>
+    invoke<ExportOutcome>("export_table", { id, schema, table, options, to }),
+  exportRows: (id: string, name: string, columns: string[], rows: Cell[][], options: ExportOptions, to: Destination) =>
+    invoke<ExportOutcome>("export_rows", { id, name, columns, rows, options, to }),
+  exportPreview: (id: string, name: string, columns: string[], rows: Cell[][], options: ExportOptions) =>
+    invoke<string>("export_preview", { id, name, columns, rows, options }),
+  saveText: (path: string, text: string, overwrite: boolean) => invoke<string>("save_text", { path, text, overwrite }),
+  importInspect: (path: string, delimiter: string | null) => invoke<FileInfo>("import_inspect", { path, delimiter }),
+  importSample: (id: string, schema: string, table: string, path: string, delimiter: string | null, mappings: ColumnMapping[], options: ImportOptions) =>
+    invoke<ImportSample>("import_sample", { id, schema, table, path, delimiter, mappings, options }),
+  importApply: (id: string, schema: string, table: string, path: string, delimiter: string | null, mappings: ColumnMapping[], options: ImportOptions, oneTransaction: boolean) =>
+    write(id, "import these rows into the table", () => invoke<ApplyReport>("import_apply", { id, schema, table, path, delimiter, mappings, options, oneTransaction })),
+  compareTables: (left: CompareSide, right: CompareSide, key: string[], leftName: string, rightName: string) =>
+    invoke<CompareResult>("compare_tables", { left, right, key, leftName, rightName }),
+  redisScan: (id: string, db: number, pattern: string, kind: RedisKind | null, cursor: string) => invoke<RedisScan>("redis_scan", { id, db, pattern, kind, cursor }),
+  redisKey: (id: string, db: number, key: string, offset: number) => invoke<RedisKeyDetail>("redis_key", { id, db, key, offset }),
+  redisEdit: (id: string, db: number, key: string, edit: RedisEdit) => write(id, "change this key", () => invoke<void>("redis_edit", { id, db, key, edit })),
+  redisRename: (id: string, db: number, key: string, newName: string) => write(id, "rename this key", () => invoke<void>("redis_rename", { id, db, key, newName })),
+  redisDelete: (id: string, db: number, key: string) => write(id, "delete this key", () => invoke<void>("redis_delete", { id, db, key })),
+  redisTtl: (id: string, db: number, key: string, seconds: number | null) => write(id, "change the expiry of this key", () => invoke<void>("redis_ttl", { id, db, key, seconds })),
+  redisCommand: (id: string, db: number, line: string, confirmed: boolean) => invoke<RedisReply>("redis_command", { id, db, line, confirmed }),
+  redisMemory: (id: string) => invoke<string | null>("redis_memory", { id }),
+  mongoFind: (id: string, request: FindRequest) => invoke<FindResult>("mongo_find", { id, request }),
+  /** Returns the new `_id` as Extended JSON. */
+  mongoInsert: (id: string, database: string, collection: string, document: string) => write(id, "insert this document", () => invoke<unknown>("mongo_insert", { id, database, collection, document })),
+  /** `documentId` is the `_id` as Extended JSON text. */
+  mongoReplace: (id: string, database: string, collection: string, documentId: string, document: string) =>
+    write(id, "replace this document", () => invoke<void>("mongo_replace", { id, database, collection, documentId, document })),
+  mongoDelete: (id: string, database: string, collection: string, documentId: string) => write(id, "delete this document", () => invoke<void>("mongo_delete", { id, database, collection, documentId })),
+  mongoIndexes: (id: string, database: string, collection: string) => invoke<IndexInfo[]>("mongo_indexes", { id, database, collection }),
+  mongoCreateIndex: (id: string, request: IndexRequest) => write(id, "create this index", () => invoke<string>("mongo_create_index", { id, request })),
+  mongoDropIndex: (id: string, database: string, collection: string, name: string) => write(id, "drop this index", () => invoke<void>("mongo_drop_index", { id, database, collection, name })),
+  mongoAggregate: (id: string, database: string, collection: string, pipeline: string) => invoke<AggregateResult>("mongo_aggregate", { id, database, collection, pipeline }),
+  mongoExport: (id: string, request: DocumentQuery, format: DocumentFormat, encoding: ExportOptions["encoding"], to: Destination) =>
+    invoke<ExportOutcome>("mongo_export", { id, request, format, encoding, to }),
+  /** `console` pins one connection to that console, so BEGIN and SET last between runs. */
+  cancelQuery: (id: string, console: string) => invoke<boolean>("cancel_query", { id, console }),
+  runQuery: (id: string, sql: string, console?: string, skip?: number, confirmed?: boolean) =>
+    invoke<QueryRun>("run_query", { id, sql, console: console ?? null, skip: skip ?? null, confirmed: confirmed ?? false }),
+  endSession: (id: string, console: string) => invoke<void>("end_session", { id, console }),
+  consoleTxn: (id: string, console: string, action: "begin" | "commit" | "rollback", isolation: string) => invoke<void>("console_txn", { id, console, action, isolation }),
   historyList: (search: string | null, limit: number) => invoke<HistoryEntry[]>("history_list", { search, limit }),
   historyClear: () => invoke<void>("history_clear"),
+  historyKeep: (days: number) => invoke<void>("history_keep", { days }),
 };
+
+// ---- Redis ----
+
+export type RedisKind = "string" | "hash" | "list" | "set" | "zset";
+
+export interface RedisKey {
+  name: string;
+  /** `string`, `hash`, `list`, `set`, `zset`, or another type the server has. */
+  kind: string;
+  /** Milliseconds left, -1 for no expiry. */
+  ttl_ms: number;
+}
+
+export interface RedisScan {
+  keys: RedisKey[];
+  /** "0" once the whole keyspace has been visited. */
+  cursor: string;
+  db_size: number;
+  skipped: number;
+}
+
+export type RedisValue =
+  | { shape: "text"; text: string; binary: boolean; truncated: boolean }
+  | { shape: "table"; columns: [string, string]; rows: [string, string][]; truncated: boolean }
+  | { shape: "note"; note: string };
+
+export interface RedisKeyDetail {
+  name: string;
+  kind: string;
+  ttl_ms: number;
+  size: number | null;
+  encoding: string | null;
+  length: number;
+  value: RedisValue;
+}
+
+export type RedisEdit =
+  | { op: "set_string"; value: string }
+  | { op: "hash_set"; field: string; value: string }
+  | { op: "hash_delete"; field: string }
+  | { op: "list_set"; index: number; value: string }
+  | { op: "list_push"; value: string }
+  | { op: "set_add"; member: string }
+  | { op: "set_remove"; member: string }
+  | { op: "z_add"; member: string; score: number }
+  | { op: "z_remove"; member: string };
+
+export interface RedisReply {
+  text: string;
+  /** The command changed data, so lists on screen are out of date. */
+  changed: boolean;
+  /** Set instead of running: the command needs a yes first, and this says why. */
+  confirm: string | null;
+}
+
+// ---- MongoDB ----
+
+export interface FindRequest {
+  database: string;
+  collection: string;
+  /** Extended JSON objects; blank means none. */
+  filter: string;
+  sort: string;
+  project: string;
+  limit: number;
+  skip: number;
+}
+
+export interface FindResult {
+  /** Canonical Extended JSON; read it with `lib/ejson`. */
+  documents: unknown[];
+  matched: number | null;
+  truncated: boolean;
+  elapsed_ms: number;
+}
+
+export interface AggregateResult {
+  documents: unknown[];
+  /** More documents came back than the 1,000 shown. */
+  capped: boolean;
+  /** Cut short because the documents are large. */
+  truncated: boolean;
+  elapsed_ms: number;
+}
+
+export interface IndexInfo {
+  name: string;
+  /** Field and direction (`1`, `-1`) or kind (`text`, `2dsphere`). */
+  keys: [string, string][];
+  unique: boolean;
+  sparse: boolean;
+  ttl_seconds: number | null;
+  /** Canonical Extended JSON. */
+  partial_filter: unknown;
+}
+
+export interface IndexRequest {
+  database: string;
+  collection: string;
+  keys: string;
+  name: string;
+  unique: boolean;
+  sparse: boolean;
+  ttl_seconds: number | null;
+  partial_filter: string;
+}
+
+/** The documents a query matches, for export. */
+export interface DocumentQuery {
+  database: string;
+  collection: string;
+  filter: string;
+  sort: string;
+  project: string;
+}
+
+export type DocumentFormat = "json" | "json_lines" | "csv" | "tsv";
 
 /** A blank config for a driver, with that driver's usual port. */
 export function blankConfig(driver: Driver): ConnectionConfig {
@@ -173,21 +619,24 @@ export function blankConfig(driver: Driver): ConnectionConfig {
     driver,
     file: null,
     host: driver === "sqlite" ? "" : "localhost",
-    port: driver === "postgres" ? 5432 : driver === "mysql" ? 3306 : 0,
+    port: driver === "postgres" ? 5432 : driver === "mysql" ? 3306 : driver === "mongodb" ? 27017 : driver === "redis" ? 6379 : 0,
     database: "",
     user: driver === "postgres" ? "postgres" : driver === "mysql" ? "root" : "",
     ssl: { enabled: false, mode: "verify-full", ca_cert: null, client_cert: null, client_key: null },
     ssh: { enabled: false, host: "", port: 22, user: "", auth: "key", key_file: null, keepalive_secs: 30 },
     advanced: {
       connect_timeout_secs: 10,
-      query_timeout_secs: 300,
-      fetch_size: 500,
+      query_timeout_secs: getSettings().newTimeout,
+      fetch_size: getSettings().newFetch,
       time_zone: null,
-      read_only: false,
+      read_only: getSettings().newReadOnly,
+      production: false,
       reconnect: true,
       keep_alive: false,
       on_connect: "",
       allow_insecure: false,
+      auth_source: "",
+      record_history: true,
     },
   };
 }

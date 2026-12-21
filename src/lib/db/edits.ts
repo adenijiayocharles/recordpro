@@ -1,0 +1,80 @@
+import type { Cell, RowEdit, Value } from "@/lib/api";
+
+type Update = Extract<RowEdit, { kind: "update" }>;
+type Insert = Extract<RowEdit, { kind: "insert" }>;
+
+/** A row's identity, from its primary key values. */
+export const keyOf = (key: Value[]): string => JSON.stringify(key.map((v) => [v.column, v.value]));
+
+export const cellText = (c: Cell): string | null => (c === null ? null : String(c));
+
+const sameKey = (e: RowEdit, k: string) => e.kind !== "insert" && keyOf(e.key) === k;
+
+/**
+ * Set one cell of a loaded row. A value equal to the original drops that cell
+ * from the edit, and an edit with nothing left disappears. Edits to other rows
+ * keep their identity.
+ */
+export function editCell(edits: RowEdit[], key: Value[], column: string, original: string | null, next: string | null): RowEdit[] {
+  const k = keyOf(key);
+  const at = edits.findIndex((e) => e.kind === "update" && sameKey(e, k));
+  const current = at >= 0 ? (edits[at] as Update) : null;
+  const others = (current?.set ?? []).filter((v) => v.column !== column);
+  const set = next === original ? others : [...others, { column, value: next }];
+  const rest = edits.filter((_, i) => i !== at);
+  if (set.length === 0) return rest;
+  const updated: Update = { kind: "update", key, set };
+  if (at >= 0) return edits.map((e, i) => (i === at ? updated : e));
+  return [...rest, updated];
+}
+
+/** Mark a loaded row for deletion, or take the mark off. Its other edits are dropped. */
+export function toggleDelete(edits: RowEdit[], key: Value[]): RowEdit[] {
+  const k = keyOf(key);
+  if (edits.some((e) => e.kind === "delete" && sameKey(e, k))) return edits.filter((e) => !(e.kind === "delete" && sameKey(e, k)));
+  return [...edits.filter((e) => !sameKey(e, k)), { kind: "delete", key }];
+}
+
+/**
+ * Mark every given loaded row for deletion (`on`), or take the marks off. Rows already
+ * in the wanted state are left alone, so it never flips some rows the wrong way.
+ */
+export function setDeleted(edits: RowEdit[], keys: Value[][], on: boolean): RowEdit[] {
+  return keys.reduce((acc, key) => {
+    const k = keyOf(key);
+    const marked = acc.some((e) => e.kind === "delete" && sameKey(e, k));
+    return marked === on ? acc : toggleDelete(acc, key);
+  }, edits);
+}
+
+export const insertsOf = (edits: RowEdit[]): Insert[] => edits.filter((e): e is Insert => e.kind === "insert");
+
+export const addInsert = (edits: RowEdit[]): RowEdit[] => [...edits, { kind: "insert", values: [] }];
+
+/** Set a cell of the `ordinal`-th new row. `undefined` puts the column back to its default. */
+export function editInsertCell(edits: RowEdit[], ordinal: number, column: string, next: string | null | undefined): RowEdit[] {
+  let n = -1;
+  return edits.map((e) => {
+    if (e.kind !== "insert") return e;
+    n += 1;
+    if (n !== ordinal) return e;
+    const others = e.values.filter((v) => v.column !== column);
+    return { kind: "insert", values: next === undefined ? others : [...others, { column, value: next }] };
+  });
+}
+
+export function removeInsert(edits: RowEdit[], ordinal: number): RowEdit[] {
+  let n = -1;
+  return edits.filter((e) => {
+    if (e.kind !== "insert") return true;
+    n += 1;
+    return n !== ordinal;
+  });
+}
+
+export function summarizeEdit(e: RowEdit): string {
+  const keyText = (k: Value[]) => k.map((v) => `${v.column} = ${v.value}`).join(", ");
+  if (e.kind === "update") return `Update ${keyText(e.key)}: ${e.set.map((v) => v.column).join(", ")}`;
+  if (e.kind === "delete") return `Delete ${keyText(e.key)}`;
+  return `Insert a row${e.values.length ? ` (${e.values.map((v) => v.column).join(", ")})` : ""}`;
+}

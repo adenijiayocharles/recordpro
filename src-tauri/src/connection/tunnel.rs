@@ -1,0 +1,268 @@
+//! SSH tunnels, by running the system `ssh` with a local port forward.
+//!
+//! OpenSSH does the parts that are easy to get wrong: host key checking
+//! (`accept-new` records a new server and refuses a changed key), the agent,
+//! `~/.ssh/config`. A password or key passphrase is handed over through
+//! `SSH_ASKPASS` and an environment variable of the child process, never on the
+//! command line, where any user on the machine could read it with `ps`.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::net::TcpStream;
+use tokio::process::{Child, Command};
+
+use crate::connection::config::{SshAuth, SshConfig};
+use crate::error::{AppError, AppResult};
+
+const SECRET_ENV: &str = "RECORDPRO_SSH_SECRET";
+
+pub struct Tunnel {
+    /// Held so the process is killed when the tunnel is dropped.
+    _child: Child,
+    pub local_port: u16,
+}
+
+/// `~/x` to the home folder; anything else is returned as is.
+pub fn expand_home(path: &str) -> PathBuf {
+    if let Some(rest) = path.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return Path::new(&home).join(rest);
+    }
+    PathBuf::from(path)
+}
+
+/// The arguments for `ssh`. Pure, so it can be tested without a server.
+pub fn build_args(
+    ssh: &SshConfig,
+    local_port: u16,
+    remote_host: &str,
+    remote_port: u16,
+    has_secret: bool,
+    connect_timeout: u64,
+) -> Vec<String> {
+    let mut a: Vec<String> = vec![
+        "-N".into(),
+        "-T".into(),
+        "-L".into(),
+        format!("127.0.0.1:{local_port}:{remote_host}:{remote_port}"),
+        "-p".into(),
+        ssh.port.to_string(),
+        "-o".into(),
+        "ExitOnForwardFailure=yes".into(),
+        "-o".into(),
+        "StrictHostKeyChecking=accept-new".into(),
+        "-o".into(),
+        format!("ConnectTimeout={connect_timeout}"),
+        "-o".into(),
+        format!("ServerAliveInterval={}", ssh.keepalive_secs.max(1)),
+        "-o".into(),
+        "ServerAliveCountMax=3".into(),
+        "-o".into(),
+        "NumberOfPasswordPrompts=1".into(),
+    ];
+    match ssh.auth {
+        SshAuth::Password => {
+            a.extend(
+                [
+                    "-o",
+                    "PreferredAuthentications=password,keyboard-interactive",
+                    "-o",
+                    "PubkeyAuthentication=no",
+                ]
+                .map(String::from),
+            );
+        }
+        SshAuth::Key | SshAuth::Agent => {
+            a.extend(["-o", "PreferredAuthentications=publickey"].map(String::from));
+            if ssh.auth == SshAuth::Key
+                && let Some(key) = ssh.key_file.as_deref().filter(|k| !k.trim().is_empty())
+            {
+                a.push("-i".into());
+                a.push(expand_home(key).to_string_lossy().into_owned());
+                a.extend(["-o", "IdentitiesOnly=yes"].map(String::from));
+            }
+        }
+    }
+    // Without a secret to give, never wait on a prompt that nobody can answer.
+    if !has_secret {
+        a.extend(["-o", "BatchMode=yes"].map(String::from));
+    }
+    // `--` ends the options, so a destination can never be read as one.
+    a.push("--".into());
+    a.push(format!("{}@{}", ssh.user, ssh.host));
+    a
+}
+
+/// A script that prints the secret from the environment. ssh runs it when it
+/// needs a password or passphrase.
+fn ensure_askpass(dir: &Path) -> AppResult<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join("askpass.sh");
+    let body = format!("#!/bin/sh\nprintf '%s\\n' \"${SECRET_ENV}\"\n");
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(body.as_str()) {
+        std::fs::write(&path, body)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(path)
+}
+
+fn free_local_port() -> AppResult<u16> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    Ok(listener.local_addr()?.port())
+}
+
+/// Process ids listening on a loopback TCP port, or `None` if they cannot be
+/// found out (no `lsof`).
+async fn listeners_on(port: u16) -> Option<Vec<u32>> {
+    let out = Command::new("lsof")
+        .args([
+            "-nP",
+            "-t",
+            "-sTCP:LISTEN",
+            &format!("-iTCP@127.0.0.1:{port}"),
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    // lsof exits 1 when nothing matches, which is an answer, not a failure.
+    if !out.status.success() && out.status.code() != Some(1) {
+        return None;
+    }
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .collect(),
+    )
+}
+
+/// Whether `ssh_pid` is the only thing listening on `port`. The port was free
+/// when we picked it, but another local process could have taken it before ssh
+/// bound it; connecting to that process would hand it the database password.
+/// ssh itself exits on a failed bind (`ExitOnForwardFailure`), so this guards
+/// the narrow case where both end up listening.
+fn only_listener(found: Option<Vec<u32>>, ssh_pid: Option<u32>) -> bool {
+    match (found, ssh_pid) {
+        (Some(pids), Some(me)) => !pids.is_empty() && pids.iter().all(|p| *p == me),
+        // Cannot tell: rely on ssh's own bind check.
+        _ => true,
+    }
+}
+
+pub async fn open(
+    ssh: &SshConfig,
+    remote_host: &str,
+    remote_port: u16,
+    secret: Option<&str>,
+    askpass_dir: &Path,
+    connect_timeout: u64,
+) -> AppResult<Tunnel> {
+    let local_port = free_local_port()?;
+    let args = build_args(
+        ssh,
+        local_port,
+        remote_host,
+        remote_port,
+        secret.is_some(),
+        connect_timeout,
+    );
+
+    let mut cmd = Command::new("ssh");
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(secret) = secret {
+        cmd.env(SECRET_ENV, secret)
+            .env("SSH_ASKPASS", ensure_askpass(askpass_dir)?)
+            .env("SSH_ASKPASS_REQUIRE", "force")
+            // Older ssh only uses the askpass program when DISPLAY is set.
+            .env("DISPLAY", "recordpro");
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| AppError::Tunnel(format!("could not run ssh: {e}")))?;
+
+    // Keep draining ssh's stderr while it runs, so the pipe never fills; the
+    // text is kept (capped) for the error message if ssh gives up.
+    let stderr = child.stderr.take().expect("stderr is piped");
+    let log = Arc::new(Mutex::new(String::new()));
+    {
+        let log = Arc::clone(&log);
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let mut log = log
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if log.len() < 8192 {
+                    log.push_str(&line);
+                    log.push('\n');
+                }
+            }
+        });
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(connect_timeout + 5);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            // Let the reader finish what ssh wrote before it exited.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let text = log
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            return Err(AppError::Tunnel(describe_failure(&text, status.code())));
+        }
+        if TcpStream::connect(("127.0.0.1", local_port)).await.is_ok() {
+            // The probe above opened and closed a connection to whoever is
+            // listening, so check who that is before anything real is sent.
+            if !only_listener(listeners_on(local_port).await, child.id()) {
+                return Err(AppError::Tunnel(format!(
+                    "port {local_port} on this machine is in use by another program; not using it. Try again."
+                )));
+            }
+            return Ok(Tunnel {
+                _child: child,
+                local_port,
+            });
+        }
+        if Instant::now() >= deadline {
+            return Err(AppError::Tunnel(format!(
+                "timed out after {connect_timeout} s waiting for the tunnel to open"
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The last meaningful line ssh printed, or the exit code.
+fn describe_failure(stderr: &str, code: Option<i32>) -> String {
+    stderr
+        .lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty() && !l.starts_with("Warning: Permanently added"))
+        .map(String::from)
+        .unwrap_or_else(|| {
+            format!(
+                "ssh exited with status {}",
+                code.map_or("unknown".into(), |c| c.to_string())
+            )
+        })
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/connection/tunnel.rs"]
+mod tests;
