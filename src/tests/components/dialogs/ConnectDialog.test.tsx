@@ -95,6 +95,18 @@ describe("ConnectDialog", () => {
     expect(box.value).toContain("ftp://");
   });
 
+  it("does not weaken a strict SSL mode when a Redis URL that only says TLS is applied", async () => {
+    const editing = { ...blankConfig("redis"), id: "r1", name: "cache", host: "cache.example.com", ssl: { enabled: true, mode: "verify-full" as const, ca_cert: null, client_cert: null, client_key: null } };
+    render(<ConnectDialog editing={editing} connected={false} onClose={noop} onSave={saveStub} />);
+    const box = screen.getByLabelText("Connection URL") as HTMLInputElement;
+    expect(box.value).toMatch(/^rediss:/);
+    await userEvent.clear(box);
+    await userEvent.type(box, "rediss://cache2.example.com:6379{Enter}");
+    expect((screen.getByLabelText("Host") as HTMLInputElement).value).toBe("cache2.example.com");
+    await userEvent.click(screen.getByRole("tab", { name: "SSL" }));
+    expect((screen.getByLabelText(/mode/i) as HTMLSelectElement).value).toBe("verify-full");
+  });
+
   it("hides the network fields for a SQLite file", () => {
     const editing = { ...blankConfig("sqlite"), id: "s1", name: "local", file: "/tmp/a.db" };
     render(<ConnectDialog editing={editing} connected={false} onClose={noop} onSave={saveStub} />);

@@ -116,13 +116,17 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
     const v = r.value;
     if (editing && v.driver !== cfg.driver) return `This data source is ${DRIVER_LABEL[cfg.driver]}, but the URL is for ${DRIVER_LABEL[v.driver]}. Add a new data source for it.`;
     const base = v.driver === cfg.driver ? cfg : { ...blankConfig(v.driver), name: cfg.name };
+    // Redis and MongoDB URLs only say "TLS on", so one must never weaken a stricter mode already chosen.
+    const generic = (v.driver === "redis" || v.driver === "mongodb") && v.ssl === "require";
+    const strict = base.ssl.enabled && (base.ssl.mode === "verify-ca" || base.ssl.mode === "verify-full");
+    const ssl = !v.ssl || (generic && strict) ? base.ssl : { ...base.ssl, enabled: v.ssl !== "disable", mode: v.ssl };
     setCfg({
       ...base,
       host: v.host,
       port: v.port,
       user: v.user,
       database: v.database,
-      ssl: v.ssl ? { ...base.ssl, enabled: v.ssl !== "disable", mode: v.ssl } : base.ssl,
+      ssl,
       advanced: v.authSource ? { ...base.advanced, auth_source: v.authSource } : base.advanced,
     });
     // A URL read back from the box carries the mask for a password that was not shown: keep the real one.
