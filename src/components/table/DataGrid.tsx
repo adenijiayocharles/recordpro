@@ -578,7 +578,6 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                       onContextMenu={(e) => openMenu(e, v.index, colIndex)}
                       title={value === null ? "NULL" : value === undefined ? "Uses the column's default" : String(value) + (follow?.has(cell.column.id) ? "\n⌘-click to open the referenced row" : "")}
                     >
-                      {value === null ? <span className="null">{nullText}</span> : value === undefined ? <span className="null">DEFAULT</span> : cellText(value, m.kind, m.info, st)}
                       {follow?.has(cell.column.id) && value !== null && value !== undefined && (
                         <button
                           type="button"
@@ -597,6 +596,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                           <Icon d={PATHS.openRef} size={11} width={2.4} />
                         </button>
                       )}
+                      {value === null ? <span className="null">{nullText}</span> : value === undefined ? <span className="null">DEFAULT</span> : cellText(value, m.kind, m.info, st)}
                     </div>
                   );
                 })}

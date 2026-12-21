@@ -2981,25 +2981,23 @@ tr.st-row:hover .st-actions, tr.st-row:focus-within .st-actions { display: inlin
 .cell.fk-cell { text-decoration: underline dotted; text-decoration-color: var(--text-3); text-underline-offset: 3px; }
 .cell.fk-cell:hover { text-decoration-style: solid; text-decoration-color: var(--accent); }
 
-.cell.fk-cell:not(.pinned) { position: relative; }
-.cell.fk-cell { padding-left: 24px; } /* room for the arrow, so it never covers the value */
 .fk-arrow {
-  position: absolute;
-  top: 50%;
-  left: 4px;
-  transform: translateY(-50%);
-  width: 16px;
-  height: 16px;
-  display: none;
+  /* Sits just before the value and keeps its place when hidden, so nothing moves on hover. */
+  display: inline-flex;
+  vertical-align: middle;
   align-items: center;
   justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin: -2px 6px 0 0;
   padding: 0;
   line-height: 1;
+  visibility: hidden;
   background: var(--panel);
   border: 1px solid var(--line-2);
   border-radius: 4px;
   color: var(--text-2);
   cursor: pointer;
 }
-.cell.fk-cell:hover .fk-arrow, .fk-arrow:focus-visible { display: flex; }
+.cell.fk-cell:hover .fk-arrow, .fk-arrow:focus-visible { visibility: visible; }
 .fk-arrow:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
