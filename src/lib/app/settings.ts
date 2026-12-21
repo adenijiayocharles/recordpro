@@ -15,7 +15,7 @@ const APP_FONT_NAMES = Object.keys(APP_FONTS) as AppFont[];
 
 /** Preferences that change how the app looks and behaves. Nothing secret lives here. */
 export interface Settings {
-  theme: "dark" | "light" | "system";
+  theme: "dark" | "black" | "light" | "system";
   density: "compact" | "comfortable" | "roomy";
   accent: string;
   appFont: AppFont;
@@ -143,7 +143,7 @@ interface Range {
 const range = (lo: number, hi: number): Range => ({ lo, hi });
 
 const RULES: { [K in Exclude<keyof Settings, "keys">]: readonly Settings[K][] | Range | "bool" } = {
-  theme: ["dark", "light", "system"],
+  theme: ["dark", "black", "light", "system"],
   density: ["compact", "comfortable", "roomy"],
   accent: ACCENTS,
   appFont: APP_FONT_NAMES,
@@ -238,7 +238,7 @@ const listeners = new Set<() => void>();
 export function applyToPage(s: Settings) {
   if (typeof document === "undefined") return;
   const light = s.theme === "light" || (s.theme === "system" && window.matchMedia("(prefers-color-scheme: light)").matches);
-  document.documentElement.dataset.theme = light ? "light" : "dark";
+  document.documentElement.dataset.theme = light ? "light" : s.theme === "black" ? "black" : "dark";
   const root = document.documentElement.style;
   root.setProperty("--accent", s.accent);
   root.setProperty("--font-ui", APP_FONTS[s.appFont]);

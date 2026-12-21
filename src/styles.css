@@ -93,6 +93,33 @@
   --k-ffb3c0: #ffb3c0;
   --k-ffffff: #ffffff;
 }
+/* True dark: the dark theme on black, for OLED screens. Only the near-black greys change; text, accents and the coloured tints stay. */
+:root[data-theme="black"] {
+  --bg: #000000;
+  --panel: #0a0a0b;
+  --panel-2: #050506;
+  --line: #1d1e22;
+  --line-2: #292b31;
+  --control: #131417;
+  --active: #0f1a2c;
+  --head: #0a0a0b;
+  --row-line: #111214;
+  --col-line: #151619;
+  --k-0b0d11: #040507;
+  --k-14181f: #080a0c;
+  --k-161920: var(--panel);
+  --k-181c23: var(--head);
+  --k-191d25: #0a0c0f;
+  --k-1a1e26: #0a0c0f;
+  --k-1b1f27: #0b0c10;
+  --k-1d212a: #0c0d11;
+  --k-1d222b: #0c0e11;
+  --k-1e222a: var(--row-line);
+  --k-1f2a3d: var(--active);
+  --k-22262e: var(--col-line);
+  --k-252a33: #0f1114;
+  --k-2e333e: var(--line-2);
+}
 /* Light theme: the same tokens with light values. The --k-* colours are every other colour the app uses, each with a matching light one. */
 :root[data-theme="light"] {
   --bg: #f6f7f9;
@@ -501,12 +528,14 @@ p {
   overflow: auto;
 }
 .explorer-head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 8px;
 }
 .filter {
+  flex: none; /* the explorer scrolls, so a long tree must not squeeze the box */
   height: 30px;
   margin: 0 8px;
   padding: 0 10px;
@@ -1977,6 +2006,7 @@ table.st td.from { color: var(--k-7aa2f7); }
 .st-code { display: block; padding: 10px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; font: 12px/1.6 "JetBrains Mono", ui-monospace, monospace; white-space: pre-wrap; user-select: text; }
 .toolbar .toolbar-gap { flex: 1 1 16px; }
 .btn.primary-lite { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.btn.primary-lite:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1); }
 
 /* Schema diagram, as in the design */
 .diagram { position: relative; flex: 1; min-height: 0; display: flex; }
@@ -2945,3 +2975,4 @@ tr.st-row:hover .st-actions, tr.st-row:focus-within .st-actions { display: inlin
 .cell-modal-text { width: 100%; min-height: 220px; box-sizing: border-box; resize: vertical; padding: 10px 12px; background: var(--bg); color: var(--text); border: 1px solid var(--line-2); border-radius: 6px; font-size: var(--editor-size, 13px); line-height: 1.5; }
 .grid-toast { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 5; padding: 6px 12px; background: var(--k-1b1f27); border: 1px solid var(--line-2); border-radius: 6px; font-size: 12px; box-shadow: 0 6px 18px color-mix(in srgb, black 40%, transparent); }
 .grid-split { position: relative; }
+.status-scope { font-weight: 600; color: var(--text-2); }

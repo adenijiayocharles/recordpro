@@ -18,6 +18,7 @@ describe("sanitize", () => {
   it("checks theme and history length", () => {
     expect(sanitize({ theme: "light", historyDays: 30 })).toMatchObject({ theme: "light", historyDays: 30 });
     expect(sanitize({ theme: "blue", historyDays: 0 })).toMatchObject({ theme: "dark", historyDays: 90 });
+    expect(sanitize({ theme: "black" })).toMatchObject({ theme: "black" });
   });
   it("clamps numbers and drops unknown choices", () => {
     const s = sanitize({ editorSize: 999, editorLine: -3, indentSize: "4", accent: "red; background:url(x)", editorFont: "Comic Sans" });
