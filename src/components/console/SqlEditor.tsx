@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewline } from "@codemirror/commands";
 import { MySQL, PostgreSQL, SQLite, sql, type SQLDialect } from "@codemirror/lang-sql";
 import { HighlightStyle, bracketMatching, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language";
-import { setDiagnostics, type Diagnostic } from "@codemirror/lint";
+import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
+import { highlightSelectionMatches } from "@codemirror/search";
 import { Compartment, EditorState, Prec } from "@codemirror/state";
 import {
   EditorView,
@@ -19,6 +20,9 @@ import { tags as t } from "@lezer/highlight";
 import type { Driver, Schema } from "@/lib/api";
 import { defaultSchema } from "@/lib/db/defaultSchema";
 import { statementAt } from "@/lib/db/sql";
+import { formatSql } from "@/lib/db/formatSql";
+import { copyText } from "@/lib/app/clipboard";
+import { ContextMenu, type MenuItem } from "@/components/common/ContextMenu";
 import { useSettings, type Settings } from "@/lib/app/settings";
 import { bindingFor, show } from "@/lib/app/keymap";
 
@@ -67,6 +71,7 @@ const theme = EditorView.theme(
     ".cm-completionDetail": { color: "var(--muted)", fontStyle: "normal", marginLeft: "auto", paddingLeft: "16px" },
     ".cm-completionMatchedText": { textDecoration: "none", color: "var(--accent)", fontWeight: "600" },
     ".cm-diagnostic-error": { borderLeft: "3px solid var(--error)" },
+    ".cm-selectionMatch": { backgroundColor: "color-mix(in srgb, var(--accent) 28%, transparent)", borderRadius: "2px" },
     ".cm-tooltip-lint": { border: "1px solid var(--k-5a2a33)" },
     ".cm-diagnostic": { padding: "6px 10px", fontFamily: "var(--font-ui)", fontSize: "12px" },
     ".cm-lintRange-error": {
@@ -108,9 +113,20 @@ function wordEnd(text: string, pos: number): number {
   return pos + (m ? m[0].length : 1);
 }
 
-/** The Run shortcut, which Settings can change. */
-function runKeymap(keys: Settings["keys"], run: { current: (v: EditorView) => boolean }) {
-  return Prec.highest(keymap.of([{ key: bindingFor("run", keys), run: (v) => run.current(v) }]));
+/** The Run and Format shortcuts, which Settings can change. */
+function editorKeymap(keys: Settings["keys"], run: { current: (v: EditorView) => boolean }, format: { current: (v: EditorView) => boolean }) {
+  return Prec.highest(
+    keymap.of([
+      { key: bindingFor("run", keys), run: (v) => run.current(v) },
+      { key: bindingFor("format", keys), run: (v) => format.current(v) },
+    ]),
+  );
+}
+
+/** Show a short message on the line the caret is on, in the same place errors appear. */
+function notify(v: EditorView, message: string) {
+  const at = Math.min(v.state.selection.main.head, v.state.doc.length);
+  v.dispatch(setDiagnostics(v.state, [{ from: at, to: Math.min(at + 1, v.state.doc.length), severity: "warning", message }]));
 }
 
 /** The parts of the editor a person can change in Settings. */
@@ -153,6 +169,10 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
   const prefs = useRef(new Compartment());
   const runKey = useRef(new Compartment());
   const runHereRef = useRef<(v: EditorView) => boolean>(() => false);
+  const runMenuRef = useRef<(v: EditorView) => boolean>(() => false);
+  const driverRef = useRef(driver);
+  const formatRef = useRef<(v: EditorView) => boolean>(() => false);
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[]; close: () => void } | null>(null);
   const settings = useSettings();
   const settingsRef = useRef(settings);
   const runRef = useRef(onRun);
@@ -160,6 +180,7 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
   // Kept current after each render, ahead of the effects below that read them.
   useLayoutEffect(() => {
     settingsRef.current = settings;
+    driverRef.current = driver;
     runRef.current = onRun;
     changeRef.current = onChange;
   });
@@ -176,10 +197,11 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
   );
 
   useEffect(() => {
-    const runHere = (v: EditorView) => {
+    const runHere = (v: EditorView, explicit = false) => {
       const { from, to } = v.state.selection.main;
       const doc = v.state.doc.toString();
-      if (from !== to && settingsRef.current.runSelection) {
+      // The menu's Execute always runs what is selected; the shortcut follows the setting.
+      if (from !== to && (explicit || settingsRef.current.runSelection)) {
         runRef.current(doc.slice(from, to), from);
         return true;
       }
@@ -187,7 +209,52 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
       if (span) runRef.current(doc.slice(span.from, span.to), span.from);
       return true;
     };
-    runHereRef.current = runHere;
+    runHereRef.current = (v) => runHere(v);
+    runMenuRef.current = (v) => runHere(v, true);
+    formatRef.current = (v) => {
+      const { from, to } = v.state.selection.main;
+      const whole = from === to;
+      const [a, b] = whole ? [0, v.state.doc.length] : [from, to];
+      const text = v.state.sliceDoc(a, b);
+      if (!text.trim()) return true;
+      const s = settingsRef.current;
+      formatSql(text, { driver: driverRef.current, upper: s.keywordCase === "upper", indent: s.indentWith === "tabs" ? "tab" : s.indentSize })
+        .then((out) => {
+          // The text moved on while formatting: leave it alone.
+          if (v.state.sliceDoc(a, b) !== text || out === text) return;
+          const caret = whole ? Math.min(from, out.length) : a + out.length;
+          v.dispatch({ changes: { from: a, to: b, insert: out }, selection: whole ? { anchor: caret } : { anchor: a, head: a + out.length }, userEvent: "input.format", scrollIntoView: true });
+        })
+        .catch((e) => notify(v, e instanceof Error ? e.message : "Could not format this SQL"));
+      return true;
+    };
+    const menuItems = (v: EditorView, selected: boolean, blank: boolean): MenuItem[] => {
+    const sel = () => v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to);
+    return [
+      { label: selected ? "Execute selection" : "Execute", disabled: blank, hint: blank ? "Write a statement first" : undefined, onSelect: () => runMenuRef.current(v) },
+      { separator: true },
+      {
+        label: "Cut",
+        disabled: !selected,
+        onSelect: () => {
+          void copyText(sel()).then((ok) => (ok ? v.dispatch(v.state.replaceSelection("")) : notify(v, "The clipboard is not available")));
+        },
+      },
+      { label: "Copy", disabled: !selected, onSelect: () => void copyText(sel()).then((ok) => ok || notify(v, "The clipboard is not available")) },
+      {
+        label: "Paste",
+        onSelect: () => {
+          navigator.clipboard
+            ?.readText()
+            .then((text) => v.dispatch({ ...v.state.replaceSelection(text), scrollIntoView: true, userEvent: "input.paste" }))
+            .catch(() => notify(v, "Paste was blocked. Use the paste shortcut instead."));
+        },
+      },
+      { label: "Select all", onSelect: () => v.dispatch({ selection: { anchor: 0, head: v.state.doc.length } }) },
+      { separator: true },
+      { label: selected ? "Format selection" : "Format SQL", disabled: blank, onSelect: () => formatRef.current(v) },
+    ];
+  };
     const state = EditorState.create({
       doc: initialDoc,
       extensions: [
@@ -195,11 +262,22 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
         drawSelection(),
         history(),
         bracketMatching(),
+        highlightSelectionMatches(),
+        lintGutter(),
+        EditorView.domEventHandlers({
+          contextmenu: (e, v) => {
+            e.preventDefault();
+            const { from, to } = v.state.selection.main;
+            const items = menuItems(v, from !== to, !v.state.doc.toString().trim());
+            setMenu({ x: e.clientX, y: e.clientY, items, close: () => (setMenu(null), v.focus()) });
+            return true;
+          },
+        }),
         language.current.of(languageExt),
         syntaxHighlighting(highlight),
         placeholder(`Write SQL here. ${show(bindingFor("run", settingsRef.current.keys))} runs the statement under the cursor.`),
         theme,
-        runKey.current.of(Prec.highest(runKeymap(settingsRef.current.keys, runHereRef))),
+        runKey.current.of(editorKeymap(settingsRef.current.keys, runHereRef, formatRef)),
         keymap.of([...closeBracketsKeymap, ...historyKeymap, indentWithTab, ...defaultKeymap]),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {
@@ -221,7 +299,7 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
   }, []);
 
   useEffect(() => {
-    view.current?.dispatch({ effects: [prefs.current.reconfigure(prefsExtension(settings)), runKey.current.reconfigure(runKeymap(settings.keys, runHereRef))] });
+    view.current?.dispatch({ effects: [prefs.current.reconfigure(prefsExtension(settings)), runKey.current.reconfigure(editorKeymap(settings.keys, runHereRef, formatRef))] });
   }, [settings]);
 
   useEffect(() => {
@@ -246,8 +324,21 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
         },
       ];
     }
+    v.dispatch({ effects: diagnostics.length ? EditorView.scrollIntoView(diagnostics[0].from, { y: "nearest", yMargin: 24 }) : [] });
     v.dispatch(setDiagnostics(v.state, diagnostics));
   }, [error]);
 
-  return <div className="sql-editor" ref={host} />;
+  return (
+    <>
+      <div className="sql-editor" ref={host} />
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          items={menu.items}
+          onClose={menu.close}
+        />
+      )}
+    </>
+  );
 }
