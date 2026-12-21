@@ -2,6 +2,7 @@
 name = "recordpro"
 version = "0.1.0"
 description = "RecordPro, a desktop database IDE"
+license = "Apache-2.0"
 authors = []
 edition = "2024"
 
