@@ -442,3 +442,41 @@ export function missingIndexHint(node: PlanNode): { table: string; columns: stri
   const columns = [...new Set([...filter.matchAll(/\(?"?([a-z_][a-z0-9_]*)"?\s*(?:=|>=|<=|>|<|~~|IN\b)/gi)].map((m) => m[1].toLowerCase()))];
   return columns.length ? { table, columns } : null;
 }
+
+// ---- flame graph ----
+
+export interface FlameBlock {
+  node: PlanNode;
+  /** Same path as `flattenPlan` gives the node, so a selection means the same node in both views. */
+  path: string;
+  depth: number;
+  /** Left edge and width as fractions (0–1) of the root's width. */
+  x: number;
+  w: number;
+  ms: number;
+}
+
+/**
+ * Blocks for an icicle-style flame graph: the root fills the width and each node's width is its share of the
+ * root's time. Children sit side by side inside their parent. When loops or parallel workers make children add
+ * up to more than their parent, they are scaled down to fit. A node with no time is left out, with what is below it.
+ */
+export function flameBlocks(root: PlanNode | null): FlameBlock[] {
+  const total = root?.total_ms ?? 0;
+  if (!root || !(total > 0)) return [];
+  const out: FlameBlock[] = [];
+  const place = (node: PlanNode, path: string, depth: number, x: number, w: number) => {
+    out.push({ node, path, depth, x, w, ms: node.total_ms ?? 0 });
+    const kids = node.children.map((c, i) => ({ c, i })).filter(({ c }) => (c.total_ms ?? 0) > 0);
+    const want = kids.reduce((s, { c }) => s + c.total_ms! / total, 0);
+    const scale = want > w ? w / want : 1;
+    let at = x;
+    for (const { c, i } of kids) {
+      const cw = (c.total_ms! / total) * scale;
+      place(c, `${path}.${i}`, depth + 1, at, cw);
+      at += cw;
+    }
+  };
+  place(root, "0", 0, 0, 1);
+  return out;
+}

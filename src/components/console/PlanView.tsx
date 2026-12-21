@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import type { Plan } from "@/lib/api";
-import { flattenPlan, formatMs, missingIndexHint } from "@/lib/db/schemaTools";
+import { flameBlocks, flattenPlan, formatMs, missingIndexHint } from "@/lib/db/schemaTools";
 import { Icon } from "@/components/common/Icon";
 import { Button } from "@/components/common/ui";
 
@@ -17,9 +17,12 @@ interface Props {
 }
 
 export function PlanView({ plan, onOpenInEditor, driver, sql }: Props) {
-  const [view, setView] = useState<"tree" | "raw">("tree");
+  const [view, setView] = useState<"tree" | "flame" | "raw">("tree");
   const [selectedPath, setSelectedPath] = useState("0");
   const rows = useMemo(() => flattenPlan(plan.root), [plan.root]);
+  const blocks = useMemo(() => flameBlocks(plan.root), [plan.root]);
+  const slowPath = rows.find((r) => r.slow)?.path;
+  const flameWhy = blocks.length ? undefined : "The flame graph needs timings. Run the plan with Analyze (a plain SELECT), on PostgreSQL or MySQL.";
   const selected = rows.find((r) => r.path === selectedPath) ?? rows[0];
   const hint = selected ? missingIndexHint(selected.node) : null;
   const timed = plan.analyzed;
@@ -54,10 +57,10 @@ export function PlanView({ plan, onOpenInEditor, driver, sql }: Props) {
           ))}
         </div>
         <div className="segmented plan-seg" role="tablist" aria-label="Plan views">
-          <button type="button" role="tab" aria-selected={view === "tree"} className={"seg" + (view === "tree" ? " active" : "")} onClick={() => setView("tree")}>
+          <button type="button" role="tab" aria-selected={view === "tree" || (view === "flame" && !blocks.length)} className={"seg" + (view === "tree" || (view === "flame" && !blocks.length) ? " active" : "")} onClick={() => setView("tree")}>
             Tree
           </button>
-          <button type="button" role="tab" aria-selected="false" className="seg" disabled title="The flame graph is not built yet">
+          <button type="button" role="tab" aria-selected={view === "flame"} className={"seg" + (view === "flame" ? " active" : "")} disabled={!blocks.length} title={flameWhy} onClick={() => setView("flame")}>
             Flame graph
           </button>
           <button type="button" role="tab" aria-selected={view === "raw"} className={"seg" + (view === "raw" ? " active" : "")} onClick={() => setView("raw")}>
@@ -73,6 +76,22 @@ export function PlanView({ plan, onOpenInEditor, driver, sql }: Props) {
       ) : (
         <div className="plan-body">
           <div className="plan-tablewrap">
+            {view === "flame" && blocks.length > 0 ? (
+              <div className="flame" role="group" aria-label="Flame graph. Each block is a plan node; its width is its share of the total time." style={{ height: (Math.max(...blocks.map((b) => b.depth)) + 1) * 26 }}>
+                {blocks.map((b) => (
+                  <button
+                    key={b.path}
+                    type="button"
+                    className={"flame-block" + (b.path === selected?.path ? " sel" : "") + (b.path === slowPath ? " slow" : "")}
+                    style={{ left: `${b.x * 100}%`, width: `${b.w * 100}%`, top: b.depth * 26 }}
+                    title={`${b.node.label}${b.node.detail ? ` ${b.node.detail}` : ""}\n${formatMs(b.ms)} total · ${formatMs(b.node.self_ms)} in this node · ${Math.round(b.w * 100)}% of the total`}
+                    onClick={() => setSelectedPath(b.path)}
+                  >
+                    <span>{b.node.label}</span>
+                  </button>
+                ))}
+              </div>
+            ) : (
             <table className="pt" aria-label="Plan nodes">
               <thead>
                 <tr>
@@ -112,6 +131,7 @@ export function PlanView({ plan, onOpenInEditor, driver, sql }: Props) {
                 ))}
               </tbody>
             </table>
+            )}
           </div>
 
           {selected && (
