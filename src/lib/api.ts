@@ -202,6 +202,10 @@ export interface DdlOptions {
   indexes: boolean;
   comments: boolean;
   qualify: boolean;
+  /** The owner (PostgreSQL) and the privileges granted on the table. */
+  grants: boolean;
+  /** Foreign keys as ALTER TABLE statements after the table and its indexes. PostgreSQL only. */
+  fk_last: boolean;
 }
 
 export interface PlanNode {

@@ -80,6 +80,13 @@ pub struct DdlOptions {
     pub comments: bool,
     /// Write `schema.table` rather than `table`.
     pub qualify: bool,
+    /// Add the owner (PostgreSQL) and the privileges granted on the table.
+    #[serde(default)]
+    pub grants: bool,
+    /// Write foreign keys as `ALTER TABLE … ADD CONSTRAINT` after the table and its indexes, so tables can be
+    /// created in any order. PostgreSQL only: MySQL and SQLite write them inside CREATE TABLE.
+    #[serde(default)]
+    pub fk_last: bool,
 }
 
 impl Default for DdlOptions {
@@ -88,8 +95,69 @@ impl Default for DdlOptions {
             indexes: true,
             comments: true,
             qualify: true,
+            grants: false,
+            fk_last: false,
         }
     }
+}
+
+/// One privilege held by one grantee on a table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grant {
+    /// As it must appear after `TO`: already quoted, or `PUBLIC`.
+    pub grantee: String,
+    pub privilege: String,
+    pub grantable: bool,
+}
+
+/// The usual table privileges come first, in this order; any other (MySQL has many) follow alphabetically.
+const PRIVILEGE_ORDER: [&str; 7] = [
+    "SELECT",
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "TRUNCATE",
+    "REFERENCES",
+    "TRIGGER",
+];
+
+fn privilege_rank(p: &str) -> (usize, String) {
+    let at = PRIVILEGE_ORDER
+        .iter()
+        .position(|k| *k == p)
+        .unwrap_or(PRIVILEGE_ORDER.len());
+    (at, p.to_string())
+}
+
+/// `GRANT` statements for one object (`on` is what follows `ON`): one per grantee, and a separate one for the
+/// privileges that carry `WITH GRANT OPTION`. Sorted, so the same grants always give the same text.
+pub fn grant_statements(on: &str, grants: &[Grant]) -> Vec<String> {
+    let mut groups: Vec<(String, bool, Vec<String>)> = Vec::new();
+    for g in grants {
+        match groups
+            .iter_mut()
+            .find(|(who, opt, _)| *who == g.grantee && *opt == g.grantable)
+        {
+            Some((_, _, list)) => {
+                if !list.contains(&g.privilege) {
+                    list.push(g.privilege.clone());
+                }
+            }
+            None => groups.push((g.grantee.clone(), g.grantable, vec![g.privilege.clone()])),
+        }
+    }
+    groups.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+    groups
+        .into_iter()
+        .map(|(who, opt, mut list)| {
+            list.sort_by_key(|p| privilege_rank(p));
+            format!(
+                "GRANT {} ON {on} TO {who}{};",
+                list.join(", "),
+                if opt { " WITH GRANT OPTION" } else { "" }
+            )
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]

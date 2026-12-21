@@ -4,8 +4,8 @@ use sqlx::{AssertSqlSafe, Row};
 
 use super::plan;
 use super::{
-    CheckConstraint, ColumnDetail, DdlOptions, ForeignKey, IndexDetail, Plan, TableDetail,
-    TableStats,
+    CheckConstraint, ColumnDetail, DdlOptions, ForeignKey, Grant, IndexDetail, Plan, TableDetail,
+    TableStats, grant_statements,
 };
 use crate::db::TableKind;
 use crate::db::drivers::postgres::quote_ident;
@@ -353,6 +353,9 @@ pub async fn table_ddl(
         if options.comments {
             comments(pool, &rel, &name, &mut out).await?;
         }
+        if options.grants {
+            access(pool, &rel, &name, &mut out).await?;
+        }
         return Ok(out);
     }
 
@@ -403,15 +406,22 @@ pub async fn table_ddl(
     }
     // Primary key, unique, foreign key, then check: the order pg_dump uses.
     let cons = sqlx::query(
-        "SELECT conname::text, pg_get_constraintdef(oid, true) FROM pg_constraint WHERE conrelid = $1 AND contype IN ('p', 'u', 'f', 'c') \
+        "SELECT conname::text, pg_get_constraintdef(oid, true), contype::text FROM pg_constraint WHERE conrelid = $1 AND contype IN ('p', 'u', 'f', 'c') \
          ORDER BY CASE contype WHEN 'p' THEN 1 WHEN 'u' THEN 2 WHEN 'f' THEN 3 ELSE 4 END, conname",
     )
     .bind(rel.oid)
     .fetch_all(pool)
     .await?;
+    // With `fk_last`, foreign keys are written after the table and its indexes, so tables can be created in any order.
+    let mut later: Vec<(String, String)> = Vec::new();
     for r in &cons {
-        let (n, def): (String, String) = (r.try_get(0)?, r.try_get(1)?);
-        lines.push(format!("    CONSTRAINT {} {def}", qi(&n)));
+        let (n, def, kind): (String, String, String) =
+            (r.try_get(0)?, r.try_get(1)?, r.try_get(2)?);
+        if options.fk_last && kind == "f" {
+            later.push((n, def));
+        } else {
+            lines.push(format!("    CONSTRAINT {} {def}", qi(&n)));
+        }
     }
     let mut out = format!("CREATE TABLE {name} (\n{}\n);\n", lines.join(",\n"));
 
@@ -440,10 +450,60 @@ pub async fn table_ddl(
             out.push_str(";\n");
         }
     }
+    if !later.is_empty() {
+        out.push('\n');
+        for (n, def) in &later {
+            out.push_str(&format!(
+                "ALTER TABLE ONLY {name}\n    ADD CONSTRAINT {} {def};\n",
+                qi(n)
+            ));
+        }
+    }
     if options.comments {
         comments(pool, &rel, &name, &mut out).await?;
     }
+    if options.grants {
+        access(pool, &rel, &name, &mut out).await?;
+    }
     Ok(out)
+}
+
+/// The owner and the privileges other roles hold. What the owner holds on its own object is implied, so it is not
+/// repeated, and column-level privileges are not read.
+async fn access(pool: &PgPool, rel: &Rel, name: &str, out: &mut String) -> AppResult<()> {
+    let owner: String = sqlx::query("SELECT pg_get_userbyid(relowner)::text FROM pg_class WHERE oid = $1")
+        .bind(rel.oid)
+        .fetch_one(pool)
+        .await?
+        .try_get(0)?;
+    let kind = match rel.relkind.as_str() {
+        "v" => "VIEW",
+        "m" => "MATERIALIZED VIEW",
+        _ => "TABLE",
+    };
+    let rows = sqlx::query(
+        "SELECT CASE WHEN a.grantee = 0 THEN NULL ELSE pg_get_userbyid(a.grantee)::text END, a.privilege_type::text, a.is_grantable \
+         FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a WHERE c.oid = $1 AND a.grantee <> c.relowner",
+    )
+    .bind(rel.oid)
+    .fetch_all(pool)
+    .await?;
+    let mut grants = Vec::new();
+    for r in rows {
+        let who: Option<String> = r.try_get(0)?;
+        grants.push(Grant {
+            grantee: who.map_or_else(|| "PUBLIC".to_string(), |w| qi(&w)),
+            privilege: r.try_get(1)?,
+            grantable: r.try_get(2)?,
+        });
+    }
+    out.push('\n');
+    out.push_str(&format!("ALTER {kind} {name} OWNER TO {};\n", qi(&owner)));
+    for g in grant_statements(&format!("TABLE {name}"), &grants) {
+        out.push_str(&g);
+        out.push('\n');
+    }
+    Ok(())
 }
 
 /// A column filled from its own sequence is written as `serial`/`bigserial`:
