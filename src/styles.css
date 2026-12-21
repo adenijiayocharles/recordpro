@@ -2945,3 +2945,4 @@ tr.st-row:hover .st-actions, tr.st-row:focus-within .st-actions { display: inlin
 .cell-modal-text { width: 100%; min-height: 220px; box-sizing: border-box; resize: vertical; padding: 10px 12px; background: var(--bg); color: var(--text); border: 1px solid var(--line-2); border-radius: 6px; font-size: var(--editor-size, 13px); line-height: 1.5; }
 .grid-toast { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 5; padding: 6px 12px; background: var(--k-1b1f27); border: 1px solid var(--line-2); border-radius: 6px; font-size: 12px; box-shadow: 0 6px 18px color-mix(in srgb, black 40%, transparent); }
 .grid-split { position: relative; }
+.status-scope { font-weight: 600; color: var(--text-2); }
