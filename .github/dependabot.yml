@@ -1,0 +1,8 @@
+# Keeps the pinned action SHAs in the workflows up to date.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: development
+    schedule:
+      interval: weekly

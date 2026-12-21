@@ -32,9 +32,13 @@ Both sides are grouped by feature, and every test lives in a `tests` folder that
 
 ## Git workflow
 
-- `main` takes pull requests from `development` only. `development` takes pull requests from feature branches only. Nobody pushes to either directly, and there are no GitHub Actions.
+- `main` takes pull requests from `development` only. `development` takes pull requests from feature branches only. Nobody pushes to either directly. The only GitHub Action is `.github/workflows/release.yml` (see Releases below).
 - GitHub cannot enforce this on a private repo without a paid plan, so `.githooks/pre-push` refuses pushes to `main` and `development` from this machine. After cloning, run `git config core.hooksPath .githooks` once. `git push --no-verify` skips it, so do not use it for these branches.
 - Work on a feature branch off `development`, push that branch, and open a PR into `development`. Do not push, open PRs or merge unless asked.
+
+## Releases
+
+Merging a PR into `main` runs `.github/workflows/release.yml`: it type-checks, lints and tests, then builds the macOS `.dmg` for Apple Silicon and Intel and publishes a GitHub Release. The version comes from the git tags, not from the files in the repo: the first release is `v0.1.0`, each later one is patch + 1, and a `minor` or `major` label on the merged PR bumps that part instead (`scripts/next-version.mjs`, tested). The computed version is stamped into `tauri.conf.json` during the build only, so the version fields in the repo are not the release version. If the tag already exists the run is skipped. The release is a draft until both builds finish. Signing and notarization happen only when the repo secrets `APPLE_SIGNING_IDENTITY`, `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID` are set; without them the build is unsigned. The `minor` and `major` labels must exist in the GitHub repo.
 
 ## Keeping `target/` small
 
