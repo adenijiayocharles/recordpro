@@ -136,12 +136,6 @@ export function Explorer(props: Props) {
           { label: "Copy name", onSelect: () => copy(config.name) },
           { label: "Collapse all", disabled: !conn, onSelect: () => conn && collapse(conn) },
           { separator: true },
-          {
-            label: "New table…",
-            disabled: !diagramSchema,
-            hint: conn ? (diagramSchema ? undefined : "No schema to add it to") : "Connect first",
-            onSelect: () => conn && diagramSchema && props.onNewTable(conn, diagramSchema),
-          },
           { label: "New schema…", ...later(PHASE3) },
           { label: "Export…", ...later(PHASE3) },
           { label: "Compare…", disabled: !conn, hint: conn ? undefined : "Connect first", onSelect: () => conn && props.onCompare(conn) },
