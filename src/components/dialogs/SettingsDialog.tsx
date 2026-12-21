@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Dialog } from "@/components/dialogs/Dialog";
 import { ACTIONS, FIXED, bindingFor, bindingFromEvent, conflict, show, type ActionId } from "@/lib/app/keymap";
-import { ACCENTS, DEFAULTS, getSettings, saveSettings, type Settings } from "@/lib/app/settings";
+import { ACCENTS, APP_FONTS, DEFAULTS, getSettings, saveSettings, type Settings } from "@/lib/app/settings";
 import { Button, Select, TextInput } from "@/components/common/ui";
 import { appVersion, updater, useUpdate } from "@/lib/app/updater";
 
@@ -42,6 +42,8 @@ function Check({ label, checked, onChange }: { label: string; checked: boolean; 
 type Choice = readonly [string, string];
 
 /** Settings are a draft until Apply or OK, so Cancel throws every change away. */
+const APP_FONT_CHOICES = (Object.keys(APP_FONTS) as (keyof typeof APP_FONTS)[]).map((f) => [f, f === "System" ? "System (SF Pro)" : f] as [keyof typeof APP_FONTS, string]);
+
 export function SettingsDialog({ onClose, onInstall, section: first }: { onClose: () => void; onInstall: () => void; section?: Section }) {
   const [draft, setDraft] = useState<Settings>(getSettings);
   const [section, setSection] = useState<Section>(first ?? "appearance");
@@ -142,6 +144,7 @@ export function SettingsDialog({ onClose, onInstall, section: first }: { onClose
                 <Row label="Density" note="The height of rows in the Database Explorer.">
                   {pick("density", [["compact", "Compact"], ["comfortable", "Comfortable"], ["roomy", "Roomy"]])}
                 </Row>
+                <Row label="App font">{pick("appFont", APP_FONT_CHOICES)}</Row>
                 <Row label="Editor font">{pick("editorFont", [["JetBrains Mono", "JetBrains Mono"], ["SF Mono", "SF Mono"], ["Menlo", "Menlo"]])}</Row>
                 <Row label="Size (px)">{num("editorSize", 10, 24, 90)}</Row>
                 <Row label="Line height (px)">{num("editorLine", 14, 40, 90)}</Row>
