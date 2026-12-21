@@ -21,7 +21,7 @@ export function ImportConnectionsDialog({ onClose, onImported }: Props) {
 
   const select = (list: ImportFound[], tool: string | null) => {
     const groups = groupFound(list);
-    setTicked(Object.fromEntries(groups.map((g) => [g.tool, defaultSelection(g.items)])));
+    setTicked(Object.fromEntries(groups.map((g) => [g.tool, defaultSelection(g)])));
     setActive(tool ?? groups.find((g) => g.items.length > 0)?.tool ?? groups[0]?.tool ?? null);
   };
 
@@ -59,7 +59,7 @@ export function ImportConnectionsDialog({ onClose, onImported }: Props) {
       setFound(list);
       // Keep what was already ticked; the new file's own rows start ticked.
       const next = groupFound(list);
-      setTicked((t) => Object.fromEntries(next.map((g) => [g.tool, g.tool === file.tool ? defaultSelection(g.items) : (t[g.tool] ?? defaultSelection(g.items))])));
+      setTicked((t) => Object.fromEntries(next.map((g) => [g.tool, g.tool === file.tool ? defaultSelection(g) : (t[g.tool] ?? defaultSelection(g))])));
       setActive(file.tool);
     } catch (e) {
       setError(errorMessage(e));
@@ -135,6 +135,7 @@ export function ImportConnectionsDialog({ onClose, onImported }: Props) {
                       <th>Name</th>
                       <th>Type</th>
                       <th>Address</th>
+                      <th>From</th>
                       <th>Status</th>
                     </tr>
                   </thead>
@@ -149,6 +150,9 @@ export function ImportConnectionsDialog({ onClose, onImported }: Props) {
                         <td className="import-conn-addr" title={addressOf(c)}>
                           {addressOf(c)}
                         </td>
+                        <td className="import-conn-addr" title={c.source}>
+                          {c.source.split("/").slice(-3).join("/")}
+                        </td>
                         <td>
                           <span className={"pill " + (c.existing ? "amber" : "green")}>{c.existing ? "Already added" : "New"}</span>
                         </td>
@@ -159,6 +163,9 @@ export function ImportConnectionsDialog({ onClose, onImported }: Props) {
               )}
               {group.skipped > 0 && <p className="dim">{group.skipped} left out: another kind of database, or no address.</p>}
             </>
+          )}
+          {group?.tool === "datagrip" && (
+            <p className="dim import-conn-note">DataGrip data sources live inside project folders, and a project you downloaded can point anywhere. Check each address and tick only the ones you recognise.</p>
           )}
           <p className="dim import-conn-note">Passwords are not imported. Open an imported data source and use Edit to enter one.</p>
           {error && (
