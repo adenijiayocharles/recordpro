@@ -395,15 +395,6 @@ export default function App() {
           onHistory={openHistory}
           compareActive={activeTab?.kind === "compare"}
           onCompare={sqlConn ? () => openCompare(sqlConn) : null}
-          diagramActive={activeTab?.kind === "diagram"}
-          onDiagram={
-            sqlConn
-              ? () => {
-                  const s = activeTab?.kind === "table" || activeTab?.kind === "diagram" ? activeTab.schema : defaultSchema(sqlConn.schema)?.name;
-                  if (s) openDiagram(sqlConn, s);
-                }
-              : null
-          }
         />
         <Explorer
           saved={saved}
