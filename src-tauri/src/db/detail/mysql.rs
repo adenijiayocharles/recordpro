@@ -3,8 +3,8 @@ use sqlx::{AssertSqlSafe, Row};
 
 use super::plan;
 use super::{
-    CheckConstraint, ColumnDetail, DdlOptions, ForeignKey, IndexDetail, Plan, TableDetail,
-    TableStats,
+    CheckConstraint, ColumnDetail, DdlOptions, ForeignKey, Grant, IndexDetail, Plan, TableDetail,
+    TableStats, grant_statements,
 };
 use crate::db::TableKind;
 use crate::db::drivers::mysql::quote_ident;
@@ -270,7 +270,8 @@ pub async fn table_detail(pool: &MySqlPool, schema: &str, table: &str) -> AppRes
 }
 
 /// MySQL writes its own DDL. Its indexes and comments live inside the CREATE
-/// statement, so those two options cannot be left out; only qualifying applies.
+/// statement, so those two options cannot be left out; qualifying and grants apply.
+/// A table has no owner in MySQL, so only the privileges granted on it are added.
 pub async fn table_ddl(
     pool: &MySqlPool,
     schema: &str,
@@ -302,7 +303,42 @@ pub async fn table_ddl(
             }
         }
     }
-    Ok(format!("{};\n", ddl.trim_end().trim_end_matches(';')))
+    let mut out = format!("{};\n", ddl.trim_end().trim_end_matches(';'));
+    if options.grants {
+        // The server writes each grantee already quoted, as 'user'@'host'.
+        let rows = sqlx::query(
+            "SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.TABLE_PRIVILEGES \
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+        )
+        .bind(schema)
+        .bind(table)
+        .fetch_all(pool)
+        .await?;
+        let grants: Vec<Grant> = rows
+            .iter()
+            .map(|r| {
+                Ok(Grant {
+                    grantee: req(r, 0)?,
+                    privilege: req(r, 1)?,
+                    grantable: req(r, 2)? == "YES",
+                })
+            })
+            .collect::<AppResult<_>>()?;
+        let on = if options.qualify {
+            qualified
+        } else {
+            quote_ident(table)
+        };
+        let lines = grant_statements(&on, &grants);
+        if !lines.is_empty() {
+            out.push('\n');
+            for l in lines {
+                out.push_str(&l);
+                out.push('\n');
+            }
+        }
+    }
+    Ok(out)
 }
 
 pub async fn relations(pool: &MySqlPool, schema: &str) -> AppResult<Vec<ForeignKey>> {

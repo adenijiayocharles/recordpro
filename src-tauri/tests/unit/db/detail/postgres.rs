@@ -184,6 +184,7 @@ async fn live_ddl_round_trips() {
             indexes: false,
             comments: false,
             qualify: false,
+            ..Default::default()
         },
     )
     .await
@@ -287,4 +288,180 @@ async fn live_relations_and_explain() {
         .execute(&pool)
         .await
         .expect("pool not left in a failed transaction");
+}
+
+#[tokio::test]
+async fn live_ddl_owner_and_grants() {
+    let Some(pool) = live().await else { return };
+    for sql in [
+        "DROP OWNED BY rp_reader; DROP ROLE IF EXISTS rp_reader",
+        "DROP OWNED BY rp_writer; DROP ROLE IF EXISTS rp_writer",
+    ] {
+        // The roles may not exist yet on a fresh server; that is fine.
+        let _ = sqlx::raw_sql(sql).execute(&pool).await;
+    }
+    for sql in [
+        "CREATE ROLE rp_reader",
+        "CREATE ROLE rp_writer",
+        "GRANT SELECT ON rp_detail.customers TO rp_reader",
+        "GRANT INSERT, UPDATE ON rp_detail.customers TO rp_writer WITH GRANT OPTION",
+        "GRANT SELECT ON rp_detail.customers TO PUBLIC",
+        "GRANT SELECT ON rp_detail.big TO rp_reader",
+    ] {
+        sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let me: String = sqlx::query_scalar("SELECT current_user::text")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    let off = table_ddl(&pool, "rp_detail", "customers", DdlOptions::default())
+        .await
+        .unwrap();
+    assert!(!off.contains("OWNER TO") && !off.contains("GRANT "), "{off}");
+
+    let with = DdlOptions {
+        grants: true,
+        ..Default::default()
+    };
+    let ddl = table_ddl(&pool, "rp_detail", "customers", with)
+        .await
+        .unwrap();
+    assert!(
+        ddl.contains(&format!(
+            "ALTER TABLE rp_detail.customers OWNER TO {};",
+            qi(&me)
+        )),
+        "{ddl}"
+    );
+    assert!(
+        ddl.contains("GRANT SELECT ON TABLE rp_detail.customers TO PUBLIC;"),
+        "{ddl}"
+    );
+    assert!(
+        ddl.contains("GRANT SELECT ON TABLE rp_detail.customers TO rp_reader;"),
+        "{ddl}"
+    );
+    assert!(
+        ddl.contains(
+            "GRANT INSERT, UPDATE ON TABLE rp_detail.customers TO rp_writer WITH GRANT OPTION;"
+        ),
+        "{ddl}"
+    );
+    assert!(
+        !ddl
+            .lines()
+            .any(|l| l.starts_with("GRANT ") && l.ends_with(&format!(" TO {};", qi(&me)))),
+        "the owner's own privileges are implied: {ddl}"
+    );
+    assert!(
+        ddl.rfind("COMMENT ON").unwrap() < ddl.find("OWNER TO").unwrap(),
+        "owner and grants come last"
+    );
+
+    // A view is altered as a view.
+    let view = table_ddl(&pool, "rp_detail", "big", with).await.unwrap();
+    assert!(
+        view.contains(&format!("ALTER VIEW rp_detail.big OWNER TO {};", qi(&me))),
+        "{view}"
+    );
+    assert!(
+        view.contains("GRANT SELECT ON TABLE rp_detail.big TO rp_reader;"),
+        "{view}"
+    );
+
+    // The statements run, on a rebuilt table too.
+    let no_schema = table_ddl(
+        &pool,
+        "rp_detail",
+        "customers",
+        DdlOptions {
+            qualify: false,
+            ..with
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        no_schema.contains("ALTER TABLE customers OWNER TO")
+            && no_schema.contains("GRANT SELECT ON TABLE customers TO rp_reader;"),
+        "{no_schema}"
+    );
+
+    for sql in [
+        "DROP OWNED BY rp_reader",
+        "DROP OWNED BY rp_writer",
+        "DROP ROLE rp_reader",
+        "DROP ROLE rp_writer",
+    ] {
+        sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn live_ddl_foreign_keys_after_the_table_and_its_indexes() {
+    let Some(pool) = live().await else { return };
+    for sql in [
+        "CREATE INDEX payments_order_idx ON rp_detail.payments (order_id)",
+        "COMMENT ON TABLE rp_detail.payments IS 'Money in'",
+    ] {
+        sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let last = DdlOptions {
+        fk_last: true,
+        ..Default::default()
+    };
+    let ddl = table_ddl(&pool, "rp_detail", "payments", last)
+        .await
+        .unwrap();
+    let create = ddl.split(");\n").next().unwrap();
+    assert!(
+        !create.contains("FOREIGN KEY"),
+        "foreign keys leave CREATE TABLE: {ddl}"
+    );
+    assert!(
+        create.contains("CONSTRAINT payments_pkey PRIMARY KEY (id)"),
+        "{ddl}"
+    );
+    let alter = ddl
+        .find("ALTER TABLE ONLY rp_detail.payments\n    ADD CONSTRAINT payments_order_id_fkey FOREIGN KEY (order_id) REFERENCES rp_detail.orders(id);")
+        .unwrap_or_else(|| panic!("{ddl}"));
+    let index = ddl.find("CREATE INDEX payments_order_idx").unwrap();
+    let comment = ddl.find("COMMENT ON TABLE").unwrap();
+    assert!(
+        index < alter && alter < comment,
+        "table, indexes, foreign keys, then comments: {ddl}"
+    );
+
+    // Same table, default order: the key stays inside, as before.
+    let inline = table_ddl(&pool, "rp_detail", "payments", DdlOptions::default())
+        .await
+        .unwrap();
+    assert!(
+        inline.contains("FOREIGN KEY (order_id)") && !inline.contains("ALTER TABLE ONLY"),
+        "{inline}"
+    );
+
+    // Rebuilt from the text, the table has the same key.
+    sqlx::raw_sql("DROP TABLE rp_detail.payments")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(AssertSqlSafe(ddl))
+        .execute(&pool)
+        .await
+        .expect("runs as written");
+    let fks: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_constraint WHERE conrelid = 'rp_detail.payments'::regclass AND contype = 'f'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(fks, 1);
 }

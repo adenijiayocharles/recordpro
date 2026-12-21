@@ -159,9 +159,9 @@ async fn live_unsorted_pages_follow_the_primary_key() {
     assert_eq!(
         pairs,
         [
-            (json!("x"), json!(1)),
-            (json!("x"), json!(2)),
-            (json!("y"), json!(1))
+            (json!("x"), json!("1")),
+            (json!("x"), json!("2")),
+            (json!("y"), json!("1"))
         ]
     );
     // A table with no key still pages by physical position.

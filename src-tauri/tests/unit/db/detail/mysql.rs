@@ -215,3 +215,84 @@ async fn live_ddl_relations_and_explain() {
         .await
         .expect("pool usable after an error");
 }
+
+#[tokio::test]
+async fn live_ddl_grants() {
+    let Some(pool) = live().await else { return };
+    let db = cfg().unwrap().database;
+    for sql in [
+        "DROP USER IF EXISTS 'rp_reader'@'%'",
+        "DROP USER IF EXISTS 'rp_writer'@'localhost'",
+        "CREATE USER 'rp_reader'@'%'",
+        "CREATE USER 'rp_writer'@'localhost'",
+        "GRANT SELECT ON customers TO 'rp_reader'@'%'",
+        "GRANT INSERT, UPDATE ON customers TO 'rp_writer'@'localhost' WITH GRANT OPTION",
+        "GRANT SELECT ON big TO 'rp_reader'@'%'",
+    ] {
+        sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let plain = table_ddl(&pool, &db, "customers", DdlOptions::default())
+        .await
+        .unwrap();
+    assert!(!plain.contains("GRANT "), "{plain}");
+
+    let with = DdlOptions {
+        grants: true,
+        ..Default::default()
+    };
+    let ddl = table_ddl(&pool, &db, "customers", with).await.unwrap();
+    assert!(
+        ddl.contains(&format!(
+            "GRANT SELECT ON `{db}`.`customers` TO 'rp_reader'@'%';"
+        )),
+        "{ddl}"
+    );
+    assert!(
+        ddl.contains(&format!(
+            "GRANT INSERT, UPDATE ON `{db}`.`customers` TO 'rp_writer'@'localhost' WITH GRANT OPTION;"
+        )),
+        "{ddl}"
+    );
+    assert!(!ddl.contains("OWNER"), "MySQL tables have no owner: {ddl}");
+    assert!(
+        ddl.find("GRANT ").unwrap() > ddl.rfind(')').unwrap(),
+        "grants follow the CREATE statement"
+    );
+
+    // Not qualifying leaves the name bare, for the same grants.
+    let bare = table_ddl(
+        &pool,
+        &db,
+        "customers",
+        DdlOptions {
+            qualify: false,
+            ..with
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        bare.contains("GRANT SELECT ON `customers` TO 'rp_reader'@'%';"),
+        "{bare}"
+    );
+
+    // A table nobody was granted anything on adds nothing; a view reads its own grants.
+    let none = table_ddl(&pool, &db, "orders", with).await.unwrap();
+    assert!(!none.contains("GRANT "), "{none}");
+    let view = table_ddl(&pool, &db, "big", with).await.unwrap();
+    assert!(
+        view.contains(&format!("GRANT SELECT ON `{db}`.`big` TO 'rp_reader'@'%';")),
+        "{view}"
+    );
+
+    for sql in [
+        "DROP USER 'rp_reader'@'%'",
+        "DROP USER 'rp_writer'@'localhost'",
+    ] {
+        sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+    }
+}
