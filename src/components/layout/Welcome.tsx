@@ -87,10 +87,10 @@ export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSam
                   <span className="recent-path" title={connDetail(c)}>
                     {DRIVER_LABEL[c.driver]} · {c.driver === "sqlite" ? (c.file ?? "") : connDetail(c)}
                   </span>
-                  <button type="button" className="icon-btn small bordered" disabled={busy} aria-label={`Open ${c.name}`} title="Open" onClick={() => onOpenSaved(c)}>
+                  <button type="button" className="icon-btn small" disabled={busy} aria-label={`Open ${c.name}`} title="Open" onClick={() => onOpenSaved(c)}>
                     <Icon d={PATHS.play} size={14} />
                   </button>
-                  <button type="button" className="icon-btn small bordered" disabled={busy} aria-label={`Edit ${c.name}`} title="Edit" onClick={() => onEdit(c)}>
+                  <button type="button" className="icon-btn small" disabled={busy} aria-label={`Edit ${c.name}`} title="Edit" onClick={() => onEdit(c)}>
                     <Icon d={PATHS.edit} size={14} />
                   </button>
                   <button type="button" className="icon-btn small" aria-label={`Remove ${c.name}`} title="Remove" onClick={() => onRemove(c)}>
