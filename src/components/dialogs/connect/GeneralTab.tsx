@@ -6,6 +6,14 @@ import { copyText } from "@/lib/app/clipboard";
 import { useFlash } from "@/lib/hooks/useFlash";
 import { SecretField, browseFile, num, type SecretState } from "@/components/dialogs/connect/fields";
 
+/** What a URL for each database looks like, shown in the empty box. */
+const URL_EXAMPLE: Partial<Record<ConnectionConfig["driver"], string>> = {
+  postgres: "Paste postgresql://user:password@host:5432/database?sslmode=require",
+  mysql: "Paste mysql://user:password@host:3306/database?ssl-mode=REQUIRED",
+  mongodb: "Paste mongodb://user:password@host:27017/database?authSource=admin",
+  redis: "Paste redis://:password@host:6379/0 (rediss:// for TLS)",
+};
+
 interface Props {
   cfg: ConnectionConfig;
   patch: (change: Partial<ConnectionConfig>) => void;
@@ -95,7 +103,7 @@ export function GeneralTab({ cfg, patch, patchAdv, nameRef, onNameTyped, changeF
                   value={draft ?? formUrl}
                   spellCheck={false}
                   autoComplete="off"
-                  placeholder="Paste postgres://user:password@host:5432/db?sslmode=require"
+                  placeholder={URL_EXAMPLE[cfg.driver] ?? ""}
                   aria-invalid={urlProblem ? true : undefined}
                   onChange={(e) => {
                     setDraft(e.target.value);
