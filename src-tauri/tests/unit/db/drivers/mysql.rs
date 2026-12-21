@@ -394,3 +394,22 @@ async fn live_wrong_password_and_dead_port_fail_cleanly() {
     assert!(connect(&cfg, password().as_deref(), None).await.is_err());
     assert!(started.elapsed() < Duration::from_secs(8));
 }
+
+#[tokio::test]
+async fn live_check_finds_syntax_errors_without_running_anything() {
+    let Some(pool) = live().await else { return };
+    let bad = "SELECT id FROM parent WHERE";
+    let e = check(&pool, bad).await.expect("a syntax error");
+    assert_eq!(e.code.as_deref(), Some("1064"));
+    assert!(check(&pool, "SELECT 1;").await.is_none());
+    // Only parsed: the table is still full afterwards.
+    assert!(check(&pool, "DELETE FROM parent").await.is_none());
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM parent")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(n > 0);
+    // A hostile statement cannot end the hex literal early; the name is reusable.
+    assert!(check(&pool, "SELECT 'a'' b'").await.is_none());
+    assert!(check(&pool, "SELECT * FROM no_such_table").await.is_none());
+}

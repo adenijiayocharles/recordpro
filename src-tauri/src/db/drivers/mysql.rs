@@ -378,6 +378,40 @@ pub async fn run(
     run_on(&mut conn, sql, fetch_size).await
 }
 
+/// Ask the server whether it can parse one statement, without running it:
+/// PREPARE parses but never executes. Only syntax errors (1064) come back; a
+/// statement PREPARE does not support is left alone. The text goes in as a hex
+/// literal, so nothing in it can end the string early.
+pub async fn check(pool: &MySqlPool, sql: &str) -> Option<QueryError> {
+    let body = sql.trim_end().trim_end_matches(';');
+    if body.trim().is_empty() {
+        return None;
+    }
+    let hex: String = body.bytes().map(|b| format!("{b:02x}")).collect();
+    let mut conn = pool.acquire().await.ok()?;
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "SET @rp_check_sql = CONVERT(0x{hex} USING utf8mb4)"
+    )))
+    .execute(&mut *conn)
+    .await
+    .ok()?;
+    let out = sqlx::raw_sql("PREPARE rp_check FROM @rp_check_sql")
+        .execute(&mut *conn)
+        .await;
+    match out {
+        Ok(_) => {
+            let _ = sqlx::raw_sql("DEALLOCATE PREPARE rp_check")
+                .execute(&mut *conn)
+                .await;
+            None
+        }
+        Err(e) => {
+            let err = to_query_error(e, body);
+            (err.code.as_deref() == Some("1064")).then_some(err)
+        }
+    }
+}
+
 /// Run on one given connection, so a pinned session keeps its transaction and settings.
 pub async fn run_on(
     conn: &mut sqlx::MySqlConnection,

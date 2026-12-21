@@ -517,6 +517,8 @@ export const api = {
   cancelQuery: (id: string, console: string) => invoke<boolean>("cancel_query", { id, console }),
   runQuery: (id: string, sql: string, console?: string, skip?: number, confirmed?: boolean) =>
     invoke<QueryRun>("run_query", { id, sql, console: console ?? null, skip: skip ?? null, confirmed: confirmed ?? false }),
+  /** The database's own syntax check of each statement, without running it: one answer per statement. */
+  checkSql: (id: string, statements: string[]) => invoke<(QueryError | null)[]>("check_sql", { id, statements }),
   endSession: (id: string, console: string) => invoke<void>("end_session", { id, console }),
   consoleTxn: (id: string, console: string, action: "begin" | "commit" | "rollback", isolation: string) => invoke<void>("console_txn", { id, console, action, isolation }),
   historyList: (search: string | null, limit: number) => invoke<HistoryEntry[]>("history_list", { search, limit }),

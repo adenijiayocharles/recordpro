@@ -363,3 +363,21 @@ async fn live_wrong_password_and_dead_port_fail_cleanly() {
     assert!(connect(&cfg, password().as_deref(), None).await.is_err());
     assert!(started.elapsed() < Duration::from_secs(8));
 }
+
+#[tokio::test]
+async fn live_check_finds_syntax_errors_without_running_anything() {
+    let Some(pool) = live().await else { return };
+    let bad = "SELECT id FROM rp_test.orders WHERE";
+    let e = check(&pool, bad).await.expect("a syntax error");
+    assert_eq!(e.code.as_deref(), Some("42601"));
+    assert_eq!(e.position, Some(bad.len()));
+    let dbl = "SELECT 1 FROM rp_test.orders WHERE id = = 2";
+    assert_eq!(check(&pool, dbl).await.unwrap().position, Some(dbl.rfind("=").unwrap()));
+    assert!(check(&pool, "SELECT 1;").await.is_none());
+    assert!(check(&pool, "DELETE FROM rp_test.orders").await.is_none());
+    // Not a syntax error: left to the real run. DDL cannot be prepared and is skipped.
+    assert!(check(&pool, "SELECT * FROM no_such_table").await.is_none());
+    assert!(check(&pool, "CREATE TABLE").await.is_none());
+    // The name can be used again on the same connection.
+    assert!(check(&pool, "SELECT 2").await.is_none());
+}

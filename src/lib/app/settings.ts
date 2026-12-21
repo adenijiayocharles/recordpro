@@ -50,6 +50,8 @@ export interface Settings {
   confirmDelete: boolean;
   // Queries and history
   runSelection: boolean;
+  /** Ask the database to parse statements while typing, and mark syntax errors. Nothing is run. */
+  liveCheck: boolean;
   /** "manual": a console opens a transaction and keeps it until Commit or Rollback. */
   transaction: "auto" | "manual";
   isolation: "default" | "read_committed" | "repeatable_read" | "serializable";
@@ -106,6 +108,7 @@ export const DEFAULTS: Settings = {
   doubleClickEdit: true,
   confirmDelete: true,
   runSelection: true,
+  liveCheck: true,
   transaction: "auto",
   isolation: "default",
   newReadOnly: false,
@@ -165,6 +168,7 @@ const RULES: { [K in Exclude<keyof Settings, "keys">]: readonly Settings[K][] | 
   doubleClickEdit: "bool",
   confirmDelete: "bool",
   runSelection: "bool",
+  liveCheck: "bool",
   transaction: ["auto", "manual"],
   isolation: ["default", "read_committed", "repeatable_read", "serializable"],
   newReadOnly: "bool",

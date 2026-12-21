@@ -356,6 +356,18 @@ impl Db {
         }
     }
 
+    /// Whether the server can parse one statement, found without running it.
+    /// `Some` is a syntax error; anything else, including a check that could
+    /// not be made, is `None`.
+    pub async fn check_syntax(&self, sql: &str) -> Option<QueryError> {
+        match self {
+            Db::Sqlite(p) => sqlite::check(p, sql).await,
+            Db::Postgres(p) => postgres::check(p, sql).await,
+            Db::MySql(p) => mysql::check(p, sql).await,
+            Db::Mongo(_) | Db::Redis(_) => None,
+        }
+    }
+
     /// A connection kept for one console, so `BEGIN`, `SET` and temporary
     /// tables last from one run to the next.
     pub async fn open_session(&self) -> AppResult<Session> {
