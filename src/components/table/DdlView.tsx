@@ -14,13 +14,12 @@ interface Props {
   onLoaded: (ddl: string | null) => void;
 }
 
-const DIALECT: Record<string, string> = { postgres: "PostgreSQL", mysql: "MySQL", sqlite: "SQLite" };
-
 export function DdlView({ conn, schema, table, reloads, onLoaded }: Props) {
-  const [options, setOptions] = useState<DdlOptions>({ indexes: true, comments: true, qualify: true });
+  const [options, setOptions] = useState<DdlOptions>({ indexes: true, comments: true, qualify: true, grants: false, fk_last: false });
   const driver = conn.config.driver;
   const mysql = driver === "mysql";
   const sqlite = driver === "sqlite";
+  const postgres = driver === "postgres";
 
   const { data, error } = useLoad(
     async () => {
@@ -28,7 +27,7 @@ export function DdlView({ conn, schema, table, reloads, onLoaded }: Props) {
       const clock = new Date().toTimeString().slice(0, 5);
       return `${ddlHeader(schema, table, clock)}\n${t.trimEnd()}`;
     },
-    `${conn.id}|${schema}|${table}|${reloads}|${options.indexes}|${options.comments}|${options.qualify}`,
+    `${conn.id}|${schema}|${table}|${reloads}|${options.indexes}|${options.comments}|${options.qualify}|${options.grants}|${options.fk_last}`,
   );
   const text = error ? null : data;
   useEffect(() => {
@@ -37,8 +36,8 @@ export function DdlView({ conn, schema, table, reloads, onLoaded }: Props) {
 
   const lines = useMemo(() => (text ?? "").split("\n"), [text]);
 
-  const box = (key: keyof DdlOptions, label: string, disabled = false, why = "") => (
-    <label className={"ddl-opt" + (disabled ? " off" : "")} title={disabled ? why : undefined}>
+  const box = (key: keyof DdlOptions, label: string, disabled = false, why = "", note?: string) => (
+    <label className={"ddl-opt" + (disabled ? " off" : "")} title={disabled ? why : note}>
       <input type="checkbox" checked={options[key]} disabled={disabled} onChange={(e) => setOptions((o) => ({ ...o, [key]: e.target.checked }))} />
       <span>{label}</span>
     </label>
@@ -83,21 +82,18 @@ export function DdlView({ conn, schema, table, reloads, onLoaded }: Props) {
         <span className="ddl-h">Include</span>
         {box("indexes", "Indexes", mysql, "MySQL writes indexes inside CREATE TABLE")}
         {box("comments", "Comments", mysql || sqlite, mysql ? "MySQL writes comments inside CREATE TABLE" : "SQLite has no comments")}
-        <label className="ddl-opt off" title="Grants and owner are not read yet">
-          <input type="checkbox" disabled />
-          <span>Grants and owner</span>
-        </label>
+        {box("grants", "Grants and owner", sqlite, "SQLite has no users or privileges", mysql ? "MySQL tables have no owner, so only the grants are added" : undefined)}
         {box("qualify", "Qualify names with schema", sqlite, "SQLite names are not qualified")}
         <label className="ddl-sel">
-          Dialect
-          <Select disabled title="The DDL is written in the connected database's own dialect">
-            <option>{DIALECT[driver] ?? driver}</option>
-          </Select>
-        </label>
-        <label className="ddl-sel">
           Statement order
-          <Select disabled title="Other orders are not built yet">
-            <option>Table, then indexes</option>
+          <Select
+            value={options.fk_last ? "fk_last" : "inline"}
+            disabled={!postgres}
+            title={postgres ? undefined : "MySQL and SQLite write foreign keys inside CREATE TABLE"}
+            onChange={(e) => setOptions((o) => ({ ...o, fk_last: e.target.value === "fk_last" }))}
+          >
+            <option value="inline">Table, then indexes</option>
+            <option value="fk_last">Table, indexes, then foreign keys</option>
           </Select>
         </label>
       </aside>

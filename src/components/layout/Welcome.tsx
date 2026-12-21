@@ -1,8 +1,9 @@
+import { useEffect, useState } from "react";
+import { appVersion } from "@/lib/app/updater";
 import { Icon, PATHS } from "@/components/common/Icon";
 import { Logo } from "@/components/layout/Header";
 import type { ConnectionConfig } from "@/lib/api";
 import { DRIVER_LABEL, connDetail } from "@/lib/types";
-import { Button } from "@/components/common/ui";
 
 interface Props {
   saved: ConnectionConfig[];
@@ -13,10 +14,16 @@ interface Props {
   onOpenSample: () => void;
   onOpenSaved: (c: ConnectionConfig) => void;
   onRemove: (c: ConnectionConfig) => void;
+  onEdit: (c: ConnectionConfig) => void;
+  onImportConnections: () => void;
   onSettings: () => void;
 }
 
-export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSample, onOpenSaved, onRemove, onSettings }: Props) {
+export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSample, onOpenSaved, onRemove, onEdit, onImportConnections, onSettings }: Props) {
+  const [version, setVersion] = useState("");
+  useEffect(() => {
+    appVersion().then(setVersion, () => setVersion(""));
+  }, []);
   return (
     <div className="welcome">
       <header className="header">
@@ -64,7 +71,12 @@ export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSam
         </div>
 
         <section aria-labelledby="recent-h" className="recent">
-          <h2 id="recent-h">Data sources</h2>
+          <h2 id="recent-h">
+            Data sources
+            <button type="button" className="link" onClick={onImportConnections}>
+              Import from another tool
+            </button>
+          </h2>
           {saved.length === 0 ? (
             <div className="empty">
               <Icon d={PATHS.database} size={32} width={1.5} />
@@ -81,10 +93,13 @@ export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSam
                   <span className="recent-path" title={connDetail(c)}>
                     {DRIVER_LABEL[c.driver]} · {c.driver === "sqlite" ? (c.file ?? "") : connDetail(c)}
                   </span>
-                  <Button type="button" disabled={busy} onClick={() => onOpenSaved(c)}>
-                    Open
-                  </Button>
-                  <button type="button" className="icon-btn small" aria-label={`Remove ${c.name}`} onClick={() => onRemove(c)}>
+                  <button type="button" className="icon-btn small" disabled={busy} aria-label={`Open ${c.name}`} title="Open" onClick={() => onOpenSaved(c)}>
+                    <Icon d={PATHS.play} size={14} />
+                  </button>
+                  <button type="button" className="icon-btn small" disabled={busy} aria-label={`Edit ${c.name}`} title="Edit" onClick={() => onEdit(c)}>
+                    <Icon d={PATHS.edit} size={14} />
+                  </button>
+                  <button type="button" className="icon-btn small" aria-label={`Remove ${c.name}`} title="Remove" onClick={() => onRemove(c)}>
                     <Icon d={PATHS.close} size={14} />
                   </button>
                 </li>
@@ -95,7 +110,7 @@ export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSam
       </main>
 
       <footer className="statusbar">
-        <span>RecordPro 0.1.0</span>
+        <span>RecordPro{version ? ` ${version}` : ""}</span>
       </footer>
     </div>
   );

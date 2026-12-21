@@ -165,7 +165,7 @@ pub fn check_type(t: &str) -> AppResult<()> {
         && t.len() <= 64
         && t.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
         && t.chars().all(|c| {
-            c.is_ascii_alphanumeric() || matches!(c, '_' | ' ' | '(' | ')' | ',' | '[' | ']')
+            c.is_ascii_alphanumeric() || matches!(c, '_' | ' ' | '(' | ')' | ',' | '[' | ']' | '.')
         })
         && t.chars().all(|c| {
             match c {
@@ -319,10 +319,12 @@ impl Known {
     }
 }
 
+mod create;
 mod plan;
 mod run;
 #[cfg(test)]
 #[path = "../../../tests/unit/db/change/change.rs"]
 mod tests;
 
+pub use create::{plan_create_table, NewTable};
 pub use plan::plan;

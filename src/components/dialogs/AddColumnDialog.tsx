@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Dialog } from "@/components/dialogs/Dialog";
 import { api, errorMessage, type AddColumn, type Change, type ColumnKey, type ColumnPosition } from "@/lib/api";
-import { FK_ACTIONS, TYPE_SUGGESTIONS, columnsAfter } from "@/lib/db/changes";
+import { FK_ACTIONS, columnsAfter } from "@/lib/db/changes";
+import { TypePicker } from "@/components/dialogs/TypePicker";
 import { SqlPreview } from "@/components/console/SqlPreview";
 import type { Conn } from "@/lib/types";
 import { Button, Select, TextInput } from "@/components/common/ui";
@@ -19,7 +20,16 @@ interface Props {
 export function AddColumnDialog({ conn, schema, table, existingColumns, pending, onCancel, onAdd }: Props) {
   const driver = conn.config.driver;
   const [name, setName] = useState("");
-  const [type, setType] = useState(TYPE_SUGGESTIONS[driver][0]);
+  const [type, setType] = useState("");
+  const [typeProblem, setTypeProblem] = useState<string | null>(null);
+  const [custom, setCustom] = useState<string[]>([]);
+  useEffect(() => {
+    let current = true;
+    api.listColumnTypes(conn.id).then((t) => current && setCustom(t)).catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [conn.id]);
   const [def, setDef] = useState("");
   // "check" and "fk" are choices of this dialog; they become the check and references fields.
   const [choice, setChoice] = useState<ColumnKey | "check" | "fk">("none");
@@ -89,7 +99,7 @@ export function AddColumnDialog({ conn, schema, table, existingColumns, pending,
 
   const cols = columnsAfter(existingColumns, pending);
   const incomplete = (choice === "check" && !checkExpr.trim()) || (choice === "fk" && !(targetTable && targetCol));
-  const ready = !!change.name && !!change.data_type && !problem && sql.length > 0 && !incomplete;
+  const ready = !!change.name && !!change.data_type && !typeProblem && !problem && sql.length > 0 && !incomplete;
   const mysql = driver === "mysql";
 
   return (
@@ -104,21 +114,18 @@ export function AddColumnDialog({ conn, schema, table, existingColumns, pending,
         }}
     >
         <div className="sm-body">
-          <div className="field-grid two">
-            <label className="field">
-              Name
-              <TextInput type="text" className="mono" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="last_login_at" />
-            </label>
-            <label className="field">
-              Type
-              <TextInput type="text" className="mono" list="col-types" value={type} onChange={(e) => setType(e.target.value)} />
-              <datalist id="col-types">
-                {TYPE_SUGGESTIONS[driver].map((t) => (
-                  <option key={t} value={t} />
-                ))}
-              </datalist>
-            </label>
-          </div>
+          <label className="field">
+            Name
+            <TextInput type="text" className="mono" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="last_login_at" />
+          </label>
+          <TypePicker
+            driver={driver}
+            custom={custom}
+            onChange={(t, p) => {
+              setType(t);
+              setTypeProblem(p);
+            }}
+          />
           <div className="field-grid two">
             <label className="field">
               Default value

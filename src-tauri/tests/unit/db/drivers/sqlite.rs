@@ -516,3 +516,29 @@ async fn later_pages_skip_the_rows_already_shown() {
     }
     assert_eq!(seen.join(","), "5,4,3,2,1");
 }
+
+#[tokio::test]
+async fn check_reports_a_syntax_error_where_it_is_and_runs_nothing() {
+    let pool = fixture().await;
+    let bad = "SELECT id FORM parent";
+    let e = check(&pool, bad).await.expect("a syntax error");
+    assert!(e.message.contains("syntax error"), "{}", e.message);
+    assert_eq!(e.position, Some(bad.find("parent").unwrap()));
+    // Good statements pass, and a write is only parsed, never run.
+    assert!(check(&pool, "SELECT * FROM parent;").await.is_none());
+    assert!(check(&pool, "DELETE FROM parent").await.is_none());
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM parent")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 3);
+    // Text that smuggles in a second statement is compiled, never run.
+    let _ = check(&pool, "SELECT 1; DELETE FROM parent").await;
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM parent")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 3);
+    // A missing table is not a syntax error: it may be made by the console's own session.
+    assert!(check(&pool, "SELECT * FROM nope").await.is_none());
+}

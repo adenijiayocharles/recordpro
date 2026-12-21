@@ -245,6 +245,48 @@ export function layoutDiagram(tables: TableInfo[], relations: ForeignKey[], uniq
   return { cards, edges, width: Math.max(width, 480), height: Math.max(height, 320) };
 }
 
+/** Where the user put cards by hand, by table name. Cards not listed stay where the layout placed them. */
+export type Positions = Record<string, { x: number; y: number }>;
+
+const MAX_POS = 20000;
+const clampPos = (n: number) => Math.min(MAX_POS, Math.max(0, Math.round(n)));
+
+/** Keep only a sane position for each table that still exists, so an old or hand-edited file cannot break the diagram. */
+export function sanitizePositions(raw: unknown, tableNames: string[]): Positions {
+  const out: Positions = {};
+  if (!raw || typeof raw !== "object") return out;
+  const known = new Set(tableNames);
+  for (const [name, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!known.has(name) || !v || typeof v !== "object") continue;
+    const { x, y } = v as { x?: unknown; y?: unknown };
+    if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) continue;
+    out[name] = { x: clampPos(x), y: clampPos(y) };
+  }
+  return out;
+}
+
+/**
+ * The layout with some cards moved by hand. A line's ends sit on a row of its card, so they move with it, and the
+ * canvas grows to hold a card dragged past the edge. With nothing moved the same layout comes back.
+ */
+export function moveCards(layout: Layout, moved: Positions): Layout {
+  const mine = layout.cards.filter((c) => moved[c.name]);
+  if (!mine.length) return layout;
+  const delta = new Map<string, number>();
+  const cards = layout.cards.map((c) => {
+    const p = moved[c.name];
+    if (!p) return c;
+    const x = clampPos(p.x);
+    const y = clampPos(p.y);
+    delta.set(c.name, y - c.y);
+    return { ...c, x, y };
+  });
+  const edges = layout.edges.map((e) => ({ ...e, fromY: e.fromY + (delta.get(e.from) ?? 0), toY: e.toY + (delta.get(e.to) ?? 0) }));
+  const width = Math.max(480, ...cards.map((c) => c.x + c.w + 40));
+  const height = Math.max(320, ...cards.map((c) => c.y + c.h + 40));
+  return { cards, edges, width: Math.max(width, layout.width), height: Math.max(height, layout.height) };
+}
+
 const LANE_STEP = 6;
 
 /** Hands out 0, 1, 2… per (kind, position), so lines that would share a track get neighbouring ones. */
@@ -441,4 +483,42 @@ export function missingIndexHint(node: PlanNode): { table: string; columns: stri
   if (!filter || !table || !(removed > 1000)) return null;
   const columns = [...new Set([...filter.matchAll(/\(?"?([a-z_][a-z0-9_]*)"?\s*(?:=|>=|<=|>|<|~~|IN\b)/gi)].map((m) => m[1].toLowerCase()))];
   return columns.length ? { table, columns } : null;
+}
+
+// ---- flame graph ----
+
+export interface FlameBlock {
+  node: PlanNode;
+  /** Same path as `flattenPlan` gives the node, so a selection means the same node in both views. */
+  path: string;
+  depth: number;
+  /** Left edge and width as fractions (0–1) of the root's width. */
+  x: number;
+  w: number;
+  ms: number;
+}
+
+/**
+ * Blocks for an icicle-style flame graph: the root fills the width and each node's width is its share of the
+ * root's time. Children sit side by side inside their parent. When loops or parallel workers make children add
+ * up to more than their parent, they are scaled down to fit. A node with no time is left out, with what is below it.
+ */
+export function flameBlocks(root: PlanNode | null): FlameBlock[] {
+  const total = root?.total_ms ?? 0;
+  if (!root || !(total > 0)) return [];
+  const out: FlameBlock[] = [];
+  const place = (node: PlanNode, path: string, depth: number, x: number, w: number) => {
+    out.push({ node, path, depth, x, w, ms: node.total_ms ?? 0 });
+    const kids = node.children.map((c, i) => ({ c, i })).filter(({ c }) => (c.total_ms ?? 0) > 0);
+    const want = kids.reduce((s, { c }) => s + c.total_ms! / total, 0);
+    const scale = want > w ? w / want : 1;
+    let at = x;
+    for (const { c, i } of kids) {
+      const cw = (c.total_ms! / total) * scale;
+      place(c, `${path}.${i}`, depth + 1, at, cw);
+      at += cw;
+    }
+  };
+  place(root, "0", 0, 0, 1);
+  return out;
 }

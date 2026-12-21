@@ -90,6 +90,19 @@ export function quoteIdent(driver: Driver, name: string): string {
   return driver === "mysql" ? `\`${name.replace(/`/g, "``")}\`` : `"${name.replace(/"/g, '""')}"`;
 }
 
+/**
+ * A string as an SQL literal. MySQL always reads a backslash as an escape, and PostgreSQL
+ * does when `standard_conforming_strings` is off, so a backslash is doubled there. PostgreSQL
+ * text with one is written `E'...'`, which reads it as an escape under either setting (the
+ * same rule the backend uses for row edits). SQLite has no backslash escapes.
+ */
+export function sqlString(driver: Driver, text: string): string {
+  const body = text.replace(/'/g, "''");
+  if (driver === "sqlite" || !text.includes("\\")) return `'${body}'`;
+  const doubled = body.replace(/\\/g, "\\\\");
+  return driver === "postgres" ? `E'${doubled}'` : `'${doubled}'`;
+}
+
 /** SQLite has one schema, so its tables are named bare; the others are qualified. */
 export function qualifiedName(driver: Driver, schema: string, table: string): string {
   return driver === "sqlite" ? quoteIdent(driver, table) : `${quoteIdent(driver, schema)}.${quoteIdent(driver, table)}`;

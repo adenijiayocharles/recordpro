@@ -80,6 +80,13 @@ pub struct DdlOptions {
     pub comments: bool,
     /// Write `schema.table` rather than `table`.
     pub qualify: bool,
+    /// Add the owner (PostgreSQL) and the privileges granted on the table.
+    #[serde(default)]
+    pub grants: bool,
+    /// Write foreign keys as `ALTER TABLE … ADD CONSTRAINT` after the table and its indexes, so tables can be
+    /// created in any order. PostgreSQL only: MySQL and SQLite write them inside CREATE TABLE.
+    #[serde(default)]
+    pub fk_last: bool,
 }
 
 impl Default for DdlOptions {
@@ -88,8 +95,87 @@ impl Default for DdlOptions {
             indexes: true,
             comments: true,
             qualify: true,
+            grants: false,
+            fk_last: false,
         }
     }
+}
+
+/// One privilege held by one grantee on a table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grant {
+    /// As it must appear after `TO`: already quoted, or `PUBLIC`.
+    pub grantee: String,
+    pub privilege: String,
+    pub grantable: bool,
+}
+
+/// The usual table privileges come first, in this order; any other (MySQL has many) follow alphabetically.
+const PRIVILEGE_ORDER: [&str; 7] = [
+    "SELECT",
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "TRUNCATE",
+    "REFERENCES",
+    "TRIGGER",
+];
+
+fn privilege_rank(p: &str) -> (usize, String) {
+    let at = PRIVILEGE_ORDER
+        .iter()
+        .position(|k| *k == p)
+        .unwrap_or(PRIVILEGE_ORDER.len());
+    (at, p.to_string())
+}
+
+/// `GRANT` statements for one object (`on` is what follows `ON`): one per grantee, and a separate one for the
+/// privileges that carry `WITH GRANT OPTION`. Sorted, so the same grants always give the same text.
+/// True only for a plain `'user'@'host'`: neither part holds a quote, a
+/// backslash or a control character. The server does not escape those inside
+/// information_schema's GRANTEE, so anything else could end the name early and
+/// add text to the script.
+pub fn is_plain_grantee(g: &str) -> bool {
+    let Some(rest) = g.strip_prefix('\'') else {
+        return false;
+    };
+    let Some(rest) = rest.strip_suffix('\'') else {
+        return false;
+    };
+    let Some((user, host)) = rest.split_once("'@'") else {
+        return false;
+    };
+    let ok = |p: &str| !p.chars().any(|c| c == '\'' || c == '\\' || c.is_control());
+    ok(user) && ok(host)
+}
+
+pub fn grant_statements(on: &str, grants: &[Grant]) -> Vec<String> {
+    let mut groups: Vec<(String, bool, Vec<String>)> = Vec::new();
+    for g in grants {
+        match groups
+            .iter_mut()
+            .find(|(who, opt, _)| *who == g.grantee && *opt == g.grantable)
+        {
+            Some((_, _, list)) => {
+                if !list.contains(&g.privilege) {
+                    list.push(g.privilege.clone());
+                }
+            }
+            None => groups.push((g.grantee.clone(), g.grantable, vec![g.privilege.clone()])),
+        }
+    }
+    groups.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+    groups
+        .into_iter()
+        .map(|(who, opt, mut list)| {
+            list.sort_by_key(|p| privilege_rank(p));
+            format!(
+                "GRANT {} ON {on} TO {who}{};",
+                list.join(", "),
+                if opt { " WITH GRANT OPTION" } else { "" }
+            )
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
@@ -163,6 +249,18 @@ impl Db {
             Db::Sqlite(p) => sqlite::table_detail(p, schema, table).await,
             Db::Postgres(p) => postgres::table_detail(p, schema, table).await,
             Db::MySql(p) => mysql::table_detail(p, schema, table).await,
+            Db::Mongo(_) | Db::Redis(_) => Err(crate::db::not_sql()),
+        }
+    }
+
+    /// Types this database defines beyond the built-in ones (PostgreSQL enums,
+    /// domains and extension types such as citext), as names that can be used in
+    /// a column definition as they are: `schema.name`, or just `name` in `public`.
+    /// Other databases have none to list.
+    pub async fn custom_types(&self) -> AppResult<Vec<String>> {
+        match self {
+            Db::Postgres(p) => postgres::custom_types(p).await,
+            Db::Sqlite(_) | Db::MySql(_) => Ok(Vec::new()),
             Db::Mongo(_) | Db::Redis(_) => Err(crate::db::not_sql()),
         }
     }

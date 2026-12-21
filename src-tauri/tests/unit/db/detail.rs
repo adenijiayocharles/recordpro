@@ -155,3 +155,73 @@ fn only_a_single_plain_read_can_be_paged() {
         assert!(!can_page(sql), "{sql}");
     }
 }
+
+fn grant(grantee: &str, privilege: &str, grantable: bool) -> Grant {
+    Grant {
+        grantee: grantee.into(),
+        privilege: privilege.into(),
+        grantable,
+    }
+}
+
+#[test]
+fn grants_are_grouped_per_grantee_in_a_fixed_privilege_order() {
+    let grants = [
+        grant("\"bob\"", "UPDATE", false),
+        grant("\"alice\"", "SELECT", false),
+        grant("\"bob\"", "SELECT", false),
+        grant("\"bob\"", "INSERT", false),
+    ];
+    assert_eq!(
+        grant_statements("TABLE public.orders", &grants),
+        [
+            "GRANT SELECT ON TABLE public.orders TO \"alice\";",
+            "GRANT SELECT, INSERT, UPDATE ON TABLE public.orders TO \"bob\";",
+        ]
+    );
+}
+
+#[test]
+fn a_grant_option_gets_its_own_statement() {
+    let grants = [
+        grant("\"alice\"", "SELECT", true),
+        grant("\"alice\"", "INSERT", false),
+    ];
+    assert_eq!(
+        grant_statements("TABLE t", &grants),
+        [
+            "GRANT INSERT ON TABLE t TO \"alice\";",
+            "GRANT SELECT ON TABLE t TO \"alice\" WITH GRANT OPTION;",
+        ]
+    );
+}
+
+#[test]
+fn unknown_privileges_follow_the_usual_ones_alphabetically_and_repeats_are_dropped() {
+    let grants = [
+        grant("'a'@'%'", "CREATE VIEW", false),
+        grant("'a'@'%'", "ALTER", false),
+        grant("'a'@'%'", "SELECT", false),
+        grant("'a'@'%'", "SELECT", false),
+    ];
+    assert_eq!(
+        grant_statements("`db`.`t`", &grants),
+        ["GRANT SELECT, ALTER, CREATE VIEW ON `db`.`t` TO 'a'@'%';"]
+    );
+}
+
+#[test]
+fn no_grants_means_no_statements() {
+    assert!(grant_statements("TABLE t", &[]).is_empty());
+}
+
+#[test]
+fn only_plain_user_at_host_grantees_are_written() {
+    assert!(is_plain_grantee("'app'@'%'"));
+    assert!(is_plain_grantee("'app user'@'10.0.0.%'"));
+    assert!(!is_plain_grantee("'x'@'%'; DROP TABLE t; --'@'%'"));
+    assert!(!is_plain_grantee("'a\\'@'%'"));
+    assert!(!is_plain_grantee("'a'@'h\n'"));
+    assert!(!is_plain_grantee("app@localhost"));
+    assert!(!is_plain_grantee(""));
+}

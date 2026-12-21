@@ -27,6 +27,7 @@ use crate::connection::state::{self, AppState, OpenConn};
 use crate::{storage::secrets, connection::tunnel};
 
 pub mod connections;
+pub mod connections_import;
 pub mod data_compare;
 pub mod data_export;
 pub mod data_import;

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { ImportConnectionsDialog } from "@/components/dialogs/ImportConnectionsDialog";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { ConnectDialog } from "@/components/dialogs/ConnectDialog";
 import { SearchDialog } from "@/components/dialogs/SearchDialog";
@@ -23,13 +24,16 @@ import { TabStrip } from "@/components/layout/TabStrip";
 import { TabPages } from "@/components/layout/TabPages";
 import { useTabs } from "@/lib/hooks/useTabs";
 import { useGlobalErrors } from "@/lib/hooks/useGlobalErrors";
+import { useIconTooltips } from "@/lib/hooks/useIconTooltips";
 import { useShortcuts } from "@/lib/hooks/useShortcuts";
 
+const NewTableDialog = lazy(() => import("@/components/dialogs/NewTableDialog").then((m) => ({ default: m.NewTableDialog })));
 const ImportDialog = lazy(() => import("@/components/dialogs/ImportDialog").then((m) => ({ default: m.ImportDialog })));
 
 export default function App() {
   const [saved, setSaved] = useState<ConnectionConfig[]>([]);
   const [conns, setConns] = useState<Conn[]>([]);
+  const [importingConns, setImportingConns] = useState(false);
   const [dialog, setDialog] = useState<{ editing: ConnectionConfig | null } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsAt, setSettingsAt] = useState<"updates" | undefined>();
@@ -51,6 +55,7 @@ export default function App() {
 
   const [removing, setRemoving] = useState<ConnectionConfig | null>(null);
   const [importing, setImporting] = useState<{ conn: Conn; schema: string; table: string } | null>(null);
+  const [creating, setCreating] = useState<{ conn: Conn; schema: string } | null>(null);
   const [importTick, setImportTick] = useState(0);
   const [exporting, setExporting] = useState<{ conn: Conn; source: ExportSource } | null>(null);
   const [status, setStatus] = useState<Status>({});
@@ -80,6 +85,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
 
   useGlobalErrors(setNotice);
+  useIconTooltips();
 
   const [connecting, setConnecting] = useState<Set<string>>(new Set());
   const [canRun, setCanRun] = useState(false);
@@ -310,6 +316,16 @@ export default function App() {
       }}
     />
   );
+  const importConnsEl = importingConns && (
+    <ImportConnectionsDialog
+      onClose={() => setImportingConns(false)}
+      onImported={(added) => {
+        setSaved((s) => [...s, ...added]);
+        setNotice(`Imported ${added.length} ${added.length === 1 ? "connection" : "connections"}. Open Edit on each to enter its password.`);
+      }}
+    />
+  );
+
   const dialogEl = dialog && (
     <ConnectDialog
       editing={dialog.editing}
@@ -343,6 +359,20 @@ export default function App() {
     />
   );
 
+  const newTableEl = creating && (
+    <Suspense fallback={null}>
+      <NewTableDialog
+        conn={creating.conn}
+        schema={creating.schema}
+        onClose={() => setCreating(null)}
+        onCreated={(table) => {
+          const { conn, schema } = creating;
+          setCreating(null);
+          void refresh(conn).then(() => openTable(conn, schema, table, "structure"));
+        }}
+      />
+    </Suspense>
+  );
   const importEl = importing && (
     <Suspense fallback={null}>
     <ImportDialog
@@ -371,11 +401,14 @@ export default function App() {
           onOpenSample={openSample}
           onOpenSaved={openSaved}
           onRemove={setRemoving}
+          onEdit={(c) => setDialog({ editing: c })}
+          onImportConnections={() => setImportingConns(true)}
           onSettings={() => setSettingsOpen(true)}
         />
         {settingsEl}
         {searchEl}
         {dialogEl}
+        {importConnsEl}
         {confirmEl}
 {exportEl}
 {importEl}
@@ -391,19 +424,11 @@ export default function App() {
       {closeEl}
       <div className="workspace">
         <ToolRail
+          explorerActive={activeTab?.kind !== "history" && activeTab?.kind !== "compare"}
           historyActive={activeTab?.kind === "history"}
           onHistory={openHistory}
           compareActive={activeTab?.kind === "compare"}
           onCompare={sqlConn ? () => openCompare(sqlConn) : null}
-          diagramActive={activeTab?.kind === "diagram"}
-          onDiagram={
-            sqlConn
-              ? () => {
-                  const s = activeTab?.kind === "table" || activeTab?.kind === "diagram" ? activeTab.schema : defaultSchema(sqlConn.schema)?.name;
-                  if (s) openDiagram(sqlConn, s);
-                }
-              : null
-          }
         />
         <Explorer
           saved={saved}
@@ -422,6 +447,7 @@ export default function App() {
           onOpenDiagram={openDiagram}
           onCompare={openCompare}
           onImport={(conn, schema, table) => setImporting({ conn, schema, table })}
+          onNewTable={(conn, schema) => setCreating({ conn, schema })}
           onExport={(conn, schema, table) => setExporting({ conn, source: { kind: "table", schema, table, columns: conn.schema.schemas.find((s) => s.name === schema)?.tables.find((t) => t.name === table)?.columns.map((c) => c.name) ?? [] } })}
           onOpenConsole={openConsole}
           onConnect={(c) => void connectConfig(c)}
@@ -472,6 +498,7 @@ export default function App() {
       </div>
       <StatusBar
         conn={activeConn}
+        tab={activeTab}
         status={status}
         onInstallUpdate={() => setUpdateAsk(true)}
         onUpdateProblem={() => {
@@ -485,6 +512,7 @@ export default function App() {
       {prodEl}
 {exportEl}
 {importEl}
+{newTableEl}
     </div>
   );
 }

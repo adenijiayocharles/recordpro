@@ -1,11 +1,24 @@
 import { useSyncExternalStore } from "react";
 import { ACTIONS, normalize, validBinding, type ActionId } from "@/lib/app/keymap";
 
+/** The interface fonts offered: System (SF Pro) is the default, Inter ships with the app, the rest are on every Mac. */
+export const APP_FONTS = {
+  Inter: '"Inter Variable", Inter, system-ui, sans-serif',
+  System: 'system-ui, -apple-system, "SF Pro Text", sans-serif',
+  "Helvetica Neue": '"Helvetica Neue", Helvetica, Arial, sans-serif',
+  "Avenir Next": '"Avenir Next", Avenir, system-ui, sans-serif',
+  Georgia: 'Georgia, "Times New Roman", serif',
+  Menlo: 'Menlo, ui-monospace, monospace',
+} as const;
+export type AppFont = keyof typeof APP_FONTS;
+const APP_FONT_NAMES = Object.keys(APP_FONTS) as AppFont[];
+
 /** Preferences that change how the app looks and behaves. Nothing secret lives here. */
 export interface Settings {
-  theme: "dark" | "light" | "system";
+  theme: "dark" | "black" | "light" | "system";
   density: "compact" | "comfortable" | "roomy";
   accent: string;
+  appFont: AppFont;
   editorFont: "JetBrains Mono" | "SF Mono" | "Menlo";
   editorSize: number;
   editorLine: number;
@@ -50,6 +63,8 @@ export interface Settings {
   confirmDelete: boolean;
   // Queries and history
   runSelection: boolean;
+  /** Ask the database to parse statements while typing, and mark syntax errors. Nothing is run. */
+  liveCheck: boolean;
   /** "manual": a console opens a transaction and keeps it until Commit or Rollback. */
   transaction: "auto" | "manual";
   isolation: "default" | "read_committed" | "repeatable_read" | "serializable";
@@ -70,6 +85,7 @@ export const DEFAULTS: Settings = {
   theme: "dark",
   density: "comfortable",
   accent: "#4c9aff",
+  appFont: "System",
   editorFont: "JetBrains Mono",
   editorSize: 13,
   editorLine: 22,
@@ -106,6 +122,7 @@ export const DEFAULTS: Settings = {
   doubleClickEdit: true,
   confirmDelete: true,
   runSelection: true,
+  liveCheck: true,
   transaction: "auto",
   isolation: "default",
   newReadOnly: false,
@@ -126,9 +143,10 @@ interface Range {
 const range = (lo: number, hi: number): Range => ({ lo, hi });
 
 const RULES: { [K in Exclude<keyof Settings, "keys">]: readonly Settings[K][] | Range | "bool" } = {
-  theme: ["dark", "light", "system"],
+  theme: ["dark", "black", "light", "system"],
   density: ["compact", "comfortable", "roomy"],
   accent: ACCENTS,
+  appFont: APP_FONT_NAMES,
   editorFont: ["JetBrains Mono", "SF Mono", "Menlo"],
   editorSize: range(10, 24),
   editorLine: range(14, 40),
@@ -165,6 +183,7 @@ const RULES: { [K in Exclude<keyof Settings, "keys">]: readonly Settings[K][] | 
   doubleClickEdit: "bool",
   confirmDelete: "bool",
   runSelection: "bool",
+  liveCheck: "bool",
   transaction: ["auto", "manual"],
   isolation: ["default", "read_committed", "repeatable_read", "serializable"],
   newReadOnly: "bool",
@@ -219,9 +238,10 @@ const listeners = new Set<() => void>();
 export function applyToPage(s: Settings) {
   if (typeof document === "undefined") return;
   const light = s.theme === "light" || (s.theme === "system" && window.matchMedia("(prefers-color-scheme: light)").matches);
-  document.documentElement.dataset.theme = light ? "light" : "dark";
+  document.documentElement.dataset.theme = light ? "light" : s.theme === "black" ? "black" : "dark";
   const root = document.documentElement.style;
   root.setProperty("--accent", s.accent);
+  root.setProperty("--font-ui", APP_FONTS[s.appFont]);
   root.setProperty("--editor-font", `"${s.editorFont}", ui-monospace, monospace`);
   root.setProperty("--editor-size", `${s.editorSize}px`);
   root.setProperty("--editor-line", `${s.editorLine}px`);

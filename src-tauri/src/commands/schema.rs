@@ -2,6 +2,12 @@ use super::*;
 
 // ---- schema tools (read-only) ----
 
+/// Types this database defines itself, for the column type list.
+#[tauri::command]
+pub async fn list_column_types(id: String, state: State<'_, AppState>) -> AppResult<Vec<String>> {
+    state.conns.get(&id).await?.db.custom_types().await
+}
+
 #[tauri::command]
 pub async fn table_detail(
     id: String,
@@ -119,6 +125,46 @@ pub async fn apply_changes(
         ));
     }
     conn.db.apply_planned(&planned, one_transaction).await
+}
+
+/// The tables and views already in `schema`, after checking the schema exists.
+async fn tables_in(conn: &crate::connection::state::OpenConn, schema: &str) -> AppResult<Vec<String>> {
+    let all = conn.db.schema().await?;
+    match all.schemas.iter().find(|s| s.name == schema) {
+        Some(s) => Ok(s.tables.iter().map(|t| t.name.clone()).collect()),
+        None => Err(AppError::Invalid(format!("There is no schema named {schema}"))),
+    }
+}
+
+/// The SQL that would create a new table, written and checked by the backend.
+#[tauri::command]
+pub async fn preview_new_table(
+    id: String,
+    schema: String,
+    table: change::NewTable,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<Planned>> {
+    let conn = state.conns.get(&id).await?;
+    let existing = tables_in(&conn, &schema).await?;
+    change::plan_create_table(conn.config.driver, &schema, &table, &existing)
+}
+
+/// Creates a table. The statements are written again here from the structured
+/// description; no SQL text from the front end is executed.
+#[tauri::command]
+pub async fn create_table(
+    id: String,
+    schema: String,
+    table: change::NewTable,
+    state: State<'_, AppState>,
+) -> AppResult<ApplyReport> {
+    let conn = state.conns.get(&id).await?;
+    if conn.config.advanced.read_only {
+        return Err(AppError::Invalid("This data source is read-only".into()));
+    }
+    let existing = tables_in(&conn, &schema).await?;
+    let planned = change::plan_create_table(conn.config.driver, &schema, &table, &existing)?;
+    conn.db.apply_planned(&planned, true).await
 }
 
 /// The SQL for pending row edits.

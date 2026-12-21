@@ -202,6 +202,33 @@ export interface DdlOptions {
   indexes: boolean;
   comments: boolean;
   qualify: boolean;
+  /** The owner (PostgreSQL) and the privileges granted on the table. */
+  grants: boolean;
+  /** Foreign keys as ALTER TABLE statements after the table and its indexes. PostgreSQL only. */
+  fk_last: boolean;
+}
+
+export type ImportTool = "datagrip" | "dbeaver" | "tableplus" | "pgadmin" | "beekeeper";
+
+/** One connection found in another tool: settings only, never a password. */
+export interface ImportCandidate {
+  name: string;
+  driver: ConnectionConfig["driver"];
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  file: string | null;
+  /** Matches a data source that is already saved. */
+  existing: boolean;
+}
+
+export interface ImportFound {
+  tool: ImportTool;
+  path: string;
+  items: ImportCandidate[];
+  skipped: number;
+  error: string | null;
 }
 
 export interface PlanNode {
@@ -397,6 +424,23 @@ export interface Planned {
   destructive: boolean;
 }
 
+export interface NewColumn {
+  name: string;
+  data_type: string;
+  default: string | null;
+  not_null: boolean;
+  primary_key: boolean;
+  unique: boolean;
+  auto_increment: boolean;
+  comment: string | null;
+}
+
+export interface NewTable {
+  name: string;
+  columns: NewColumn[];
+  comment: string | null;
+}
+
 export interface ApplyReport {
   statements: { sql: string; ran: boolean; error: string | null }[];
   committed: boolean;
@@ -418,6 +462,9 @@ const write = async <T>(id: string, what: string, call: () => Promise<T>): Promi
 
 export const api = {
   listConnections: () => invoke<ConnectionConfig[]>("list_connections"),
+  importScan: () => invoke<ImportFound[]>("import_scan"),
+  importReadFile: (path: string) => invoke<ImportFound>("import_read_file", { path }),
+  importConnections: (items: ImportCandidate[]) => invoke<ConnectionConfig[]>("import_connections", { items }),
   secretStatus: (id: string) => invoke<SecretStatus>("secret_status", { id }),
   saveConnection: (config: ConnectionConfig, secrets: Secrets) =>
     invoke<ConnectionConfig>("save_connection", { config, secrets }),
@@ -434,6 +481,8 @@ export const api = {
   /** `knownTotal` skips counting the table again when only the page or sort changed. */
   tablePage: (id: string, schema: string, table: string, sort: Sort | null, offset: number, limit: number, knownTotal?: number, filter?: string) =>
     invoke<Page>("table_page", { id, schema, table, sort, offset, limit, knownTotal, filter: filter || null }),
+  /** Types the database defines itself (PostgreSQL enums, domains, extension types); empty for the others. */
+  listColumnTypes: (id: string) => invoke<string[]>("list_column_types", { id }),
   tableDetail: (id: string, schema: string, table: string) => invoke<TableDetail>("table_detail", { id, schema, table }),
   tableDdl: (id: string, schema: string, table: string, options: DdlOptions) =>
     invoke<string>("table_ddl", { id, schema, table, options }),
@@ -443,6 +492,9 @@ export const api = {
     invoke<Planned[]>("preview_changes", { id, schema, table, changes }),
   applyChanges: (id: string, schema: string, table: string, changes: Change[], oneTransaction: boolean, confirmDestructive: boolean) =>
     write(id, "change the structure of this table", () => invoke<ApplyReport>("apply_changes", { id, schema, table, changes, oneTransaction, confirmDestructive })),
+  previewNewTable: (id: string, schema: string, table: NewTable) => invoke<Planned[]>("preview_new_table", { id, schema, table }),
+  createTable: (id: string, schema: string, table: NewTable) =>
+    write(id, "create a table", () => invoke<ApplyReport>("create_table", { id, schema, table })),
   previewEdits: (id: string, schema: string, table: string, edits: RowEdit[]) => invoke<Planned[]>("preview_edits", { id, schema, table, edits }),
   applyEdits: (id: string, schema: string, table: string, edits: RowEdit[], oneTransaction: boolean) =>
     write(id, "write these row changes to the table", () => invoke<ApplyReport>("apply_edits", { id, schema, table, edits, oneTransaction })),
@@ -487,6 +539,8 @@ export const api = {
   cancelQuery: (id: string, console: string) => invoke<boolean>("cancel_query", { id, console }),
   runQuery: (id: string, sql: string, console?: string, skip?: number, confirmed?: boolean) =>
     invoke<QueryRun>("run_query", { id, sql, console: console ?? null, skip: skip ?? null, confirmed: confirmed ?? false }),
+  /** The database's own syntax check of each statement, without running it: one answer per statement. */
+  checkSql: (id: string, statements: string[]) => invoke<(QueryError | null)[]>("check_sql", { id, statements }),
   endSession: (id: string, console: string) => invoke<void>("end_session", { id, console }),
   consoleTxn: (id: string, console: string, action: "begin" | "commit" | "rollback", isolation: string) => invoke<void>("console_txn", { id, console, action, isolation }),
   historyList: (search: string | null, limit: number) => invoke<HistoryEntry[]>("history_list", { search, limit }),
