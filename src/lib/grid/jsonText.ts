@@ -76,3 +76,35 @@ export function openJson(value: string | null | undefined, indent: number | "tab
   if (value === null || value === undefined) return "";
   return layoutJson(value, indent);
 }
+
+export type JsonTokenKind = "key" | "string" | "number" | "literal" | "plain";
+
+/** The longest text that is coloured; past this the panel shows plain text so typing stays instant. */
+export const HIGHLIGHT_LIMIT = 200_000;
+
+const TOKEN = /("(?:\\.|[^"\\\n])*"?)(\s*:)?|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:true|false|null)\b/g;
+
+/**
+ * Split JSON text into coloured runs. It reads the text only for colour (it does not parse), so a
+ * half-typed or invalid document is still coloured as far as it goes. The runs joined give back `text`.
+ */
+export function highlightJson(text: string): { kind: JsonTokenKind; text: string }[] {
+  const out: { kind: JsonTokenKind; text: string }[] = [];
+  const push = (kind: JsonTokenKind, t: string) => {
+    if (!t) return;
+    const last = out[out.length - 1];
+    if (last && last.kind === kind) last.text += t;
+    else out.push({ kind, text: t });
+  };
+  let at = 0;
+  for (const m of text.matchAll(TOKEN)) {
+    push("plain", text.slice(at, m.index));
+    if (m[1] !== undefined) {
+      push(m[2] !== undefined ? "key" : "string", m[1]);
+      push("plain", m[2] ?? "");
+    } else push(/^-?\d/.test(m[0]) ? "number" : "literal", m[0]);
+    at = m.index + m[0].length;
+  }
+  push("plain", text.slice(at));
+  return out;
+}

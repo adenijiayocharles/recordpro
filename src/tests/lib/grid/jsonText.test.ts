@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isJsonColumn, jsonProblem, layoutJson, openJson } from "@/lib/grid/jsonText";
+import { highlightJson, isJsonColumn, jsonProblem, layoutJson, openJson } from "@/lib/grid/jsonText";
 
 describe("json text", () => {
   it("spots JSON columns by their declared type", () => {
@@ -37,5 +37,24 @@ describe("json text", () => {
     expect(openJson(undefined)).toBe("");
     expect(openJson('{"a":1}')).toBe('{\n  "a": 1\n}');
     expect(openJson("not json")).toBe("not json");
+  });
+});
+
+describe("highlightJson", () => {
+  it("colours keys, strings, numbers and literals, and gives the text back", () => {
+    const text = '{"a": [1, -2.5e3, "x\\"y", true, null], "b": false}';
+    const runs = highlightJson(text);
+    expect(runs.map((r) => r.text).join("")).toBe(text);
+    const of = (kind: string) => runs.filter((r) => r.kind === kind).map((r) => r.text);
+    expect(of("key")).toEqual(['"a"', '"b"']);
+    expect(of("string")).toEqual(['"x\\"y"']);
+    expect(of("number")).toEqual(["1", "-2.5e3"]);
+    expect(of("literal")).toEqual(["true", "null", "false"]);
+  });
+  it("copes with half-typed text", () => {
+    const text = '{"a": "unfinished';
+    const runs = highlightJson(text);
+    expect(runs.map((r) => r.text).join("")).toBe(text);
+    expect(highlightJson("").length).toBe(0);
   });
 });
