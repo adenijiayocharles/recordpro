@@ -501,12 +501,14 @@ p {
   overflow: auto;
 }
 .explorer-head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 8px;
 }
 .filter {
+  flex: none; /* the explorer scrolls, so a long tree must not squeeze the box */
   height: 30px;
   margin: 0 8px;
   padding: 0 10px;
