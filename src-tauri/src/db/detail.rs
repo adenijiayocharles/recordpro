@@ -131,6 +131,24 @@ fn privilege_rank(p: &str) -> (usize, String) {
 
 /// `GRANT` statements for one object (`on` is what follows `ON`): one per grantee, and a separate one for the
 /// privileges that carry `WITH GRANT OPTION`. Sorted, so the same grants always give the same text.
+/// True only for a plain `'user'@'host'`: neither part holds a quote, a
+/// backslash or a control character. The server does not escape those inside
+/// information_schema's GRANTEE, so anything else could end the name early and
+/// add text to the script.
+pub fn is_plain_grantee(g: &str) -> bool {
+    let Some(rest) = g.strip_prefix('\'') else {
+        return false;
+    };
+    let Some(rest) = rest.strip_suffix('\'') else {
+        return false;
+    };
+    let Some((user, host)) = rest.split_once("'@'") else {
+        return false;
+    };
+    let ok = |p: &str| !p.chars().any(|c| c == '\'' || c == '\\' || c.is_control());
+    ok(user) && ok(host)
+}
+
 pub fn grant_statements(on: &str, grants: &[Grant]) -> Vec<String> {
     let mut groups: Vec<(String, bool, Vec<String>)> = Vec::new();
     for g in grants {

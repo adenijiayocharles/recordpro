@@ -214,3 +214,14 @@ fn unknown_privileges_follow_the_usual_ones_alphabetically_and_repeats_are_dropp
 fn no_grants_means_no_statements() {
     assert!(grant_statements("TABLE t", &[]).is_empty());
 }
+
+#[test]
+fn only_plain_user_at_host_grantees_are_written() {
+    assert!(is_plain_grantee("'app'@'%'"));
+    assert!(is_plain_grantee("'app user'@'10.0.0.%'"));
+    assert!(!is_plain_grantee("'x'@'%'; DROP TABLE t; --'@'%'"));
+    assert!(!is_plain_grantee("'a\\'@'%'"));
+    assert!(!is_plain_grantee("'a'@'h\n'"));
+    assert!(!is_plain_grantee("app@localhost"));
+    assert!(!is_plain_grantee(""));
+}
