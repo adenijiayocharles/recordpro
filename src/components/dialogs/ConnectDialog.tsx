@@ -14,6 +14,7 @@ import {
 import { DRIVER_LABEL } from "@/lib/types";
 import { Button } from "@/components/common/ui";
 import { AdvancedTab } from "@/components/dialogs/connect/AdvancedTab";
+import { PASSWORD_MASK, parseConnectionUrl } from "@/lib/app/connectionUrl";
 import { GeneralTab } from "@/components/dialogs/connect/GeneralTab";
 import { SshTab } from "@/components/dialogs/connect/SshTab";
 import { SslTab } from "@/components/dialogs/connect/SslTab";
@@ -103,6 +104,40 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
     setCfg({ ...fresh, name: cfg.name });
     setTab("general");
     setTest({ state: "idle" });
+  };
+
+  /**
+   * Fill the form from a pasted connection URL. Returns why it could not, or null. The password
+   * goes to the password box like a typed one (and on to the Keychain); the URL is not kept.
+   */
+  const applyUrl = (text: string): string | null => {
+    const r = parseConnectionUrl(text);
+    if (!r.ok) return r.reason;
+    const v = r.value;
+    if (editing && v.driver !== cfg.driver) return `This data source is ${DRIVER_LABEL[cfg.driver]}, but the URL is for ${DRIVER_LABEL[v.driver]}. Add a new data source for it.`;
+    const base = v.driver === cfg.driver ? cfg : { ...blankConfig(v.driver), name: cfg.name };
+    // A URL that only says "TLS on" never picks a weaker check: it turns SSL on and keeps a strict mode
+    // already chosen, else checks the certificate fully. "Require" (no check) only comes from the URL
+    // saying so (sslmode=require) or from the SSL tab.
+    const strict = base.ssl.mode === "verify-ca" || base.ssl.mode === "verify-full";
+    const ssl = !v.ssl ? base.ssl : v.sslGeneric ? { ...base.ssl, enabled: true, mode: strict ? base.ssl.mode : ("verify-full" as const) } : { ...base.ssl, enabled: v.ssl !== "disable", mode: v.ssl };
+    setCfg({
+      ...base,
+      host: v.host,
+      port: v.port,
+      user: v.user,
+      database: v.database,
+      ssl,
+      advanced: v.authSource ? { ...base.advanced, auth_source: v.authSource } : base.advanced,
+    });
+    // A URL read back from the box carries the mask for a password that was not shown: keep the real one.
+    if (v.password !== PASSWORD_MASK) {
+      setPassword(v.password);
+      setRemovePassword(false);
+    }
+    setTab("general");
+    setTest({ state: "idle" });
+    return null;
   };
 
   const changeFile = (value: string) => {
@@ -256,7 +291,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
             </div>
 
             {tab === "general" && (
-              <GeneralTab cfg={cfg} patch={patch} patchAdv={patchAdv} nameRef={nameRef} onNameTyped={() => setNameEdited(true)} changeFile={changeFile} secret={{ value: password, setValue: setPassword, stored: stored.password, removed: removePassword, setRemoved: setRemovePassword }} onEdit={() => setTest({ state: "idle" })} unprotected={unprotected} />
+              <GeneralTab cfg={cfg} patch={patch} patchAdv={patchAdv} nameRef={nameRef} onNameTyped={() => setNameEdited(true)} changeFile={changeFile} onUrl={applyUrl} secret={{ value: password, setValue: setPassword, stored: stored.password, removed: removePassword, setRemoved: setRemovePassword }} onEdit={() => setTest({ state: "idle" })} unprotected={unprotected} />
             )}
 
             {tab === "ssh" && (
