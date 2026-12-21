@@ -116,10 +116,11 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
     const v = r.value;
     if (editing && v.driver !== cfg.driver) return `This data source is ${DRIVER_LABEL[cfg.driver]}, but the URL is for ${DRIVER_LABEL[v.driver]}. Add a new data source for it.`;
     const base = v.driver === cfg.driver ? cfg : { ...blankConfig(v.driver), name: cfg.name };
-    // Redis and MongoDB URLs only say "TLS on", so one must never weaken a stricter mode already chosen.
-    const generic = (v.driver === "redis" || v.driver === "mongodb") && v.ssl === "require";
-    const strict = base.ssl.enabled && (base.ssl.mode === "verify-ca" || base.ssl.mode === "verify-full");
-    const ssl = !v.ssl || (generic && strict) ? base.ssl : { ...base.ssl, enabled: v.ssl !== "disable", mode: v.ssl };
+    // A URL that only says "TLS on" never picks a weaker check: it turns SSL on and keeps a strict mode
+    // already chosen, else checks the certificate fully. "Require" (no check) only comes from the URL
+    // saying so (sslmode=require) or from the SSL tab.
+    const strict = base.ssl.mode === "verify-ca" || base.ssl.mode === "verify-full";
+    const ssl = !v.ssl ? base.ssl : v.sslGeneric ? { ...base.ssl, enabled: true, mode: strict ? base.ssl.mode : ("verify-full" as const) } : { ...base.ssl, enabled: v.ssl !== "disable", mode: v.ssl };
     setCfg({
       ...base,
       host: v.host,

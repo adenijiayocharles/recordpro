@@ -107,6 +107,17 @@ describe("ConnectDialog", () => {
     expect((screen.getByLabelText(/mode/i) as HTMLSelectElement).value).toBe("verify-full");
   });
 
+  it("turns SSL on with full certificate checking for a URL that only says TLS, even when SSL was off", async () => {
+    render(<ConnectDialog editing={null} connected={false} onClose={noop} onSave={saveStub} />);
+    await userEvent.click(screen.getByRole("button", { name: /Redis/ }));
+    const box = screen.getByLabelText("Connection URL") as HTMLInputElement;
+    await userEvent.click(box);
+    await userEvent.paste("rediss://:pw@cache.example.com:6380/1");
+    await userEvent.click(screen.getByRole("tab", { name: "SSL" }));
+    expect((screen.getByLabelText(/mode/i) as HTMLSelectElement).value).toBe("verify-full");
+    expect((screen.getByRole("checkbox", { name: /Use SSL/ }) as HTMLInputElement).checked).toBe(true);
+  });
+
   it("hides the network fields for a SQLite file", () => {
     const editing = { ...blankConfig("sqlite"), id: "s1", name: "local", file: "/tmp/a.db" };
     render(<ConnectDialog editing={editing} connected={false} onClose={noop} onSave={saveStub} />);

@@ -10,6 +10,8 @@ export interface ParsedUrl {
   database: string;
   /** Null when the URL does not ask for encryption either way. */
   ssl: SslMode | null;
+  /** The URL only says "use TLS" (rediss://, tls=true, ssl=true), not how strictly to check the certificate. */
+  sslGeneric: boolean;
   authSource: string | null;
 }
 
@@ -67,9 +69,13 @@ export function parseConnectionUrl(input: string): UrlResult {
 
   const q = url.searchParams;
   let ssl: SslMode | null = known.tls ? "require" : null;
+  let sslGeneric = !!known.tls;
   if (known.driver === "postgres") ssl = PG_MODES[(q.get("sslmode") ?? "").toLowerCase()] ?? ssl;
-  else if (known.driver === "mysql") ssl = MYSQL_MODES[(q.get("ssl-mode") ?? q.get("sslmode") ?? "").toLowerCase()] ?? (TRUE.has((q.get("ssl") ?? "").toLowerCase()) ? "require" : ssl);
-  else if (known.driver === "mongodb" && (TRUE.has((q.get("tls") ?? "").toLowerCase()) || TRUE.has((q.get("ssl") ?? "").toLowerCase()))) ssl = "require";
+  else if (known.driver === "mysql") ssl = MYSQL_MODES[(q.get("ssl-mode") ?? q.get("sslmode") ?? "").toLowerCase()] ?? (TRUE.has((q.get("ssl") ?? "").toLowerCase()) ? ((sslGeneric = true), "require") : ssl);
+  else if (known.driver === "mongodb" && (TRUE.has((q.get("tls") ?? "").toLowerCase()) || TRUE.has((q.get("ssl") ?? "").toLowerCase()))) {
+    ssl = "require";
+    sslGeneric = true;
+  }
 
   return {
     ok: true,
@@ -81,6 +87,7 @@ export function parseConnectionUrl(input: string): UrlResult {
       password: decode(url.password),
       database: decode(url.pathname.replace(/^\//, "")),
       ssl,
+      sslGeneric: ssl !== null && sslGeneric,
       authSource: known.driver === "mongodb" ? q.get("authSource") : null,
     },
   };

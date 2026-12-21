@@ -16,7 +16,7 @@ const bad = (s: string) => {
 describe("parseConnectionUrl", () => {
   it("reads a PostgreSQL URL with sslmode", () => {
     expect(ok("postgres://app:s3cret@db.example.com:22238/defaultdb?sslmode=require")).toEqual({
-      driver: "postgres", host: "db.example.com", port: 22238, user: "app", password: "s3cret", database: "defaultdb", ssl: "require", authSource: null,
+      driver: "postgres", host: "db.example.com", port: 22238, user: "app", password: "s3cret", database: "defaultdb", ssl: "require", sslGeneric: false, authSource: null,
     });
   });
   it("uses the default port, and postgresql:// works too", () => {
@@ -33,6 +33,14 @@ describe("parseConnectionUrl", () => {
   it("reads MongoDB's tls and authSource, and Redis's rediss", () => {
     expect(ok("mongodb://u:p@h:27017/app?authSource=admin&tls=true")).toMatchObject({ driver: "mongodb", ssl: "require", authSource: "admin" });
     expect(ok("rediss://:pw@h:6380/2")).toMatchObject({ driver: "redis", ssl: "require", port: 6380, user: "", password: "pw", database: "2" });
+  });
+  it("marks a URL that only says TLS as generic, and one that names a mode as explicit", () => {
+    expect(ok("rediss://:pw@h:6380/2").sslGeneric).toBe(true);
+    expect(ok("mongodb://u:p@h/app?tls=true").sslGeneric).toBe(true);
+    expect(ok("mysql://u:p@h/d?ssl=true").sslGeneric).toBe(true);
+    expect(ok("mysql://u:p@h/d?ssl-mode=REQUIRED").sslGeneric).toBe(false);
+    expect(ok("postgres://u:p@h/d?sslmode=require").sslGeneric).toBe(false);
+    expect(ok("postgres://u:p@h/d").sslGeneric).toBe(false);
   });
   it("copes with an IPv6 host and a missing database", () => {
     expect(ok("postgres://u:p@[::1]:5432")).toMatchObject({ host: "::1", database: "" });
