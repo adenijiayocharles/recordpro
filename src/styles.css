@@ -1935,8 +1935,8 @@ table.pt .bar div { height: 8px; border-radius: 4px; }
 
 /* Structure, as in the design's Table structure screen */
 .st-layout { flex: 1; min-height: 0; display: flex; flex-wrap: wrap; overflow: auto; }
-.st-main { flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; gap: 22px; padding: 18px 20px 24px; box-sizing: border-box; }
-.st-section { display: flex; flex-direction: column; gap: 8px; }
+.st-main { flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; gap: 28px; padding: 18px 20px 28px; box-sizing: border-box; }
+.st-section { flex: none; display: flex; flex-direction: column; gap: 8px; }
 .st-sh { display: flex; align-items: baseline; gap: 8px; }
 .st-sh h2 { margin: 0; font-size: 13px; font-weight: 600; }
 .st-sh span { color: var(--text-3); font-size: 12px; }
