@@ -251,10 +251,13 @@ export function ReviewChangesDialog<T extends object>({ conn, subject, changes, 
 }
 
 /** The row an update or delete will touch, as it is in the database now. */
+/** A long value (a JSON document) is cut so one row cannot fill the dialog. */
+const cut = (v: string, max = 120) => (v.length > max ? `${v.slice(0, max)}…` : v);
+
 function CurrentRowLine({ row, insert }: { row: CurrentRow | null; insert: boolean }) {
   if (insert) return <span className="dim">Adds a new row.</span>;
   if (!row || !row.row) return <span className="dim review-missing">No row matches now. It may have been changed or deleted.</span>;
-  const shown = row.columns.slice(0, 8).map((c, i) => `${c} = ${row.row![i] === null ? "NULL" : String(row.row![i])}`);
+  const shown = row.columns.slice(0, 8).map((c, i) => `${c} = ${row.row![i] === null ? "NULL" : cut(String(row.row![i]))}`);
   return (
     <span className="dim review-current">
       Now: {shown.join(" · ")}

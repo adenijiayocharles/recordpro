@@ -10,6 +10,7 @@ export type UpdateState =
   | { phase: "uptodate" }
   | { phase: "available"; version: string; notes: string | null }
   | { phase: "downloading"; version: string; done: number; total: number | null }
+  | { phase: "installed"; version: string }
   | { phase: "error"; message: string };
 
 /** A newer release the server offered. `install` downloads it, checks its signature and swaps the app in place. */
@@ -22,6 +23,8 @@ export interface Found {
 interface Deps {
   check: () => Promise<Found | null>;
   relaunch: () => Promise<void>;
+  /** How long to wait after asking for a restart before saying it did not happen (ms). */
+  restartWait?: number;
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -35,7 +38,7 @@ export function createUpdater(deps: Deps) {
     state = s;
     listeners.forEach((l) => l());
   };
-  const busy = () => state.phase === "checking" || state.phase === "downloading";
+  const busy = () => state.phase === "checking" || state.phase === "downloading" || state.phase === "installed";
 
   /** Ask the server. `quiet` is for background checks: a failure leaves the screen as it was. */
   async function checkNow(opts: { quiet?: boolean } = {}) {
@@ -57,7 +60,14 @@ export function createUpdater(deps: Deps) {
     set({ phase: "downloading", version: f.version, done: 0, total: null });
     try {
       await f.install((done, total) => set({ phase: "downloading", version: f.version, done, total }));
+      set({ phase: "installed", version: f.version });
       await deps.relaunch();
+      // A restart ends this process, so getting here means it did not happen.
+      await new Promise((r) => setTimeout(r, deps.restartWait ?? 4000));
+      set({
+        phase: "error",
+        message: `Version ${f.version} is installed, but RecordPro did not restart by itself. Quit it and open it again.`,
+      });
     } catch (e) {
       set({ phase: "error", message: message(e) });
     }

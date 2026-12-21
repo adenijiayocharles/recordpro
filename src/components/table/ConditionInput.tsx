@@ -81,8 +81,9 @@ export function ConditionInput({ value, onChange, onSubmit, onEscape, columns, p
             // The suggestion list, in the app's dark colours rather than the editor's white default.
             ".cm-tooltip": { border: "1px solid var(--line-2)", backgroundColor: "var(--k-1b1f27)", color: "var(--text)" },
             ".cm-tooltip.cm-tooltip-autocomplete": { fontFamily: "var(--font-mono)", minWidth: "260px" },
-            ".cm-tooltip-autocomplete > ul": { fontFamily: "var(--font-mono)", maxHeight: "240px" },
-            ".cm-tooltip-autocomplete ul li": { height: "26px", lineHeight: "26px", padding: "0 10px" },
+            // The same selector as CodeMirror's own, which sets the list's padding to 0, so this wins; the space keeps the rows off the border.
+            ".cm-tooltip.cm-tooltip-autocomplete > ul": { fontFamily: "var(--font-mono)", maxHeight: "240px", padding: "0" },
+            ".cm-tooltip-autocomplete ul li": { height: "26px", lineHeight: "26px", padding: "0 6px", borderRadius: "4px" },
             ".cm-tooltip-autocomplete ul li[aria-selected]": { backgroundColor: "var(--k-1f2a3d)", color: "var(--text)" },
             ".cm-completionDetail": { color: "var(--muted)", fontStyle: "normal", marginLeft: "auto", paddingLeft: "16px" },
             ".cm-completionMatchedText": { textDecoration: "none", color: "var(--accent)", fontWeight: "600" },

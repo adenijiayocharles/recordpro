@@ -40,6 +40,11 @@ export function StatusBar({ conn, tab, status, onInstallUpdate, onUpdateProblem 
           {update.total ? ` · ${Math.min(100, Math.round((update.done / update.total) * 100))}%` : "…"}
         </span>
       )}
+      {update.phase === "installed" && (
+        <span className="status-item" role="status">
+          Installed {update.version} · restarting…
+        </span>
+      )}
       {update.phase === "error" && (
         <button type="button" className="status-link warn" onClick={onUpdateProblem} title={update.message}>
           Update failed

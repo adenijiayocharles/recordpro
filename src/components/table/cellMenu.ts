@@ -143,7 +143,7 @@ export function buildCellMenu(ctx: CellMenuContext): MenuItem[] {
   const top: MenuItem[] = [];
   if (isJsonColumn(column) || looksLikeJson(value)) top.push({ label: "View as JSON", onSelect: actions.viewJson });
   if (ctx.editable) {
-    top.push({ label: "Edit in modal", shortcut: "⇧↵", disabled: !live, hint: live ? undefined : "This row is marked for deletion", onSelect: actions.editInModal });
+    top.push({ label: "Expanded edit", shortcut: "⇧↵", disabled: !live, hint: live ? undefined : "This row is marked for deletion", onSelect: actions.editInModal });
     top.push({
       label: "Set as NULL",
       disabled: !live || column.not_null,
