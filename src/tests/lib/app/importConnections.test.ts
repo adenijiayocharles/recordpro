@@ -41,9 +41,17 @@ describe("groupFound", () => {
 });
 
 describe("defaultSelection", () => {
+  const group = (tool: "dbeaver" | "datagrip", items: ImportCandidate[]) => groupFound([found({ tool, path: "/f", items })])[0];
   it("ticks what is not saved yet", () => {
-    expect([...defaultSelection([cand(), cand({ existing: true }), cand()])]).toEqual([0, 2]);
-    expect(defaultSelection([]).size).toBe(0);
+    expect([...defaultSelection(group("dbeaver", [cand(), cand({ existing: true }), cand()]))]).toEqual([0, 2]);
+    expect(defaultSelection(group("dbeaver", [])).size).toBe(0);
+  });
+  it("ticks nothing from DataGrip, whose sources come from project folders", () => {
+    expect(defaultSelection(group("datagrip", [cand(), cand()])).size).toBe(0);
+  });
+  it("remembers which file each connection came from", () => {
+    const g = groupFound([found({ path: "/a/x.json", items: [cand()] }), found({ path: "/b/y.json", items: [cand()] })])[0];
+    expect(g.items.map((i) => i.source)).toEqual(["/a/x.json", "/b/y.json"]);
   });
 });
 

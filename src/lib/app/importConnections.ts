@@ -10,11 +10,14 @@ export const TOOL_LABEL: Record<ImportTool, string> = {
 
 const TOOL_ORDER: ImportTool[] = ["datagrip", "dbeaver", "tableplus", "pgadmin", "beekeeper"];
 
+/** A connection and the file it was read from. */
+export type ImportItem = ImportCandidate & { source: string };
+
 /** Everything found for one tool, from one file or several. */
 export interface ImportGroup {
   tool: ImportTool;
   label: string;
-  items: ImportCandidate[];
+  items: ImportItem[];
   files: string[];
   skipped: number;
   errors: string[];
@@ -32,7 +35,7 @@ export function groupFound(found: ImportFound[]): ImportGroup[] {
       g = { tool: f.tool, label: TOOL_LABEL[f.tool], items: [], files: [], skipped: 0, errors: [] };
       groups.set(f.tool, g);
     }
-    g.items.push(...f.items);
+    g.items.push(...f.items.map((c) => ({ ...c, source: f.path })));
     g.files.push(f.path);
     g.skipped += f.skipped;
     if (f.error) g.errors.push(f.error);
@@ -40,9 +43,14 @@ export function groupFound(found: ImportFound[]): ImportGroup[] {
   return TOOL_ORDER.flatMap((t) => groups.get(t) ?? []);
 }
 
-/** The rows ticked at first: everything that is not saved yet. */
-export function defaultSelection(items: ImportCandidate[]): Set<number> {
-  return new Set(items.flatMap((c, i) => (c.existing ? [] : [i])));
+/**
+ * The rows ticked at first: what is not saved yet. DataGrip keeps data sources
+ * inside each project folder, and a cloned repository can carry one that points
+ * at a server its author controls, so those are never ticked for the user.
+ */
+export function defaultSelection(group: Pick<ImportGroup, "tool" | "items">): Set<number> {
+  if (group.tool === "datagrip") return new Set();
+  return new Set(group.items.flatMap((c, i) => (c.existing ? [] : [i])));
 }
 
 /** Where the connection points, for the list. */
