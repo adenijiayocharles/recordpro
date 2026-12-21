@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ForeignKey, PlanNode, TableInfo } from "@/lib/api";
-import { flameBlocks, columnWidths, ddlHeader, edgePath, edgeRoute, pathThrough, routeAll, verticalSegments, flattenPlan, formatBytes, formatMs, layoutDiagram, missingIndexHint, tokenize } from "@/lib/db/schemaTools";
+import type { Layout } from "@/lib/db/schemaTools";
+import { moveCards, sanitizePositions, flameBlocks, columnWidths, ddlHeader, edgePath, edgeRoute, pathThrough, routeAll, verticalSegments, flattenPlan, formatBytes, formatMs, layoutDiagram, missingIndexHint, tokenize } from "@/lib/db/schemaTools";
 
 const col = (name: string, pk = false, fk = false) => ({ name, data_type: "int", not_null: false, primary_key: pk, foreign_key: fk });
 const table = (name: string, cols = [col("id", true)]): TableInfo => ({ name, kind: "table", columns: cols });
@@ -327,5 +328,65 @@ describe("flameBlocks", () => {
   it("uses the same paths as the tree, so a selection means the same node", () => {
     const plan = node("A", 10, [node("B", 6, [node("C", 3)]), node("D", 2)]);
     expect(flameBlocks(plan).map((b) => b.path).sort()).toEqual(flattenPlan(plan).map((r) => r.path).sort());
+  });
+});
+
+describe("moveCards", () => {
+  const cols = (names: string[]) => names.map((n, i) => ({ name: n, data_type: "int", nullable: false, primary_key: i === 0, foreign_key: false, default: null, auto_increment: false, comment: null, unique: false }));
+  const card = (name: string, x: number, y: number) => ({ name, x, y, w: 240, h: 100, rows: cols(["id"]) as never, hidden: 0, view: false });
+  const base = (): Layout => ({
+    cards: [card("orders", 40, 40), card("users", 400, 40)],
+    edges: [{ from: "orders", to: "users", fromY: 80, toY: 95, name: "fk" }],
+    width: 700,
+    height: 320,
+  });
+
+  it("returns the same layout when nothing moved", () => {
+    const l = base();
+    expect(moveCards(l, {})).toBe(l);
+  });
+
+  it("moves a card and shifts only its own end of each line", () => {
+    const moved = moveCards(base(), { users: { x: 500, y: 140 } });
+    expect(moved.cards.find((c) => c.name === "users")).toMatchObject({ x: 500, y: 140 });
+    expect(moved.cards.find((c) => c.name === "orders")).toMatchObject({ x: 40, y: 40 });
+    expect(moved.edges[0]).toMatchObject({ fromY: 80, toY: 195 });
+  });
+
+  it("shifts both ends of a line that points at its own table", () => {
+    const l = base();
+    l.edges = [{ from: "users", to: "users", fromY: 70, toY: 90, name: "parent" }];
+    expect(moveCards(l, { users: { x: 400, y: 100 } }).edges[0]).toMatchObject({ fromY: 130, toY: 150 });
+  });
+
+  it("never lets a card go above or left of the canvas", () => {
+    const moved = moveCards(base(), { orders: { x: -50, y: -9 } });
+    expect(moved.cards[0]).toMatchObject({ x: 0, y: 0 });
+  });
+
+  it("grows the canvas to hold a card dragged past the edge", () => {
+    const moved = moveCards(base(), { users: { x: 900, y: 600 } });
+    expect(moved.width).toBeGreaterThanOrEqual(900 + 240);
+    expect(moved.height).toBeGreaterThanOrEqual(600 + 100);
+  });
+
+  it("ignores a name that is not a card", () => {
+    const l = base();
+    expect(moveCards(l, { ghost: { x: 1, y: 1 } }).cards).toEqual(l.cards);
+  });
+});
+
+describe("sanitizePositions", () => {
+  it("keeps good positions for known tables, rounded", () => {
+    expect(sanitizePositions({ users: { x: 10.4, y: 20.6 } }, ["users"])).toEqual({ users: { x: 10, y: 21 } });
+  });
+  it("drops unknown tables, bad numbers and non-objects", () => {
+    const raw = { gone: { x: 1, y: 1 }, a: { x: "1", y: 2 }, b: { x: NaN, y: 2 }, c: null, d: 5, ok: { x: 1, y: 2 } };
+    expect(sanitizePositions(raw, ["a", "b", "c", "d", "ok"])).toEqual({ ok: { x: 1, y: 2 } });
+  });
+  it("clamps wild values and survives nonsense", () => {
+    expect(sanitizePositions({ a: { x: -5, y: 9e9 } }, ["a"])).toEqual({ a: { x: 0, y: 20000 } });
+    expect(sanitizePositions("nope", ["a"])).toEqual({});
+    expect(sanitizePositions(null, ["a"])).toEqual({});
   });
 });
