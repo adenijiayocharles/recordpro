@@ -2931,22 +2931,26 @@ tr.st-row:hover .st-actions, tr.st-row:focus-within .st-actions { display: inlin
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-left: 1px solid var(--line);
-  background: var(--panel-2);
+  border-left: 1px solid var(--line-2);
+  background: var(--panel);
+  /* Lifts the panel off the grid in every theme, including the black one where the greys are close. */
+  box-shadow: -10px 0 24px color-mix(in srgb, black 28%, transparent);
 }
 .json-head {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
+  background: var(--head);
+  border-bottom: 1px solid var(--line-2);
 }
+.json-head strong { color: var(--text); }
 .json-titles { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.json-sub { color: var(--text-3); font-size: 12px; }
-.json-tools { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.json-sub { color: var(--text-2); font-size: 12px; }
+.json-tools { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line-2); }
 .json-null { color: var(--null); font-size: 12px; }
 /* The JSON text sits on its own, darker (lighter in the light theme) surface, coloured by token; the coloured copy is under a see-through textarea. */
-.json-edit { position: relative; flex: 1; min-height: 0; background: var(--k-0b0d11); border-top: 1px solid var(--line); }
+.json-edit { position: relative; flex: 1; min-height: 0; background: var(--k-0b0d11); }
 .json-text {
   box-sizing: border-box;
   margin: 0;
@@ -2967,9 +2971,9 @@ tr.st-row:hover .st-actions, tr.st-row:focus-within .st-actions { display: inlin
 .jt-number { color: var(--k-ff9e64); }
 .jt-literal { color: var(--k-bb9af7); }
 .json-input[aria-invalid="true"] { box-shadow: inset 2px 0 0 var(--error); }
-.json-status { padding: 6px 12px; font-size: 12px; color: var(--text-3); border-top: 1px solid var(--line); }
+.json-status { padding: 6px 12px; font-size: 12px; color: var(--text-2); background: var(--head); border-top: 1px solid var(--line-2); }
 .json-status.bad { color: var(--error); }
-.json-foot { display: flex; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); }
+.json-foot { display: flex; gap: 8px; padding: 8px 12px; background: var(--head); border-top: 1px solid var(--line-2); }
 
 /* Menu rows with a shortcut or a submenu. */
 .menu-row { position: relative; }
