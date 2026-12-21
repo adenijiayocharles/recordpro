@@ -50,6 +50,7 @@ Apply these when scaffolding, and keep to them afterwards:
 
 ## Architecture
 
+- Dev and release data are separate: a debug build (`pnpm tauri dev`) keeps `connections.json` and `history.sqlite` in `~/Library/Application Support/com.recordpro.app.dev`, an installed release in `com.recordpro.app` (`data_dir` in `lib.rs`). Both builds share the Keychain service `RecordPro`, keyed by connection id, so a password saved by one is visible to the other only for the same connection id.
 - Saved data sources: `connection/config.rs` (no secrets), `storage/store.rs` (`connections.json`, 0600), `storage/secrets.rs` (Keychain via `keyring`; `None` keeps, `""` removes, text replaces), `connection/tunnel.rs` (system `ssh -L`, secret via `SSH_ASKPASS`), `storage/history.rs` (`history.sqlite`, 90 days). `connection/state.rs` holds open connections by id with their tunnel.
 - User SQL runs through `sqlx::raw_sql` (text protocol), so PG/MySQL cells arrive as strings; errors carry a UTF-16 `position` that the editor underlines. Pools hold up to 4 connections, so `SET`/`BEGIN` do not stick between pool-level runs; consoles use a pinned session instead (see below).
 - `mysql-rsa` is on so password logins work without TLS, which fetches the server's RSA key over the open connection (interceptable). `ConnectionConfig::is_unprotected_remote` (Rust, enforced in `state::open`) refuses non-local MySQL without TLS (verify-ca/full or require) or an SSH tunnel unless `advanced.allow_insecure` is ticked; the dialog mirrors the rule.
