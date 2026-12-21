@@ -2982,12 +2982,14 @@ tr.st-row:hover .st-actions, tr.st-row:focus-within .st-actions { display: inlin
 .cell.fk-cell:hover { text-decoration-style: solid; text-decoration-color: var(--accent); }
 
 .cell.fk-cell:not(.pinned) { position: relative; }
+.cell.fk-cell { padding-left: 24px; } /* room for the arrow, so it never covers the value */
 .fk-arrow {
   position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 18px;
-  height: 18px;
+  top: 50%;
+  left: 4px;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 16px;
   display: none;
   align-items: center;
   justify-content: center;
