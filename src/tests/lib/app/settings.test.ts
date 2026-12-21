@@ -36,3 +36,13 @@ describe("sanitize", () => {
     expect(s).toMatchObject({ numberFormat: "en", ruler: 200, decimals: 2, rowHeight: "tall", keywordCase: "upper", newFetch: 100 });
   });
 });
+
+describe("autoUpdate", () => {
+  it("is on by default", () => {
+    expect(DEFAULTS.autoUpdate).toBe(true);
+  });
+  it("keeps false and drops anything that is not true or false", () => {
+    expect(sanitize({ autoUpdate: false }).autoUpdate).toBe(false);
+    expect(sanitize({ autoUpdate: "no" }).autoUpdate).toBe(true);
+  });
+});

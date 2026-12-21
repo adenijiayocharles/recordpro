@@ -1,0 +1,125 @@
+import { useSyncExternalStore } from "react";
+import { getVersion } from "@tauri-apps/api/app";
+import { check as checkPlugin } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
+
+/** What the update screens show. The download state carries progress so a bar can be drawn. */
+export type UpdateState =
+  | { phase: "idle" }
+  | { phase: "checking" }
+  | { phase: "uptodate" }
+  | { phase: "available"; version: string; notes: string | null }
+  | { phase: "downloading"; version: string; done: number; total: number | null }
+  | { phase: "error"; message: string };
+
+/** A newer release the server offered. `install` downloads it, checks its signature and swaps the app in place. */
+export interface Found {
+  version: string;
+  notes: string | null;
+  install: (progress: (done: number, total: number | null) => void) => Promise<void>;
+}
+
+interface Deps {
+  check: () => Promise<Found | null>;
+  relaunch: () => Promise<void>;
+}
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** The update logic with its outside world passed in, so it can be tested without a network. */
+export function createUpdater(deps: Deps) {
+  let state: UpdateState = { phase: "idle" };
+  let pending: Found | null = null;
+  const listeners = new Set<() => void>();
+  const set = (s: UpdateState) => {
+    state = s;
+    listeners.forEach((l) => l());
+  };
+  const busy = () => state.phase === "checking" || state.phase === "downloading";
+
+  /** Ask the server. `quiet` is for background checks: a failure leaves the screen as it was. */
+  async function checkNow(opts: { quiet?: boolean } = {}) {
+    if (busy()) return;
+    const before = state;
+    set({ phase: "checking" });
+    try {
+      const f = await deps.check();
+      pending = f;
+      set(f ? { phase: "available", version: f.version, notes: f.notes } : { phase: "uptodate" });
+    } catch (e) {
+      set(opts.quiet ? (before.phase === "checking" ? { phase: "idle" } : before) : { phase: "error", message: message(e) });
+    }
+  }
+
+  async function install() {
+    const f = pending;
+    if (!f || state.phase !== "available") return;
+    set({ phase: "downloading", version: f.version, done: 0, total: null });
+    try {
+      await f.install((done, total) => set({ phase: "downloading", version: f.version, done, total }));
+      await deps.relaunch();
+    } catch (e) {
+      set({ phase: "error", message: message(e) });
+    }
+  }
+
+  /** Check once after `first` ms, then every `every` ms, but only while `enabled()` says so. Returns a function that stops it. */
+  function schedule(enabled: () => boolean, t: { first: number; every: number }) {
+    const run = () => {
+      if (enabled()) void checkNow({ quiet: true });
+    };
+    const start = setTimeout(run, t.first);
+    const timer = setInterval(run, t.every);
+    return () => {
+      clearTimeout(start);
+      clearInterval(timer);
+    };
+  }
+
+  return {
+    getState: () => state,
+    subscribe: (l: () => void) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    checkNow,
+    install,
+    schedule,
+  };
+}
+
+/** Updates cannot be installed into a build started with `pnpm tauri dev`: it is not an installed app. */
+const DEV_REFUSAL = "This is a development build, so it cannot update itself. Install a release to try updating.";
+
+export const updater = createUpdater({
+  check: async () => {
+    const u = await checkPlugin();
+    if (!u) return null;
+    return {
+      version: u.version,
+      notes: u.body ?? null,
+      install: async (progress) => {
+        if (import.meta.env.DEV) throw new Error(DEV_REFUSAL);
+        let done = 0;
+        let total: number | null = null;
+        await u.downloadAndInstall((e) => {
+          if (e.event === "Started") total = e.data.contentLength ?? null;
+          else if (e.event === "Progress") {
+            done += e.data.chunkLength;
+            progress(done, total);
+          }
+        });
+      },
+    };
+  },
+  relaunch,
+});
+
+export const useUpdate = (): UpdateState => useSyncExternalStore(updater.subscribe, updater.getState);
+
+/** The version of the running app, for the Settings page. */
+export const appVersion = () => getVersion();
+
+/** Background checks run once shortly after start, then every six hours, while "check automatically" is on. */
+export const FIRST_CHECK_MS = 10_000;
+export const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
