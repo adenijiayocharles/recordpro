@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { ImportConnectionsDialog } from "@/components/dialogs/ImportConnectionsDialog";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { ConnectDialog } from "@/components/dialogs/ConnectDialog";
 import { SearchDialog } from "@/components/dialogs/SearchDialog";
@@ -30,6 +31,7 @@ const ImportDialog = lazy(() => import("@/components/dialogs/ImportDialog").then
 export default function App() {
   const [saved, setSaved] = useState<ConnectionConfig[]>([]);
   const [conns, setConns] = useState<Conn[]>([]);
+  const [importingConns, setImportingConns] = useState(false);
   const [dialog, setDialog] = useState<{ editing: ConnectionConfig | null } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsAt, setSettingsAt] = useState<"updates" | undefined>();
@@ -310,6 +312,16 @@ export default function App() {
       }}
     />
   );
+  const importConnsEl = importingConns && (
+    <ImportConnectionsDialog
+      onClose={() => setImportingConns(false)}
+      onImported={(added) => {
+        setSaved((s) => [...s, ...added]);
+        setNotice(`Imported ${added.length} ${added.length === 1 ? "connection" : "connections"}. Open Edit on each to enter its password.`);
+      }}
+    />
+  );
+
   const dialogEl = dialog && (
     <ConnectDialog
       editing={dialog.editing}
@@ -371,11 +383,14 @@ export default function App() {
           onOpenSample={openSample}
           onOpenSaved={openSaved}
           onRemove={setRemoving}
+          onEdit={(c) => setDialog({ editing: c })}
+          onImportConnections={() => setImportingConns(true)}
           onSettings={() => setSettingsOpen(true)}
         />
         {settingsEl}
         {searchEl}
         {dialogEl}
+        {importConnsEl}
         {confirmEl}
 {exportEl}
 {importEl}

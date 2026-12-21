@@ -13,10 +13,12 @@ interface Props {
   onOpenSample: () => void;
   onOpenSaved: (c: ConnectionConfig) => void;
   onRemove: (c: ConnectionConfig) => void;
+  onEdit: (c: ConnectionConfig) => void;
+  onImportConnections: () => void;
   onSettings: () => void;
 }
 
-export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSample, onOpenSaved, onRemove, onSettings }: Props) {
+export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSample, onOpenSaved, onRemove, onEdit, onImportConnections, onSettings }: Props) {
   return (
     <div className="welcome">
       <header className="header">
@@ -64,7 +66,12 @@ export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSam
         </div>
 
         <section aria-labelledby="recent-h" className="recent">
-          <h2 id="recent-h">Data sources</h2>
+          <h2 id="recent-h">
+            Data sources
+            <button type="button" className="link" onClick={onImportConnections}>
+              Import from another tool
+            </button>
+          </h2>
           {saved.length === 0 ? (
             <div className="empty">
               <Icon d={PATHS.database} size={32} width={1.5} />
@@ -83,6 +90,9 @@ export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSam
                   </span>
                   <Button type="button" disabled={busy} onClick={() => onOpenSaved(c)}>
                     Open
+                  </Button>
+                  <Button type="button" disabled={busy} onClick={() => onEdit(c)}>
+                    Edit
                   </Button>
                   <button type="button" className="icon-btn small" aria-label={`Remove ${c.name}`} onClick={() => onRemove(c)}>
                     <Icon d={PATHS.close} size={14} />

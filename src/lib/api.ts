@@ -208,6 +208,29 @@ export interface DdlOptions {
   fk_last: boolean;
 }
 
+export type ImportTool = "datagrip" | "dbeaver" | "tableplus" | "pgadmin" | "beekeeper";
+
+/** One connection found in another tool: settings only, never a password. */
+export interface ImportCandidate {
+  name: string;
+  driver: ConnectionConfig["driver"];
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  file: string | null;
+  /** Matches a data source that is already saved. */
+  existing: boolean;
+}
+
+export interface ImportFound {
+  tool: ImportTool;
+  path: string;
+  items: ImportCandidate[];
+  skipped: number;
+  error: string | null;
+}
+
 export interface PlanNode {
   label: string;
   detail: string | null;
@@ -422,6 +445,9 @@ const write = async <T>(id: string, what: string, call: () => Promise<T>): Promi
 
 export const api = {
   listConnections: () => invoke<ConnectionConfig[]>("list_connections"),
+  importScan: () => invoke<ImportFound[]>("import_scan"),
+  importReadFile: (path: string) => invoke<ImportFound>("import_read_file", { path }),
+  importConnections: (items: ImportCandidate[]) => invoke<ConnectionConfig[]>("import_connections", { items }),
   secretStatus: (id: string) => invoke<SecretStatus>("secret_status", { id }),
   saveConnection: (config: ConnectionConfig, secrets: Secrets) =>
     invoke<ConnectionConfig>("save_connection", { config, secrets }),
