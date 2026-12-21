@@ -1,13 +1,5 @@
 import type { Change, Driver } from "@/lib/api";
 
-export const TYPE_SUGGESTIONS: Record<Driver, string[]> = {
-  postgres: ["timestamptz", "text", "varchar(255)", "bigint", "integer", "numeric(10,2)", "boolean", "uuid", "jsonb"],
-  mysql: ["varchar(255)", "text", "int", "bigint", "decimal(10,2)", "datetime", "timestamp", "tinyint(1)", "json"],
-  sqlite: ["text", "integer", "real", "numeric", "blob"],
-  mongodb: [],
-  redis: [],
-};
-
 export const INDEX_METHODS: Record<Driver, string[]> = {
   postgres: ["btree", "hash", "gin", "gist", "brin"],
   mysql: ["btree", "hash"],

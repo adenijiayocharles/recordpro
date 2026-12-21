@@ -122,6 +122,7 @@ fn types_are_names_with_an_optional_size() {
         "timestamp with time zone",
         "int[]",
         "text",
+        "myschema.mood",
     ] {
         assert!(check_type(ok).is_ok(), "{ok}");
     }

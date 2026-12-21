@@ -465,3 +465,21 @@ async fn live_ddl_foreign_keys_after_the_table_and_its_indexes() {
     .unwrap();
     assert_eq!(fks, 1);
 }
+
+#[tokio::test]
+async fn live_custom_types_lists_enums_and_domains_but_no_builtins_or_arrays() {
+    let Some(pool) = live().await else { return };
+    for sql in [
+        "DROP SCHEMA IF EXISTS rp_types CASCADE",
+        "CREATE SCHEMA rp_types",
+        "CREATE TYPE rp_types.mood AS ENUM ('sad', 'ok')",
+        "CREATE DOMAIN rp_types.posint AS integer CHECK (VALUE > 0)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    let types = custom_types(&pool).await.unwrap();
+    assert!(types.contains(&"rp_types.mood".to_string()), "{types:?}");
+    assert!(types.contains(&"rp_types.posint".to_string()), "{types:?}");
+    sqlx::query("DROP SCHEMA rp_types CASCADE").execute(&pool).await.unwrap();
+    assert!(!types.iter().any(|t| t == "int4" || t == "text" || t.starts_with('_') || t.contains("[]")));
+}

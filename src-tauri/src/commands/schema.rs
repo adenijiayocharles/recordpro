@@ -2,6 +2,12 @@ use super::*;
 
 // ---- schema tools (read-only) ----
 
+/// Types this database defines itself, for the column type list.
+#[tauri::command]
+pub async fn list_column_types(id: String, state: State<'_, AppState>) -> AppResult<Vec<String>> {
+    state.conns.get(&id).await?.db.custom_types().await
+}
+
 #[tauri::command]
 pub async fn table_detail(
     id: String,
