@@ -1,7 +1,9 @@
 use serde_json::Value;
 
-/// The window may open and save files through the system dialog and call
-/// the app's own commands; nothing else (no shell, fs, opener, http).
+/// The window may open and save files through the system dialog, call the
+/// app's own commands, and check for, install and restart into an update
+/// (the updater checks the download's signature itself); nothing else (no
+/// shell, fs, opener, http).
 #[test]
 fn the_window_gets_only_the_permissions_it_uses() {
     let cap: Value =
@@ -14,6 +16,13 @@ fn the_window_gets_only_the_permissions_it_uses() {
         .collect();
     assert_eq!(
         granted,
-        ["core:default", "dialog:allow-open", "dialog:allow-save"]
+        [
+            "core:default",
+            "dialog:allow-open",
+            "dialog:allow-save",
+            "updater:allow-check",
+            "updater:allow-download-and-install",
+            "process:allow-restart",
+        ]
     );
 }

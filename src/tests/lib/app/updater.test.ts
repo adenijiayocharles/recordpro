@@ -1,0 +1,133 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createUpdater, type Found } from "@/lib/app/updater";
+
+const found = (version = "0.2.0", install?: Found["install"]): Found => ({
+  version,
+  notes: "Fixes",
+  install: install ?? (async () => {}),
+});
+
+function make(check: () => Promise<Found | null>, relaunch = vi.fn(async () => {})) {
+  return { u: createUpdater({ check, relaunch }), relaunch };
+}
+
+describe("checkNow", () => {
+  it("reports an update when one is found", async () => {
+    const { u } = make(async () => found("0.2.0"));
+    await u.checkNow();
+    expect(u.getState()).toEqual({ phase: "available", version: "0.2.0", notes: "Fixes" });
+  });
+
+  it("reports up to date when nothing is newer", async () => {
+    const { u } = make(async () => null);
+    await u.checkNow();
+    expect(u.getState().phase).toBe("uptodate");
+  });
+
+  it("shows the error for a manual check", async () => {
+    const { u } = make(async () => {
+      throw new Error("offline");
+    });
+    await u.checkNow();
+    expect(u.getState()).toEqual({ phase: "error", message: "offline" });
+  });
+
+  it("stays quiet when a background check fails", async () => {
+    const { u } = make(async () => {
+      throw new Error("offline");
+    });
+    await u.checkNow({ quiet: true });
+    expect(u.getState().phase).toBe("idle");
+  });
+
+  it("does not start a second check while one is running", async () => {
+    let release: (f: Found | null) => void = () => {};
+    const check = vi.fn(() => new Promise<Found | null>((r) => (release = r)));
+    const { u } = make(check);
+    const first = u.checkNow();
+    await u.checkNow();
+    expect(check).toHaveBeenCalledTimes(1);
+    release(null);
+    await first;
+  });
+
+  it("keeps a found update when a later background check fails", async () => {
+    let n = 0;
+    const { u } = make(async () => {
+      if (n++ === 0) return found("0.2.0");
+      throw new Error("offline");
+    });
+    await u.checkNow();
+    await u.checkNow({ quiet: true });
+    expect(u.getState().phase).toBe("available");
+  });
+});
+
+describe("install", () => {
+  it("downloads with progress, then restarts", async () => {
+    const seen: string[] = [];
+    const { u, relaunch } = make(async () =>
+      found("0.2.0", async (progress) => {
+        progress(50, 200);
+        seen.push(JSON.stringify(u.getState()));
+      }),
+    );
+    await u.checkNow();
+    await u.install();
+    expect(seen[0]).toContain('"phase":"downloading"');
+    expect(seen[0]).toContain('"done":50');
+    expect(relaunch).toHaveBeenCalledTimes(1);
+  });
+
+  it("does nothing when no update is waiting", async () => {
+    const { u, relaunch } = make(async () => null);
+    await u.checkNow();
+    await u.install();
+    expect(relaunch).not.toHaveBeenCalled();
+  });
+
+  it("shows an error and does not restart when the download fails", async () => {
+    const { u, relaunch } = make(async () =>
+      found("0.2.0", async () => {
+        throw new Error("signature mismatch");
+      }),
+    );
+    await u.checkNow();
+    await u.install();
+    expect(u.getState()).toEqual({ phase: "error", message: "signature mismatch" });
+    expect(relaunch).not.toHaveBeenCalled();
+  });
+});
+
+describe("schedule", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("checks after the start delay, then at every interval", async () => {
+    const check = vi.fn(async () => null);
+    const { u } = make(check);
+    const stop = u.schedule(() => true, { first: 10_000, every: 60_000 });
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(check).toHaveBeenCalledTimes(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(check).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(check).toHaveBeenCalledTimes(2);
+    stop();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(check).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips a check while the setting is off, and resumes when it is on", async () => {
+    const check = vi.fn(async () => null);
+    const { u } = make(check);
+    let on = false;
+    const stop = u.schedule(() => on, { first: 1_000, every: 5_000 });
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(check).toHaveBeenCalledTimes(0);
+    on = true;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(check).toHaveBeenCalledTimes(1);
+    stop();
+  });
+});
