@@ -11,6 +11,10 @@ describe("sanitize", () => {
     const s = sanitize({ editorSize: 16, indentWith: "tabs", nullText: "", accent: "#9ece6a" });
     expect(s).toMatchObject({ editorSize: 16, indentWith: "tabs", nullText: "", accent: "#9ece6a" });
   });
+  it("keeps a known app font and drops others", () => {
+    expect(sanitize({ appFont: "Georgia" })).toMatchObject({ appFont: "Georgia" });
+    expect(sanitize({ appFont: "Comic Sans" })).toMatchObject({ appFont: "Inter" });
+  });
   it("checks theme and history length", () => {
     expect(sanitize({ theme: "light", historyDays: 30 })).toMatchObject({ theme: "light", historyDays: 30 });
     expect(sanitize({ theme: "blue", historyDays: 0 })).toMatchObject({ theme: "dark", historyDays: 90 });
