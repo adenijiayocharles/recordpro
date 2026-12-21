@@ -51,7 +51,7 @@ export function Header({ conn, onRun, onSettings, onSearch }: Props) {
       <button type="button" className="search" title={`Search everywhere (⇧⇧ or ${show(bindingFor("search", keys))})`} onClick={onSearch}>
         <Icon d={PATHS.search} size={14} />
         <span className="grow">Search tables, columns, files…</span>
-        <kbd>⇧⇧</kbd>
+        <kbd>{show(bindingFor("search", keys))}</kbd>
       </button>
       <button type="button" className="icon-btn" aria-label="Settings" title={`Settings (${show(bindingFor("settings", keys))})`} onClick={onSettings}>
         <Icon d={PATHS.gear} size={18} />
