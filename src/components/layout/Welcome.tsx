@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+import { appVersion } from "@/lib/app/updater";
 import { Icon, PATHS } from "@/components/common/Icon";
 import { Logo } from "@/components/layout/Header";
 import type { ConnectionConfig } from "@/lib/api";
@@ -18,6 +20,10 @@ interface Props {
 }
 
 export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSample, onOpenSaved, onRemove, onEdit, onImportConnections, onSettings }: Props) {
+  const [version, setVersion] = useState("");
+  useEffect(() => {
+    appVersion().then(setVersion, () => setVersion(""));
+  }, []);
   return (
     <div className="welcome">
       <header className="header">
@@ -104,7 +110,7 @@ export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSam
       </main>
 
       <footer className="statusbar">
-        <span>RecordPro 0.1.0</span>
+        <span>RecordPro{version ? ` ${version}` : ""}</span>
       </footer>
     </div>
   );
