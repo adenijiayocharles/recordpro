@@ -8,6 +8,15 @@ on:
   pull_request:
     types: [closed]
     branches: [main]
+  # Publish a release from the head of main without a merge, for example to
+  # retry after a failed run. Only runs from main.
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to raise
+        type: choice
+        options: [patch, minor, major]
+        default: patch
 
 concurrency:
   group: release
@@ -18,12 +27,12 @@ permissions:
 
 jobs:
   check:
-    if: github.event.pull_request.merged == true
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || github.event.pull_request.merged == true
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10
@@ -55,17 +64,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
           fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - id: next
         env:
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          LABELS: ${{ github.event_name == 'workflow_dispatch' && inputs.bump || join(github.event.pull_request.labels.*.name, ',') }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          SHA: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
         run: |
           version=$(node scripts/next-version.mjs "$(git tag --list 'v*')" "$LABELS")
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -95,7 +104,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10
@@ -147,7 +156,7 @@ jobs:
         with:
           tagName: v${{ needs.version.outputs.version }}
           releaseName: RecordPro v${{ needs.version.outputs.version }}
-          releaseCommitish: ${{ github.event.pull_request.merge_commit_sha }}
+          releaseCommitish: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
           releaseDraft: true
           args: --target ${{ matrix.target }}
 
