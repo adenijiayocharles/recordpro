@@ -1564,7 +1564,8 @@ button.seg:hover:not(.active) {
    The top space is a transparent border on the list, which stays put when the list scrolls (padding would scroll away, as the list brings the selected row to its top edge). */
 .cm-tooltip.cm-tooltip-autocomplete { padding: 0 4px 4px !important; box-sizing: border-box; }
 .cm-tooltip.cm-tooltip-autocomplete > ul { padding: 0 !important; margin: 0 !important; border-top: 6px solid transparent !important; box-sizing: border-box; }
-.cm-tooltip.cm-tooltip-autocomplete > ul > li { padding: 0 6px !important; border-radius: 4px; }
+/* The rows are 26px tall; CodeMirror's own line-height (1.2) beat the editors' 26px and left the text at the top of the highlight, so it is set here. */
+.cm-tooltip.cm-tooltip-autocomplete > ul > li { box-sizing: border-box; height: 26px; line-height: 26px !important; padding: 0 8px !important; margin: 1px 0; border-radius: 4px; display: flex; align-items: center; }
 
 /* History */
 .history {
