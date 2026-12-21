@@ -2931,8 +2931,9 @@ tr.st-row:hover .st-actions, tr.st-row:focus-within .st-actions { display: inlin
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-left: 1px solid var(--line-2);
-  background: var(--panel);
+  /* An accent edge and a faintly accent-tinted surface, so it reads as a separate pane next to the data rows in every theme. */
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--panel));
   /* Lifts the panel off the grid in every theme, including the black one where the greys are close. */
   box-shadow: -10px 0 24px color-mix(in srgb, black 28%, transparent);
 }
@@ -2941,7 +2942,7 @@ tr.st-row:hover .st-actions, tr.st-row:focus-within .st-actions { display: inlin
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
-  background: var(--head);
+  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
   border-bottom: 1px solid var(--line-2);
 }
 .json-head strong { color: var(--text); }
@@ -2971,9 +2972,9 @@ tr.st-row:hover .st-actions, tr.st-row:focus-within .st-actions { display: inlin
 .jt-number { color: var(--k-ff9e64); }
 .jt-literal { color: var(--k-bb9af7); }
 .json-input[aria-invalid="true"] { box-shadow: inset 2px 0 0 var(--error); }
-.json-status { padding: 6px 12px; font-size: 12px; color: var(--text-2); background: var(--head); border-top: 1px solid var(--line-2); }
+.json-status { padding: 6px 12px; font-size: 12px; color: var(--text-2); background: color-mix(in srgb, var(--accent) 16%, var(--panel)); border-top: 1px solid var(--line-2); }
 .json-status.bad { color: var(--error); }
-.json-foot { display: flex; gap: 8px; padding: 8px 12px; background: var(--head); border-top: 1px solid var(--line-2); }
+.json-foot { display: flex; gap: 8px; padding: 8px 12px; background: color-mix(in srgb, var(--accent) 16%, var(--panel)); border-top: 1px solid var(--line-2); }
 
 /* Menu rows with a shortcut or a submenu. */
 .menu-row { position: relative; }
