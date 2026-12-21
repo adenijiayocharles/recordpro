@@ -1560,6 +1560,12 @@ button.seg:hover:not(.active) {
   border-radius: 8px;
   overflow: hidden;
 }
+/* CodeMirror's own list rules are more specific than the editors' themes (padding 0 on the list, 1px 3px on the rows), so the spacing is set here with !important.
+   The top space is a transparent border on the list, which stays put when the list scrolls (padding would scroll away, as the list brings the selected row to its top edge). */
+.cm-tooltip.cm-tooltip-autocomplete { padding: 0 4px 4px !important; box-sizing: border-box; }
+.cm-tooltip.cm-tooltip-autocomplete > ul { padding: 0 !important; margin: 0 !important; border-top: 6px solid transparent !important; box-sizing: border-box; }
+/* The rows are 26px tall; CodeMirror's own line-height (1.2) beat the editors' 26px and left the text at the top of the highlight, so it is set here. */
+.cm-tooltip.cm-tooltip-autocomplete > ul > li { box-sizing: border-box; height: 26px; line-height: 26px !important; padding: 0 8px !important; margin: 1px 0; border-radius: 4px; display: flex; align-items: center; }
 
 /* History */
 .history {
@@ -2046,6 +2052,8 @@ tr.st-new th.idx { color: var(--k-6ee7a0); font-weight: 600; }
 tr.st-new td.name { color: #fff; }
 .dialog.review { width: 880px; height: 640px; }
 .review-body { flex: 1; min-height: 0; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; overflow: auto; box-sizing: border-box; }
+/* The body scrolls: its parts keep their height instead of shrinking to fit, which left a tall list nothing to scroll. */
+.review-body > * { flex: none; }
 .review-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pill { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 12px; font-size: 12px; white-space: nowrap; }
 .pill.blue { background: var(--k-1d2b45); color: var(--k-9cc2ff); } .pill.red { background: var(--k-2e1a1f); color: var(--k-f7a1ae); } .pill.green { background: var(--k-15301f); color: var(--k-6ee7a0); }
@@ -2059,7 +2067,7 @@ tr.st-new td.name { color: #fff; }
 .review-list input { width: 16px; height: 16px; margin: 3px 0 0; flex: none; accent-color: var(--accent); }
 .review-item { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .review-item-head { display: flex; align-items: center; gap: 8px; }
-.review-item .st-code { border: 0; padding: 0; background: none; }
+.review-item .st-code { border: 0; padding: 0; background: none; max-height: 220px; overflow: auto; overflow-wrap: anywhere; }
 .review-note { margin: 0; font-size: 12px; }
 .review-foot { align-items: center; }
 .field-grid.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
@@ -2089,7 +2097,7 @@ tr.st-row:hover .st-actions, tr.st-row:focus-within .st-actions { display: inlin
 .cell-input:focus { outline: none; }
 .cell-null { flex: none; height: 20px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--line-2); background: var(--k-1d212a); color: var(--text-3); font-size: 10px; cursor: pointer; }
 .cell-null:hover { color: var(--text); }
-.review-current, .review-missing { font-size: 12px; user-select: text; }
+.review-current, .review-missing { font-size: 12px; user-select: text; overflow-wrap: anywhere; }
 .review-missing { color: var(--k-f7a1ae); }
 
 /* Export */
@@ -2931,39 +2939,50 @@ tr.st-row:hover .st-actions, tr.st-row:focus-within .st-actions { display: inlin
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-left: 1px solid var(--line);
-  background: var(--panel-2);
+  /* An accent edge and a faintly accent-tinted surface, so it reads as a separate pane next to the data rows in every theme. */
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--panel));
+  /* Lifts the panel off the grid in every theme, including the black one where the greys are close. */
+  box-shadow: -10px 0 24px color-mix(in srgb, black 28%, transparent);
 }
 .json-head {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+  border-bottom: 1px solid var(--line-2);
 }
+.json-head strong { color: var(--text); }
 .json-titles { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.json-sub { color: var(--text-3); font-size: 12px; }
-.json-tools { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.json-sub { color: var(--text-2); font-size: 12px; }
+.json-tools { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line-2); }
 .json-null { color: var(--null); font-size: 12px; }
+/* The JSON text sits on its own, darker (lighter in the light theme) surface, coloured by token; the coloured copy is under a see-through textarea. */
+.json-edit { position: relative; flex: 1; min-height: 0; background: var(--k-0b0d11); }
 .json-text {
-  flex: 1;
-  min-height: 0;
-  resize: none;
-  border: none;
-  outline: none;
+  box-sizing: border-box;
+  margin: 0;
   padding: 10px 12px;
-  background: var(--bg);
-  color: var(--text);
+  border: none;
   font-size: var(--editor-size, 13px);
   line-height: 1.5;
   tab-size: 2;
   white-space: pre;
-  overflow: auto;
 }
-.json-text[aria-invalid="true"] { box-shadow: inset 2px 0 0 var(--error); }
-.json-status { padding: 6px 12px; font-size: 12px; color: var(--text-3); border-top: 1px solid var(--line); }
+.json-hl { position: absolute; inset: 0; overflow: hidden; pointer-events: none; color: var(--text-2); }
+.json-input { position: absolute; inset: 0; width: 100%; height: 100%; resize: none; outline: none; overflow: auto; background: transparent; color: var(--text); }
+.json-input.layered { color: transparent; caret-color: var(--text); }
+.json-input.layered::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+.json-input::placeholder { color: var(--null); }
+.jt-key { color: var(--k-7dcfff); }
+.jt-string { color: var(--k-9ece6a); }
+.jt-number { color: var(--k-ff9e64); }
+.jt-literal { color: var(--k-bb9af7); }
+.json-input[aria-invalid="true"] { box-shadow: inset 2px 0 0 var(--error); }
+.json-status { padding: 6px 12px; font-size: 12px; color: var(--text-2); background: color-mix(in srgb, var(--accent) 16%, var(--panel)); border-top: 1px solid var(--line-2); }
 .json-status.bad { color: var(--error); }
-.json-foot { display: flex; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); }
+.json-foot { display: flex; gap: 8px; padding: 8px 12px; background: color-mix(in srgb, var(--accent) 16%, var(--panel)); border-top: 1px solid var(--line-2); }
 
 /* Menu rows with a shortcut or a submenu. */
 .menu-row { position: relative; }

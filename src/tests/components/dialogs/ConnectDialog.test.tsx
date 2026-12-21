@@ -60,6 +60,64 @@ describe("ConnectDialog", () => {
     expect(screen.getByRole("checkbox", { name: /I accept this risk/ })).toBeTruthy();
   });
 
+  it("fills the form from a pasted connection URL, then keeps showing it with the password hidden until asked", async () => {
+    render(<ConnectDialog editing={null} connected={false} onClose={noop} onSave={saveStub} />);
+    const box = screen.getByLabelText("Connection URL") as HTMLInputElement;
+    await userEvent.click(box);
+    await userEvent.paste("postgres://avn:p%40ss@db.example.com:22238/defaultdb?sslmode=require");
+    expect((screen.getByLabelText("Host") as HTMLInputElement).value).toBe("db.example.com");
+    expect((screen.getByLabelText("Port") as HTMLInputElement).value).toBe("22238");
+    expect((screen.getByLabelText("User") as HTMLInputElement).value).toBe("avn");
+    expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe("p@ss");
+    expect((screen.getByLabelText("Database") as HTMLInputElement).value).toBe("defaultdb");
+    expect(box.value).toBe("postgresql://avn:••••@db.example.com:22238/defaultdb?sslmode=require");
+    await userEvent.click(screen.getByRole("button", { name: "Show password" }));
+    expect(box.value).toContain("avn:p%40ss@");
+  });
+
+  it("keeps the real password when the URL shown is edited", async () => {
+    render(<ConnectDialog editing={null} connected={false} onClose={noop} onSave={saveStub} />);
+    const box = screen.getByLabelText("Connection URL") as HTMLInputElement;
+    await userEvent.click(box);
+    await userEvent.paste("postgres://avn:secret@db.example.com:5432/d");
+    await userEvent.clear(box);
+    await userEvent.type(box, "postgresql://avn:••••@other.example.com:5432/d{Enter}");
+    expect((screen.getByLabelText("Host") as HTMLInputElement).value).toBe("other.example.com");
+    expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe("secret");
+  });
+
+  it("says why a URL cannot be used, and keeps the text", async () => {
+    render(<ConnectDialog editing={null} connected={false} onClose={noop} onSave={saveStub} />);
+    const box = screen.getByLabelText("Connection URL") as HTMLInputElement;
+    await userEvent.clear(box);
+    await userEvent.type(box, "ftp://u:p@h/db{Enter}");
+    expect(screen.getByRole("alert").textContent).toContain("not a supported database");
+    expect(box.value).toContain("ftp://");
+  });
+
+  it("does not weaken a strict SSL mode when a Redis URL that only says TLS is applied", async () => {
+    const editing = { ...blankConfig("redis"), id: "r1", name: "cache", host: "cache.example.com", ssl: { enabled: true, mode: "verify-full" as const, ca_cert: null, client_cert: null, client_key: null } };
+    render(<ConnectDialog editing={editing} connected={false} onClose={noop} onSave={saveStub} />);
+    const box = screen.getByLabelText("Connection URL") as HTMLInputElement;
+    expect(box.value).toMatch(/^rediss:/);
+    await userEvent.clear(box);
+    await userEvent.type(box, "rediss://cache2.example.com:6379{Enter}");
+    expect((screen.getByLabelText("Host") as HTMLInputElement).value).toBe("cache2.example.com");
+    await userEvent.click(screen.getByRole("tab", { name: "SSL" }));
+    expect((screen.getByLabelText(/mode/i) as HTMLSelectElement).value).toBe("verify-full");
+  });
+
+  it("turns SSL on with full certificate checking for a URL that only says TLS, even when SSL was off", async () => {
+    render(<ConnectDialog editing={null} connected={false} onClose={noop} onSave={saveStub} />);
+    await userEvent.click(screen.getByRole("button", { name: /Redis/ }));
+    const box = screen.getByLabelText("Connection URL") as HTMLInputElement;
+    await userEvent.click(box);
+    await userEvent.paste("rediss://:pw@cache.example.com:6380/1");
+    await userEvent.click(screen.getByRole("tab", { name: "SSL" }));
+    expect((screen.getByLabelText(/mode/i) as HTMLSelectElement).value).toBe("verify-full");
+    expect((screen.getByRole("checkbox", { name: /Use SSL/ }) as HTMLInputElement).checked).toBe(true);
+  });
+
   it("hides the network fields for a SQLite file", () => {
     const editing = { ...blankConfig("sqlite"), id: "s1", name: "local", file: "/tmp/a.db" };
     render(<ConnectDialog editing={editing} connected={false} onClose={noop} onSave={saveStub} />);

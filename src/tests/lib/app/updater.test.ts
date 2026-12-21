@@ -8,7 +8,7 @@ const found = (version = "0.2.0", install?: Found["install"]): Found => ({
 });
 
 function make(check: () => Promise<Found | null>, relaunch = vi.fn(async () => {})) {
-  return { u: createUpdater({ check, relaunch }), relaunch };
+  return { u: createUpdater({ check, relaunch, restartWait: 5 }), relaunch };
 }
 
 describe("checkNow", () => {
@@ -77,6 +77,18 @@ describe("install", () => {
     expect(seen[0]).toContain('"phase":"downloading"');
     expect(seen[0]).toContain('"done":50');
     expect(relaunch).toHaveBeenCalledTimes(1);
+  });
+
+  it("says so when the restart does not happen after installing", async () => {
+    const { u } = make(async () => found("0.2.0"));
+    await u.checkNow();
+    const seen: string[] = [];
+    u.subscribe(() => seen.push(u.getState().phase));
+    await u.install();
+    expect(seen).toContain("installed");
+    const s = u.getState();
+    expect(s.phase).toBe("error");
+    expect(s.phase === "error" && s.message).toContain("0.2.0 is installed");
   });
 
   it("does nothing when no update is waiting", async () => {

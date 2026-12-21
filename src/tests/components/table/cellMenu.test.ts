@@ -33,7 +33,7 @@ const labels = (items: ReturnType<typeof buildCellMenu>) => items.map((i) => ("s
 describe("cell menu", () => {
   it("offers the whole set in an editable table", () => {
     expect(labels(buildCellMenu(ctx()))).toEqual([
-      "Edit in modal", "Set as NULL", "-", "Quick filter", "-",
+      "Expanded edit", "Set as NULL", "-", "Quick filter", "-",
       "Copy", "Copy column name", "Copy row as TSV for Excel", "Copy row as JSON", "Copy row as Markdown", "Copy row as SQL", "Copy for IN statement", "-",
       "Paste", "Paste as new rows", "-", "Add row", "Clone row", "Delete row",
     ]);
