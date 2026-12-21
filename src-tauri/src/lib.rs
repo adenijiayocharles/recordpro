@@ -9,6 +9,18 @@ use std::sync::Arc;
 
 use tauri::Manager;
 
+/// Where connections and history live. A debug build (`pnpm tauri dev`) uses a
+/// sibling folder with `.dev` added, so running from source never reads or
+/// changes the data of an installed release.
+fn data_dir(release_dir: std::path::PathBuf) -> std::path::PathBuf {
+    if !cfg!(debug_assertions) {
+        return release_dir;
+    }
+    let mut name = release_dir.file_name().unwrap_or_default().to_os_string();
+    name.push(".dev");
+    release_dir.with_file_name(name)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -16,7 +28,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
-            let dir = app.path().app_data_dir()?;
+            let dir = data_dir(app.path().app_data_dir()?);
             std::fs::create_dir_all(&dir)?;
             let history = tauri::async_runtime::block_on(storage::history::History::open(
                 &dir.join("history.sqlite"),
