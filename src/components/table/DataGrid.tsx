@@ -579,6 +579,24 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                       title={value === null ? "NULL" : value === undefined ? "Uses the column's default" : String(value) + (follow?.has(cell.column.id) ? "\n⌘-click to open the referenced row" : "")}
                     >
                       {value === null ? <span className="null">{nullText}</span> : value === undefined ? <span className="null">DEFAULT</span> : cellText(value, m.kind, m.info, st)}
+                      {follow?.has(cell.column.id) && value !== null && value !== undefined && (
+                        <button
+                          type="button"
+                          className="fk-arrow"
+                          tabIndex={-1}
+                          aria-label="Open the referenced row"
+                          title={follow.label(cell.column.id)}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            follow.go(v.index, cell.column.id);
+                          }}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          onContextMenu={(e) => e.stopPropagation()}
+                        >
+                          <Icon d={PATHS.openRef} size={11} width={2.4} />
+                        </button>
+                      )}
                     </div>
                   );
                 })}
