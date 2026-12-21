@@ -2039,8 +2039,10 @@ tr.st-new td.name { color: #fff; }
 tr.st-drop { background: var(--k-2a1519); }
 tr.st-drop td, tr.st-drop th { text-decoration: line-through; color: var(--k-9a6a73); }
 .st-renamed { color: var(--k-f5c46b); font-weight: 600; }
-.st-actions { float: right; display: none; gap: 4px; }
-tr.st-row:hover .st-actions { display: inline-flex; }
+/* Over the end of the cell on an opaque chip, so a long comment never hides or wraps around the buttons. */
+table.st td.st-comment { position: relative; padding-right: 8px; }
+.st-actions { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: none; gap: 4px; padding: 3px; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 6px; box-shadow: 0 2px 8px color-mix(in srgb, black 40%, transparent); }
+tr.st-row:hover .st-actions, tr.st-row:focus-within .st-actions { display: inline-flex; }
 .st-actions button { background: var(--k-1d212a); border: 1px solid var(--line-2); color: var(--text-2); border-radius: 4px; font-size: 11px; padding: 1px 7px; cursor: pointer; }
 .st-actions button:hover { color: var(--text); border-color: var(--accent); }
 .st-actions button.danger:hover { color: var(--k-f7a1ae); border-color: var(--k-5a2a33); }
