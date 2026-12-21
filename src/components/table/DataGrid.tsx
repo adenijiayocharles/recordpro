@@ -1,4 +1,8 @@
 import { CellEditor } from "@/components/table/CellEditor";
+import { JsonPanel } from "@/components/table/JsonPanel";
+import { ContextMenu, type MenuItem } from "@/components/common/ContextMenu";
+import { copyText } from "@/lib/app/clipboard";
+import { isJsonColumn } from "@/lib/grid/jsonText";
 import { cellColor, cellText } from "@/lib/grid/cellDisplay";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { columnSizingFeature, createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
@@ -99,10 +103,15 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   }, []);
   const picked = (row: number) => !!edit?.selection && row >= Math.min(edit.selection.from, edit.selection.to) && row <= Math.max(edit.selection.from, edit.selection.to);
   const [active, setActive] = useState<{ row: number; col: number } | null>(null);
+  // Right-click menu on a cell, and the side panel that shows a JSON cell.
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  const [jsonView, setJsonView] = useState<{ row: number; col: string } | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setEditing(null);
     setActive(null);
+    setJsonView(null);
+    setMenu(null);
   }, [resetKey, columns]);
 
   const meta = useMemo(() => {
@@ -259,7 +268,23 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
     if (meta) onSelectColumn(meta);
   };
 
+  const jsonColumn = jsonView ? columns.findIndex((c) => c.name === jsonView.col) : -1;
+  const jsonRaw = jsonView && jsonColumn >= 0 ? rows[jsonView.row]?.[jsonColumn] : undefined;
+  const jsonValue = jsonView && jsonRaw !== undefined ? (edit ? edit.valueAt(jsonView.row, jsonView.col, jsonRaw) : jsonRaw) : undefined;
+
+  const openMenu = (e: React.MouseEvent, row: number, colIndex: number, value: Cell | undefined) => {
+    e.preventDefault();
+    const info = columns[colIndex];
+    setActive({ row, col: colIndex });
+    onSelectColumn(info);
+    const items: MenuItem[] = [];
+    if (isJsonColumn(info)) items.push({ label: "View JSON", onSelect: () => setJsonView({ row, col: info.name }) }, { separator: true });
+    items.push({ label: "Copy value", disabled: value === null || value === undefined, onSelect: () => void copyText(String(value)) });
+    setMenu({ x: e.clientX, y: e.clientY, items });
+  };
+
   return (
+    <div className="grid-split">
     <div className="grid-scroll" ref={scrollRef}>
       <div
         className={"grid" + (st.zebra ? " zebra" : "") + (selecting ? " selecting" : "")}
@@ -448,6 +473,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                         if (!st.doubleClickEdit && edit && state !== "deleted") startEdit(v.index, colIndex);
                       }}
                       onDoubleClick={st.doubleClickEdit && edit && state !== "deleted" ? () => startEdit(v.index, colIndex) : undefined}
+                      onContextMenu={(e) => openMenu(e, v.index, colIndex, value)}
                       title={value === null ? "NULL" : value === undefined ? "Uses the column's default" : String(value)}
                     >
                       {value === null ? <span className="null">{nullText}</span> : value === undefined ? <span className="null">DEFAULT</span> : cellText(value, m.kind, m.info, st)}
@@ -459,6 +485,22 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
           })}
         </div>
       </div>
+    </div>
+    {jsonView && jsonValue !== undefined && (
+      <JsonPanel
+        key={`${jsonView.row}:${jsonView.col}`}
+        title={jsonView.col}
+        subtitle={`Row ${offset + jsonView.row + 1} · ${columns[jsonColumn].data_type}`}
+        value={jsonValue === null ? null : String(jsonValue)}
+        canEdit={!!edit && edit.rowState(jsonView.row) !== "deleted"}
+        onApply={(text) => edit?.commit(jsonView.row, jsonView.col, text)}
+        onClose={() => {
+          setJsonView(null);
+          gridRef.current?.focus();
+        }}
+      />
+    )}
+    {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
     </div>
   );
 }

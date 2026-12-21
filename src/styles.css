@@ -2878,3 +2878,49 @@ tr.st-row:hover .st-actions { display: inline-flex; }
 .import-conn-table th { text-align: left; font-weight: 500; color: var(--text-3); padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .import-conn-table td { padding: 6px 8px; border-bottom: 1px solid var(--row-line); vertical-align: middle; }
 .import-conn-addr { font-family: var(--font-mono); font-size: 12px; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* A grid with a side panel for one cell's JSON. */
+.grid-split {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+.json-panel {
+  flex: 0 0 min(420px, 45%);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.json-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.json-titles { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.json-sub { color: var(--text-3); font-size: 12px; }
+.json-tools { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.json-null { color: var(--null); font-size: 12px; }
+.json-text {
+  flex: 1;
+  min-height: 0;
+  resize: none;
+  border: none;
+  outline: none;
+  padding: 10px 12px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: var(--editor-size, 13px);
+  line-height: 1.5;
+  tab-size: 2;
+  white-space: pre;
+  overflow: auto;
+}
+.json-text[aria-invalid="true"] { box-shadow: inset 2px 0 0 var(--error); }
+.json-status { padding: 6px 12px; font-size: 12px; color: var(--text-3); border-top: 1px solid var(--line); }
+.json-status.bad { color: var(--error); }
+.json-foot { display: flex; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); }
