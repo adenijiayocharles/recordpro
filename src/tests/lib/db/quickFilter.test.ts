@@ -15,8 +15,12 @@ describe("quick filter", () => {
   });
 
   it("doubles quotes, and backslashes in MySQL only", () => {
-    expect(sqlString("postgres", "it's a\\b")).toBe("'it''s a\\b'");
+    expect(sqlString("postgres", "it's ab")).toBe("'it''s ab'");
     expect(sqlString("mysql", "it's a\\b")).toBe("'it''s a\\\\b'");
+    // PostgreSQL: E'' reads a backslash as an escape whatever standard_conforming_strings says, so `\'` cannot end the string.
+    expect(sqlString("postgres", "it's a\\b")).toBe("E'it''s a\\\\b'");
+    expect(sqlString("postgres", "x\\' OR 1=1 --")).toBe("E'x\\\\'' OR 1=1 --'");
+    expect(sqlString("sqlite", "a\\b")).toBe("'a\\b'");
     expect(quickCondition("postgres", status, "eq", "x' OR '1'='1")).toBe(`"status" = 'x'' OR ''1''=''1'`);
   });
 
