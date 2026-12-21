@@ -7,7 +7,6 @@ import { qualifiedName, quoteIdent, selectDistinct, selectTop } from "@/lib/db/s
 import { DRIVER_LABEL, connDetail, type Conn, type TableViewMode } from "@/lib/types";
 import { TextInput } from "@/components/common/ui";
 import { copyText } from "@/lib/app/clipboard";
-import { defaultSchema } from "@/lib/db/defaultSchema";
 
 export interface ExplorerActions {
   onOpenTable: (conn: Conn, schema: string, table: string, view?: TableViewMode) => void;
@@ -125,7 +124,6 @@ export function Explorer(props: Props) {
     switch (t.kind) {
       case "source": {
         const { config, conn } = t;
-        const diagramSchema = conn ? defaultSchema(conn.schema)?.name : undefined;
         return [
           conn
             ? { label: "Open query console", onSelect: () => props.onOpenConsole(conn, "", false) }
@@ -133,18 +131,9 @@ export function Explorer(props: Props) {
           { label: "Refresh", disabled: !conn, hint: conn ? undefined : "Connect first", onSelect: () => conn && props.onRefresh(conn) },
           { separator: true },
           { label: "Edit data source…", disabled: !!conn?.sample, onSelect: () => props.onEdit(config) },
-          { label: "Copy name", onSelect: () => copy(config.name) },
           { label: "Collapse all", disabled: !conn, onSelect: () => conn && collapse(conn) },
           { separator: true },
           { label: "New schema…", ...later(PHASE3) },
-          { label: "Export…", ...later(PHASE3) },
-          { label: "Compare…", disabled: !conn, hint: conn ? undefined : "Connect first", onSelect: () => conn && props.onCompare(conn) },
-          {
-            label: "Schema diagram",
-            disabled: !diagramSchema,
-            hint: conn ? (diagramSchema ? undefined : "No schema to draw") : "Connect first",
-            onSelect: () => conn && diagramSchema && props.onOpenDiagram(conn, diagramSchema),
-          },
           { separator: true },
           { label: "Disconnect", disabled: !conn, hint: conn ? undefined : "Not connected", onSelect: () => conn && props.onDisconnect(conn) },
           { label: "Remove data source…", danger: true, disabled: !!conn?.sample, hint: conn?.sample ? "The sample is not saved" : undefined, onSelect: () => props.onRemove(config) },
