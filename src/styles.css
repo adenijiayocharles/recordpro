@@ -1976,6 +1976,8 @@ table.st td.from { color: var(--k-7aa2f7); }
 .diagram-head div { margin-top: 6px; color: var(--text-3); }
 .diagram-actions { position: absolute; top: 16px; right: 20px; display: flex; gap: 12px; }
 .diagram-actions .btn { height: var(--control-h); }
+.diagram-note { align-self: center; font-size: 12px; color: var(--text-3); }
+.diagram-note.error { color: var(--k-f7768e); max-width: 320px; }
 .diagram .legend { position: absolute; left: 20px; bottom: 20px; width: 320px; white-space: nowrap; box-sizing: border-box; padding: 12px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; font-size: 12px; line-height: 22px; color: var(--text-3); }
 .diagram .legend b { color: var(--text); }
 .k-pk { color: var(--k-e0af68); } .k-fk { color: var(--k-7aa2f7); }

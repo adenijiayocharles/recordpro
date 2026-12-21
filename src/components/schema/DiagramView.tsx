@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { save } from "@tauri-apps/plugin-dialog";
 import { useLoad } from "@/lib/hooks/useLoad";
 import { formatCount } from "@/lib/grid/format";
-import { api, } from "@/lib/api";
-import { CARD_HEAD, ROW_H, columnWidths, layoutDiagram, pathThrough, routeAll, verticalSegments } from "@/lib/db/schemaTools";
+import { api, errorMessage } from "@/lib/api";
+import { useFlash } from "@/lib/hooks/useFlash";
+import { CARD_HEAD, ROW_H, columnWidths, layoutDiagram, moveCards, pathThrough, routeAll, sanitizePositions, verticalSegments, type Card, type Positions } from "@/lib/db/schemaTools";
+import { standaloneSvg } from "@/lib/db/svgExport";
 import type { Conn, Status } from "@/lib/types";
 import { Button } from "@/components/common/ui";
 
@@ -26,6 +29,22 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
   const [facts, setFacts] = useState<{ indexes: number; rows: number | null } | null>(null);
   const info = conn.schema.schemas.find((s) => s.name === schema);
 
+  // Cards the user moved by hand. They are remembered per data source and schema, in names and numbers only.
+  const storeKey = `recordpro.diagram.${conn.config.id}.${schema}`;
+  const [moved, setMoved] = useState<Positions>(() => {
+    try {
+      return sanitizePositions(JSON.parse(localStorage.getItem(storeKey) ?? "null"), info?.tables.map((t) => t.name) ?? []);
+    } catch {
+      return {};
+    }
+  });
+  const movedRef = useRef(moved);
+  const drag = useRef<{ name: string; px: number; py: number; ox: number; oy: number; active: boolean } | null>(null);
+  const justDragged = useRef(false);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const [saved, flashSaved] = useFlash<string>(2500);
+  const [exportError, setExportError] = useState<string | null>(null);
+
   const { data: relations, error } = useLoad(() => api.schemaRelations(conn.id, schema), `${conn.id}|${schema}`);
 
   // The status bar line for the selected table needs its index count and row estimate.
@@ -42,12 +61,13 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
     };
   }, [conn.id, schema, selected]);
 
-  const layout = useMemo(() => (info && relations ? layoutDiagram(info.tables, relations) : null), [info, relations]);
+  const base = useMemo(() => (info && relations ? layoutDiagram(info.tables, relations) : null), [info, relations]);
+  const layout = useMemo(() => (base ? moveCards(base, moved) : null), [base, moved]);
   const sel = selected ? layout?.cards.find((c) => c.name === selected) : null;
 
   useEffect(() => {
     if (!active) return;
-    if (!sel) return onStatus({ rows: layout ? "Click a table to follow its relations." : undefined });
+    if (!sel) return onStatus({ rows: layout ? "Click a table to follow its relations. Drag a table to move it." : undefined });
     const cols = sel.rows.length + sel.hidden;
     const parts = [`${cols} columns`];
     if (facts) {
@@ -58,6 +78,61 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
   }, [active, onStatus, sel, facts, layout]);
 
   const z = ZOOMS[zoom];
+
+  const place = (next: Positions, remember: boolean) => {
+    movedRef.current = next;
+    setMoved(next);
+    if (!remember) return;
+    try {
+      if (Object.keys(next).length) localStorage.setItem(storeKey, JSON.stringify(next));
+      else localStorage.removeItem(storeKey);
+    } catch {
+      // The cards still move for this session if storage is full or off.
+    }
+  };
+
+  const startDrag = (ev: React.PointerEvent<SVGGElement>, c: Card) => {
+    if (ev.button !== 0) return;
+    justDragged.current = false;
+    ev.currentTarget.setPointerCapture(ev.pointerId);
+    drag.current = { name: c.name, px: ev.clientX, py: ev.clientY, ox: c.x, oy: c.y, active: false };
+  };
+  const moveDrag = (ev: React.PointerEvent<SVGGElement>) => {
+    const d = drag.current;
+    if (!d) return;
+    const dx = ev.clientX - d.px;
+    const dy = ev.clientY - d.py;
+    // A click that wiggles a little is still a click.
+    if (!d.active && Math.hypot(dx, dy) < 4) return;
+    d.active = true;
+    place({ ...movedRef.current, [d.name]: { x: Math.max(0, d.ox + dx / z), y: Math.max(0, d.oy + dy / z) } }, false);
+  };
+  const endDrag = (ev: React.PointerEvent<SVGGElement>) => {
+    const d = drag.current;
+    drag.current = null;
+    if (ev.currentTarget.hasPointerCapture(ev.pointerId)) ev.currentTarget.releasePointerCapture(ev.pointerId);
+    if (d?.active) {
+      justDragged.current = true;
+      place(sanitizePositions(movedRef.current, info?.tables.map((t) => t.name) ?? []), true);
+    }
+  };
+  const nudge = (c: Card, dx: number, dy: number) => place({ ...movedRef.current, [c.name]: { x: Math.max(0, c.x + dx), y: Math.max(0, c.y + dy) } }, true);
+
+  const exportSvg = async (name: string) => {
+    const svg = svgRef.current;
+    if (!svg || !layout) return;
+    setExportError(null);
+    try {
+      const page = getComputedStyle(document.documentElement);
+      const text = standaloneSvg(svg, (v) => page.getPropertyValue(v).trim(), { width: layout.width, height: layout.height });
+      const path = await save({ defaultPath: `${name.replace(/[^\w.-]+/g, "_")}.svg`, filters: [{ name: "SVG image", extensions: ["svg"] }] });
+      if (!path) return;
+      await api.saveText(path, text, true);
+      flashSaved("Saved");
+    } catch (e) {
+      setExportError(errorMessage(e));
+    }
+  };
 
   if (!info) return <p className="results-empty">{schema} is no longer in this connection.</p>;
   if (error) {
@@ -102,7 +177,7 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
         {info.tables.length === 0 ? (
           <p className="results-empty">This schema has no tables.</p>
         ) : (
-          <svg width={layout.width * z} height={layout.height * z} viewBox={`0 0 ${layout.width} ${layout.height}`} role="img" aria-label={`Diagram of ${info.tables.length} tables`}>
+          <svg ref={svgRef} width={layout.width * z} height={layout.height * z} viewBox={`0 0 ${layout.width} ${layout.height}`} role="img" aria-label={`Diagram of ${info.tables.length} tables`}>
             <defs>
               <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M0 0 10 5 0 10z" fill="var(--k-7d8491)" />
@@ -139,6 +214,7 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
               // Columns line up inside a card: name, then type, then key tag.
               const { nameW, typeW } = columnWidths(c.rows);
               const toggle = () => setSelected(isSel ? null : c.name);
+              const step = (ev: React.KeyboardEvent) => (ev.shiftKey ? 48 : 12);
               return (
                 <g
                   key={c.name}
@@ -148,12 +224,25 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
                   role="button"
                   aria-pressed={isSel}
                   aria-label={`${c.name}, ${c.rows.length + c.hidden} columns`}
+                  onPointerDown={(ev) => startDrag(ev, c)}
+                  onPointerMove={moveDrag}
+                  onPointerUp={endDrag}
+                  onPointerCancel={endDrag}
                   onClick={(ev) => {
                     ev.stopPropagation();
-                    toggle();
+                    // The click that ends a drag is not a selection.
+                    if (justDragged.current) justDragged.current = false;
+                    else toggle();
                   }}
-                  onKeyDown={(ev) => (ev.key === "Enter" || ev.key === " ") && (ev.preventDefault(), toggle())}
-                  style={{ cursor: "pointer" }}
+                  onKeyDown={(ev) => {
+                    if (ev.key === "Enter" || ev.key === " ") return ev.preventDefault(), toggle();
+                    const by = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[ev.key];
+                    if (by) {
+                      ev.preventDefault();
+                      nudge(c, by[0] * step(ev), by[1] * step(ev));
+                    }
+                  }}
+                  style={{ cursor: "grab", touchAction: "none" }}
                 >
                   <rect width={c.w} height={c.h} rx={10} fill={isSel ? "var(--k-172033)" : "var(--k-161920)"} stroke={isSel ? "var(--k-4c9aff)" : "var(--k-2e333e)"} />
                   <text x={16} y={28} fill={isSel ? "var(--k-ffffff)" : "var(--k-e6e8ec)"} fontSize={13} fontWeight={700} fontFamily={MONO}>
@@ -192,10 +281,15 @@ export function DiagramView({ conn, schema, focus, active, onStatus, onBackToEdi
       </div>
 
       <div className="diagram-actions">
-        <Button type="button" disabled title="Cards are placed automatically; moving them is not built yet">
+        {(saved || exportError) && (
+          <span className={"diagram-note" + (exportError ? " error" : "")} role={exportError ? "alert" : "status"}>
+            {exportError ?? saved}
+          </span>
+        )}
+        <Button type="button" disabled={Object.keys(moved).length === 0} title="Put every table back where it was placed automatically" onClick={() => place({}, true)}>
           Auto-layout
         </Button>
-        <Button type="button" disabled title="Exporting arrives with Export">
+        <Button type="button" disabled={info.tables.length === 0} title="Save the diagram as an SVG image" onClick={() => void exportSvg(title)}>
           Export SVG
         </Button>
         <Button type="button" className="primary-lite" onClick={onBackToEditor}>

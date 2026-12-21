@@ -245,6 +245,48 @@ export function layoutDiagram(tables: TableInfo[], relations: ForeignKey[], uniq
   return { cards, edges, width: Math.max(width, 480), height: Math.max(height, 320) };
 }
 
+/** Where the user put cards by hand, by table name. Cards not listed stay where the layout placed them. */
+export type Positions = Record<string, { x: number; y: number }>;
+
+const MAX_POS = 20000;
+const clampPos = (n: number) => Math.min(MAX_POS, Math.max(0, Math.round(n)));
+
+/** Keep only a sane position for each table that still exists, so an old or hand-edited file cannot break the diagram. */
+export function sanitizePositions(raw: unknown, tableNames: string[]): Positions {
+  const out: Positions = {};
+  if (!raw || typeof raw !== "object") return out;
+  const known = new Set(tableNames);
+  for (const [name, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!known.has(name) || !v || typeof v !== "object") continue;
+    const { x, y } = v as { x?: unknown; y?: unknown };
+    if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) continue;
+    out[name] = { x: clampPos(x), y: clampPos(y) };
+  }
+  return out;
+}
+
+/**
+ * The layout with some cards moved by hand. A line's ends sit on a row of its card, so they move with it, and the
+ * canvas grows to hold a card dragged past the edge. With nothing moved the same layout comes back.
+ */
+export function moveCards(layout: Layout, moved: Positions): Layout {
+  const mine = layout.cards.filter((c) => moved[c.name]);
+  if (!mine.length) return layout;
+  const delta = new Map<string, number>();
+  const cards = layout.cards.map((c) => {
+    const p = moved[c.name];
+    if (!p) return c;
+    const x = clampPos(p.x);
+    const y = clampPos(p.y);
+    delta.set(c.name, y - c.y);
+    return { ...c, x, y };
+  });
+  const edges = layout.edges.map((e) => ({ ...e, fromY: e.fromY + (delta.get(e.from) ?? 0), toY: e.toY + (delta.get(e.to) ?? 0) }));
+  const width = Math.max(480, ...cards.map((c) => c.x + c.w + 40));
+  const height = Math.max(320, ...cards.map((c) => c.y + c.h + 40));
+  return { cards, edges, width: Math.max(width, layout.width), height: Math.max(height, layout.height) };
+}
+
 const LANE_STEP = 6;
 
 /** Hands out 0, 1, 2… per (kind, position), so lines that would share a track get neighbouring ones. */
