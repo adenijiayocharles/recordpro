@@ -94,6 +94,7 @@ pub fn run() {
             commands::schema::preview_changes,
             commands::schema::apply_changes,
             commands::query::run_query,
+            commands::query::check_sql,
             commands::query::cancel_query,
             commands::query::history_list,
             commands::query::history_clear,

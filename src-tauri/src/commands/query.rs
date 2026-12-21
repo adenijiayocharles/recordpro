@@ -156,6 +156,35 @@ pub async fn run_query(
     Ok(run)
 }
 
+/// Check statements for syntax errors while the user types. Nothing runs: the
+/// server only parses each one. One answer per statement, in order; a statement
+/// that is too long, or past the limit, is not checked.
+#[tauri::command]
+pub async fn check_sql(
+    id: String,
+    statements: Vec<String>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<Option<QueryError>>> {
+    const MAX_STATEMENTS: usize = 50;
+    const MAX_CHARS: usize = 100_000;
+    let conn = state.conns.get(&id).await?;
+    let work = async {
+        let mut out = Vec::with_capacity(statements.len());
+        for (i, sql) in statements.iter().enumerate() {
+            if i >= MAX_STATEMENTS || sql.len() > MAX_CHARS {
+                out.push(None);
+            } else {
+                out.push(conn.db.check_syntax(sql).await);
+            }
+        }
+        out
+    };
+    // A slow server must not pile checks up behind the typing.
+    Ok(tokio::time::timeout(Duration::from_secs(5), work)
+        .await
+        .unwrap_or_else(|_| vec![None; statements.len()]))
+}
+
 /// Stop the statement a console is running. The console stays open; the run
 /// that was waiting comes back with the server's "cancelled" error.
 #[tauri::command]

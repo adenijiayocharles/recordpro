@@ -1415,6 +1415,13 @@ button.seg:hover:not(.active) {
 }
 .results-head .segmented {
   margin-right: 0;
+  max-width: 60%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.results-head .segmented .seg {
+  flex: none;
+  white-space: nowrap;
 }
 .results-stats {
   color: var(--text-3);

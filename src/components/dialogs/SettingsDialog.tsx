@@ -272,6 +272,9 @@ export function SettingsDialog({ onClose, onInstall, section: first }: { onClose
             {section === "queries" && (
               <>
                 <h2>Queries and history</h2>
+                <Row label="Errors while typing" note="The database parses each statement a moment after you stop typing, without running it, and marks syntax errors. The text of your statements is sent to the database you are connected to.">
+                  {check("liveCheck", "Check statements as I type")}
+                </Row>
                 <Row label="Running a selection">{check("runSelection", "Run only the selected text when some is selected")}</Row>
                 <Row label="New data sources" note="Each source can still change these under Advanced.">
                   <div className="set-checks">{check("newReadOnly", "Start in read-only mode")}</div>

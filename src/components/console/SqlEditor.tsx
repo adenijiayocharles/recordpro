@@ -5,11 +5,12 @@ import { MySQL, PostgreSQL, SQLite, sql, type SQLDialect } from "@codemirror/lan
 import { HighlightStyle, bracketMatching, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import { highlightSelectionMatches } from "@codemirror/search";
-import { Compartment, EditorState, Prec } from "@codemirror/state";
+import { Compartment, EditorState, Prec, RangeSetBuilder } from "@codemirror/state";
 import {
   EditorView,
   drawSelection,
-  highlightActiveLine,
+  Decoration,
+  ViewPlugin,
   highlightActiveLineGutter,
   highlightWhitespace,
   keymap,
@@ -17,9 +18,9 @@ import {
   placeholder,
 } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
-import type { Driver, Schema } from "@/lib/api";
+import type { Driver, QueryError, Schema } from "@/lib/api";
 import { defaultSchema } from "@/lib/db/defaultSchema";
-import { statementAt } from "@/lib/db/sql";
+import { splitStatements, statementAt } from "@/lib/db/sql";
 import { formatSql } from "@/lib/db/formatSql";
 import { copyText } from "@/lib/app/clipboard";
 import { ContextMenu, type MenuItem } from "@/components/common/ContextMenu";
@@ -41,6 +42,8 @@ interface Props {
   schema: Schema;
   error: EditorError | null;
   onChange: (doc: string) => void;
+  /** The database's own syntax check of each statement, without running it. */
+  onCheck: (statements: string[]) => Promise<(QueryError | null)[]>;
   /** Run this text; `from` is where it starts in the document. */
   onRun: (text: string, from: number) => void;
 }
@@ -56,11 +59,14 @@ const theme = EditorView.theme(
     ".cm-scroller": { fontFamily: "var(--editor-font, var(--font-mono))", lineHeight: "var(--editor-line, 22px)" },
     ".cm-content": { caretColor: "var(--accent)", padding: "8px 0" },
     ".cm-cursor": { borderLeftColor: "var(--accent)" },
-    ".cm-activeLine": { backgroundColor: "var(--k-1a2030)" },
+    // Translucent, so a selection drawn behind the line still shows through it.
+    ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--k-1a2030) 55%, transparent)" },
     ".cm-activeLineGutter": { backgroundColor: "var(--k-1a2030)", color: "var(--text-3)" },
     ".cm-gutters": { backgroundColor: "var(--bg)", color: "var(--k-5c6370)", border: "none", minWidth: "48px" },
     ".cm-lineNumbers .cm-gutterElement": { padding: "0 12px 0 8px" },
-    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": { backgroundColor: "var(--k-264f78)" },
+    // CodeMirror's own dark-theme rule is more specific and uses a colour that barely shows, so this one has to insist.
+    ".cm-selectionLayer .cm-selectionBackground": { background: "var(--k-264f78) !important" },
+    "::selection": { background: "var(--k-264f78)" },
     ".cm-matchingBracket": { backgroundColor: "var(--k-2a3550)", outline: "none" },
     ".cm-placeholder": { color: "var(--null)" },
     ".cm-tooltip": { border: "1px solid var(--line-2)", backgroundColor: "var(--k-1b1f27)", color: "var(--text)" },
@@ -114,10 +120,12 @@ function wordEnd(text: string, pos: number): number {
 }
 
 /** The Run and Format shortcuts, which Settings can change. */
-function editorKeymap(keys: Settings["keys"], run: { current: (v: EditorView) => boolean }, format: { current: (v: EditorView) => boolean }) {
+type Cmd = { current: (v: EditorView) => boolean };
+function editorKeymap(keys: Settings["keys"], run: Cmd, runAll: Cmd, format: Cmd) {
   return Prec.highest(
     keymap.of([
       { key: bindingFor("run", keys), run: (v) => run.current(v) },
+      { key: bindingFor("runAll", keys), run: (v) => runAll.current(v) },
       { key: bindingFor("format", keys), run: (v) => format.current(v) },
     ]),
   );
@@ -129,11 +137,44 @@ function notify(v: EditorView, message: string) {
   v.dispatch(setDiagnostics(v.state, [{ from: at, to: Math.min(at + 1, v.state.doc.length), severity: "warning", message }]));
 }
 
+const activeLineMark = Decoration.line({ class: "cm-activeLine" });
+
+/**
+ * Highlights the caret's line, but only while nothing is selected. CodeMirror's
+ * own version follows the selection's end, so selecting a whole line lit the
+ * line below it and hid the selection.
+ */
+const activeLine = ViewPlugin.fromClass(
+  class {
+    decorations;
+    constructor(view: EditorView) {
+      this.decorations = this.build(view);
+    }
+    update(u: { docChanged: boolean; selectionSet: boolean; view: EditorView }) {
+      if (u.docChanged || u.selectionSet) this.decorations = this.build(u.view);
+    }
+    build(view: EditorView) {
+      const b = new RangeSetBuilder<Decoration>();
+      let last = -1;
+      for (const r of view.state.selection.ranges) {
+        if (!r.empty) continue;
+        const line = view.lineBlockAt(r.head);
+        if (line.from > last) {
+          b.add(line.from, line.from, activeLineMark);
+          last = line.from;
+        }
+      }
+      return b.finish();
+    }
+  },
+  { decorations: (v) => v.decorations },
+);
+
 /** The parts of the editor a person can change in Settings. */
 function prefsExtension(p: Settings) {
   return [
     p.lineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : [],
-    p.highlightLine ? highlightActiveLine() : [],
+    p.highlightLine ? activeLine : [],
     p.wrapLines ? EditorView.lineWrapping : [],
     p.closeBrackets ? closeBrackets() : [],
     p.showWhitespace ? highlightWhitespace() : [],
@@ -162,7 +203,7 @@ function prefsExtension(p: Settings) {
   ];
 }
 
-export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }: Props) {
+export function SqlEditor({ initialDoc, driver, schema, error, onChange, onCheck, onRun }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const language = useRef(new Compartment());
@@ -170,6 +211,11 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
   const runKey = useRef(new Compartment());
   const runHereRef = useRef<(v: EditorView) => boolean>(() => false);
   const runMenuRef = useRef<(v: EditorView) => boolean>(() => false);
+  const runAllRef = useRef<(v: EditorView) => boolean>(() => false);
+  const checkRef = useRef(onCheck);
+  const scheduleRef = useRef<(v: EditorView) => void>(() => undefined);
+  /** True while a run's error is on screen; a check never covers it. */
+  const runErrorShown = useRef(false);
   const driverRef = useRef(driver);
   const formatRef = useRef<(v: EditorView) => boolean>(() => false);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[]; close: () => void } | null>(null);
@@ -182,6 +228,7 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
     settingsRef.current = settings;
     driverRef.current = driver;
     runRef.current = onRun;
+    checkRef.current = onCheck;
     changeRef.current = onChange;
   });
 
@@ -211,6 +258,55 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
     };
     runHereRef.current = (v) => runHere(v);
     runMenuRef.current = (v) => runHere(v, true);
+    runAllRef.current = (v) => {
+      const doc = v.state.doc.toString();
+      if (doc.trim()) runRef.current(doc, 0);
+      return true;
+    };
+
+    // Syntax errors while typing: a moment after the last key press, the database
+    // parses each statement that has not been checked yet. Answers are kept by
+    // statement text, so an edit only sends the statements it changed.
+    const cache = new Map<string, QueryError | null>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let version = 0;
+    const MAX_DOC = 200_000;
+    const live = async (v: EditorView, mine: number) => {
+      const doc = v.state.doc.toString();
+      const spans = (doc.length > MAX_DOC ? [] : splitStatements(doc).slice(0, 50)).map((sp) => ({ ...sp, text: doc.slice(sp.from, sp.to) }));
+      const fresh = [...new Set(spans.map((sp) => sp.text).filter((t) => !cache.has(t)))];
+      if (fresh.length) {
+        let answers: (QueryError | null)[];
+        try {
+          answers = await checkRef.current(fresh);
+        } catch {
+          return; // a check that cannot be made shows nothing
+        }
+        if (mine !== version || view.current !== v) return; // typing went on
+        if (cache.size > 300) cache.clear();
+        fresh.forEach((t, i) => cache.set(t, answers[i] ?? null));
+      }
+      if (runErrorShown.current) return;
+      const diagnostics: Diagnostic[] = [];
+      for (const sp of spans) {
+        const e = cache.get(sp.text);
+        if (!e) continue;
+        const at = sp.from + Math.min(e.position ?? 0, sp.text.length);
+        diagnostics.push({
+          from: at,
+          to: Math.min(doc.length, Math.max(wordEnd(doc, at), at + 1)),
+          severity: "error",
+          message: e.hint ? `${e.message}\n${e.hint}` : e.message,
+        });
+      }
+      v.dispatch(setDiagnostics(v.state, diagnostics));
+    };
+    scheduleRef.current = (v) => {
+      clearTimeout(timer);
+      const mine = ++version;
+      if (!settingsRef.current.liveCheck) return;
+      timer = setTimeout(() => void live(v, mine), 600);
+    };
     formatRef.current = (v) => {
       const { from, to } = v.state.selection.main;
       const whole = from === to;
@@ -232,6 +328,9 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
     const sel = () => v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to);
     return [
       { label: selected ? "Execute selection" : "Execute", disabled: blank, hint: blank ? "Write a statement first" : undefined, onSelect: () => runMenuRef.current(v) },
+      ...(splitStatements(v.state.doc.toString()).length > 1
+        ? [{ label: "Execute all", hint: show(bindingFor("runAll", settingsRef.current.keys)), onSelect: () => runAllRef.current(v) } as MenuItem]
+        : []),
       { separator: true },
       {
         label: "Cut",
@@ -277,20 +376,28 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
         syntaxHighlighting(highlight),
         placeholder(`Write SQL here. ${show(bindingFor("run", settingsRef.current.keys))} runs the statement under the cursor.`),
         theme,
-        runKey.current.of(editorKeymap(settingsRef.current.keys, runHereRef, formatRef)),
+        runKey.current.of(editorKeymap(settingsRef.current.keys, runHereRef, runAllRef, formatRef)),
         keymap.of([...closeBracketsKeymap, ...historyKeymap, indentWithTab, ...defaultKeymap]),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {
             changeRef.current(u.state.doc.toString());
-            // Positions in an old error no longer mean anything once text moves.
-            u.view.dispatch(setDiagnostics(u.state, []));
+            // Positions in an old run error no longer mean anything once text moves.
+            // Marks from a check move with the text until the next check replaces them.
+            if (runErrorShown.current) {
+              runErrorShown.current = false;
+              u.view.dispatch(setDiagnostics(u.state, []));
+            }
+            scheduleRef.current(u.view);
           }
         }),
       ],
     });
     const v = new EditorView({ state, parent: host.current! });
     view.current = v;
+    scheduleRef.current(v);
     return () => {
+      clearTimeout(timer);
+      version++;
       v.destroy();
       view.current = null;
     };
@@ -299,7 +406,12 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
   }, []);
 
   useEffect(() => {
-    view.current?.dispatch({ effects: [prefs.current.reconfigure(prefsExtension(settings)), runKey.current.reconfigure(editorKeymap(settings.keys, runHereRef, formatRef))] });
+    const v = view.current;
+    if (!v) return;
+    v.dispatch({ effects: [prefs.current.reconfigure(prefsExtension(settings)), runKey.current.reconfigure(editorKeymap(settings.keys, runHereRef, runAllRef, formatRef))] });
+    // Turning the check off takes its marks away; turning it on checks now.
+    if (!settings.liveCheck && !runErrorShown.current) v.dispatch(setDiagnostics(v.state, []));
+    scheduleRef.current(v);
   }, [settings]);
 
   useEffect(() => {
@@ -324,8 +436,11 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onRun }
         },
       ];
     }
+    runErrorShown.current = diagnostics.length > 0;
     v.dispatch({ effects: diagnostics.length ? EditorView.scrollIntoView(diagnostics[0].from, { y: "nearest", yMargin: 24 }) : [] });
     v.dispatch(setDiagnostics(v.state, diagnostics));
+    // With no run error, show the marks from checking again (answers are kept, so this is quick).
+    if (!diagnostics.length) scheduleRef.current(v);
   }, [error]);
 
   return (

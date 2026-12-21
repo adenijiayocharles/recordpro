@@ -12,7 +12,7 @@ import { SqlEditor, type EditorError } from "@/components/console/SqlEditor";
 import { PlanView } from "@/components/console/PlanView";
 import { api, errorMessage, type ColumnInfo, type Plan, type QueryError } from "@/lib/api";
 import { describeColumn } from "@/lib/grid/columnKind";
-import { statementAt } from "@/lib/db/sql";
+import { splitStatements, statementAt } from "@/lib/db/sql";
 import { rangeText } from "@/lib/db/paging";
 import { countNodes } from "@/lib/db/schemaTools";
 import type { Conn, Status } from "@/lib/types";
@@ -38,6 +38,19 @@ interface Props {
 
 const clock = (d = new Date()) => d.toTimeString().slice(0, 8);
 
+/** One statement of a script and where it starts in the editor. */
+interface Stmt {
+  text: string;
+  from: number;
+}
+
+/** A script past this many statements is refused, so the tab strip and the session stay usable. */
+const MAX_STATEMENTS = 50;
+
+const NONE: Outcome = { kind: "none" };
+
+const firstWords = (text: string) => text.trim().split(/\s+/).slice(0, 8).join(" ");
+
 export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus, onOpenHistory, session, onOpenInEditor, registerRun, onTxn }: Props) {
   const prefs = useSettings();
   // Manual commit needs a source that can be written to; a read-only one runs each statement alone.
@@ -55,7 +68,11 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
     [onTxn],
   );
   const runKey = show(bindingFor("run", useSettings().keys));
-  const [outcome, setOutcome] = useState<Outcome>({ kind: "none" });
+  // One entry per statement that ran: a script of several statements gets a result tab for each.
+  const [results, setResults] = useState<Outcome[]>([]);
+  const [cur, setCur] = useState(0);
+  const outcome: Outcome = results[cur] ?? NONE;
+  const put = useCallback((i: number, o: Outcome) => setResults((r) => Object.assign([...r], { [i]: o })), []);
   const [editorError, setEditorError] = useState<EditorError | null>(null);
   const [log, setLog] = useState<LogLine[]>([]);
   const [tab, setTab] = useState<"result" | "output" | "plan">("result");
@@ -63,59 +80,96 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
   const [exporting, setExporting] = useState(false);
   const [turning, setTurning] = useState(false);
-  const [confirm, setConfirm] = useState<{ text: string; from: number; reason: string } | null>(null);
+  const [confirm, setConfirm] = useState<{ list: Stmt[]; at: number; reason: string } | null>(null);
   const doc = useRef(initialSql);
   const runs = useRef(0);
 
-  const run = useCallback(
-    async (text: string, from: number, confirmed = false) => {
+  /** Run statements in order, each in its own result tab, stopping at the first error. */
+  const runList = useCallback(
+    async (list: Stmt[], start: number, confirmed: boolean) => {
       const id = ++runs.current;
       setTurning(false);
-      setOutcome({ kind: "running" });
       setEditorError(null);
       setSelected(null);
-      let line: LogLine;
+      setResults((r) => [...r.slice(0, start), { kind: "running" }]);
+      setCur(start);
       try {
         // In manual mode the first statement opens a transaction that stays until Commit or Rollback.
         if (manual && !txnRef.current) {
           await api.consoleTxn(conn.id, session, "begin", prefs.isolation);
           setOpen(true);
         }
-        const r = await api.runQuery(conn.id, text, session, undefined, confirmed);
-        if (id !== runs.current) return;
-        if (r.status === "error" && r.error.code === "needs_confirm") {
-          // Nothing ran. Ask first, then send the same statement again.
-          setOutcome({ kind: "none" });
-          setConfirm({ text, from, reason: r.error.message });
-          return;
-        }
-        const first = text.trim().split(/\s+/).slice(0, 8).join(" ");
-        if (r.status === "ok") {
-          // Typing COMMIT or ROLLBACK yourself ends the transaction too.
-          if (txnRef.current && /^\s*(commit|rollback|end|abort)\b/i.test(text)) setOpen(false);
-          const res = r.result;
-          setOutcome({ kind: "ok", result: res, at: Date.now(), sql: text, from, skip: 0 });
-          const what =
-            res.affected != null
-              ? `${formatCount(res.affected)} row${res.affected === 1 ? "" : "s"} affected`
-              : `${formatCount(res.rows.length)} row${res.rows.length === 1 ? "" : "s"}${res.truncated ? " (more not fetched)" : ""}`;
-          line = { time: clock(), text: `${first} → ${what} in ${formatCount(res.elapsed_ms)} ms`, ok: true };
-          setTab("result");
-        } else {
-          setOutcome({ kind: "error", error: r.error, at: Date.now() });
-          setEditorError({ statementFrom: from, position: r.error.position, message: r.error.message, hint: r.error.hint });
-          line = { time: clock(), text: `${first} → ${r.error.message}`, ok: false };
-          setTab("result");
-        }
       } catch (e) {
         if (id !== runs.current) return;
         const error: QueryError = { message: errorMessage(e), code: null, position: null, hint: null };
-        setOutcome({ kind: "error", error, at: Date.now() });
-        line = { time: clock(), text: error.message, ok: false };
+        put(start, { kind: "error", error, at: Date.now() });
+        setLog((l) => [...l, { time: clock(), text: error.message, ok: false }]);
+        return;
       }
-      setLog((l) => [...l, line]);
+      for (let i = start; i < list.length; i++) {
+        const st = list[i];
+        if (i > start) put(i, { kind: "running" });
+        let line: LogLine;
+        let failed = false;
+        try {
+          const r = await api.runQuery(conn.id, st.text, session, undefined, confirmed && i === start);
+          if (id !== runs.current) return;
+          if (r.status === "error" && r.error.code === "needs_confirm") {
+            // Nothing ran. Ask first, then carry on from this statement; the answer covers this one only.
+            setResults((all) => all.slice(0, i));
+            setCur(Math.max(0, i - 1));
+            setConfirm({ list, at: i, reason: r.error.message });
+            return;
+          }
+          if (r.status === "ok") {
+            // Typing COMMIT or ROLLBACK yourself ends the transaction too.
+            if (txnRef.current && /^\s*(commit|rollback|end|abort)\b/i.test(st.text)) setOpen(false);
+            const res = r.result;
+            put(i, { kind: "ok", result: res, at: Date.now(), sql: st.text, from: st.from, skip: 0 });
+            const what =
+              res.affected != null
+                ? `${formatCount(res.affected)} row${res.affected === 1 ? "" : "s"} affected`
+                : `${formatCount(res.rows.length)} row${res.rows.length === 1 ? "" : "s"}${res.truncated ? " (more not fetched)" : ""}`;
+            line = { time: clock(), text: `${firstWords(st.text)} → ${what} in ${formatCount(res.elapsed_ms)} ms`, ok: true };
+          } else {
+            failed = true;
+            put(i, { kind: "error", error: r.error, at: Date.now() });
+            setEditorError({ statementFrom: st.from, position: r.error.position, message: r.error.message, hint: r.error.hint });
+            line = { time: clock(), text: `${firstWords(st.text)} → ${r.error.message}`, ok: false };
+          }
+        } catch (e) {
+          if (id !== runs.current) return;
+          failed = true;
+          const error: QueryError = { message: errorMessage(e), code: null, position: null, hint: null };
+          put(i, { kind: "error", error, at: Date.now() });
+          line = { time: clock(), text: error.message, ok: false };
+        }
+        setLog((l) => [...l, line]);
+        setTab("result");
+        // The tab of a failure comes to the front; otherwise the first result stays in view.
+        if (failed) {
+          setCur(i);
+          return;
+        }
+      }
     },
-    [conn.id, session, manual, prefs.isolation, setOpen],
+    [conn.id, session, manual, prefs.isolation, setOpen, put],
+  );
+
+  /** Run the text: one statement as is, a script one statement at a time. */
+  const run = useCallback(
+    async (text: string, from: number, confirmed = false) => {
+      const spans = splitStatements(text);
+      if (spans.length > MAX_STATEMENTS) {
+        setResults([{ kind: "error", error: { message: `That is ${spans.length} statements; run at most ${MAX_STATEMENTS} at a time.`, code: null, position: null, hint: null }, at: Date.now() }]);
+        setCur(0);
+        setTab("result");
+        return;
+      }
+      const list: Stmt[] = spans.length > 1 ? spans.map((sp) => ({ text: text.slice(sp.from, sp.to), from: from + sp.from })) : [{ text, from }];
+      await runList(list, 0, confirmed);
+    },
+    [runList],
   );
 
   const finish = async (action: "commit" | "rollback") => {
@@ -136,6 +190,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
   const turn = useCallback(
     async (sql: string, from: number, skip: number) => {
       const id = ++runs.current;
+      const at = cur;
       setTurning(true);
       let next: Outcome;
       try {
@@ -146,9 +201,9 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
       }
       if (id !== runs.current) return;
       setTurning(false);
-      setOutcome(next);
+      put(at, next);
     },
-    [conn.id, session],
+    [conn.id, session, cur, put],
   );
 
   // The header's Run button runs the statement under the caret, like ⌘↵.
@@ -212,6 +267,8 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
 
   const columns = useMemo(() => (outcome.kind === "ok" ? uniqueColumns(outcome.result.columns) : []), [outcome]);
 
+  const check = useCallback((statements: string[]) => api.checkSql(conn.id, statements), [conn.id]);
+
   const onChange = useCallback(
     (text: string) => {
       doc.current = text;
@@ -229,6 +286,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
           schema={conn.schema}
           error={editorError}
           onChange={onChange}
+          onCheck={check}
           onRun={run}
         />
       </div>
@@ -249,9 +307,23 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
       <section className="results" aria-label="Results">
         <div className="results-head">
           <div className="segmented" role="tablist" aria-label="Result views">
-            <button type="button" role="tab" aria-selected={tab === "result"} className={"seg" + (tab === "result" ? " active" : "")} onClick={() => setTab("result")}>
-              Result 1
-            </button>
+            {(results.length ? results : [outcome]).map((o, i) => (
+              <button
+                key={i}
+                type="button"
+                role="tab"
+                aria-selected={tab === "result" && cur === i}
+                className={"seg" + (tab === "result" && cur === i ? " active" : "")}
+                onClick={() => {
+                  setTab("result");
+                  setCur(i);
+                  setSelected(null);
+                }}
+              >
+                Result {i + 1}
+                {o.kind === "error" && <span className="pill-dot" aria-label="failed" />}
+              </button>
+            ))}
             <button type="button" role="tab" aria-selected={tab === "output"} className={"seg" + (tab === "output" ? " active" : "")} onClick={() => setTab("output")}>
               Output
               {log.some((l) => !l.ok) && <span className="pill-dot" aria-label="has errors" />}
@@ -344,7 +416,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
           onConfirm={() => {
             const c = confirm;
             setConfirm(null);
-            void run(c.text, c.from, true);
+            void runList(c.list, c.at, true);
           }}
         />
       )}

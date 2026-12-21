@@ -265,6 +265,23 @@ pub async fn run(
     run_on(&mut conn, sql, fetch_size).await
 }
 
+/// Ask SQLite whether it can parse one statement, without running it: the
+/// statement is only compiled (prepared), never stepped. Only syntax errors come back.
+pub async fn check(pool: &SqlitePool, sql: &str) -> Option<QueryError> {
+    let body = sql.trim_end().trim_end_matches(';');
+    if body.trim().is_empty() {
+        return None;
+    }
+    let mut conn = pool.acquire().await.ok()?;
+    let err = (&mut *conn)
+        .prepare(AssertSqlSafe(body.to_string()).into_sql_str())
+        .await
+        .err()?;
+    let err = to_query_error(err, body);
+    let syntax = err.message.contains("syntax error") || err.message.contains("incomplete input");
+    syntax.then_some(err)
+}
+
 /// Run on one given connection, so a pinned session keeps its transaction.
 pub async fn run_on(
     conn: &mut sqlx::SqliteConnection,
