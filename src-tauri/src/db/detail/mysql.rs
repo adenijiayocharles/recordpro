@@ -4,7 +4,7 @@ use sqlx::{AssertSqlSafe, Row};
 use super::plan;
 use super::{
     CheckConstraint, ColumnDetail, DdlOptions, ForeignKey, Grant, IndexDetail, Plan, TableDetail,
-    TableStats, grant_statements,
+    TableStats, grant_statements, is_plain_grantee,
 };
 use crate::db::TableKind;
 use crate::db::drivers::mysql::quote_ident;
@@ -324,6 +324,13 @@ pub async fn table_ddl(
                 })
             })
             .collect::<AppResult<_>>()?;
+        // A grantee that is not a plain 'user'@'host' is left out, not written.
+        let before = grants.len();
+        let grants: Vec<Grant> = grants
+            .into_iter()
+            .filter(|g| is_plain_grantee(&g.grantee))
+            .collect();
+        let skipped = before - grants.len();
         let on = if options.qualify {
             qualified
         } else {
@@ -336,6 +343,11 @@ pub async fn table_ddl(
                 out.push_str(&l);
                 out.push('\n');
             }
+        }
+        if skipped > 0 {
+            out.push_str(&format!(
+                "\n-- {skipped} grant(s) left out: the account name has a quote or backslash.\n"
+            ));
         }
     }
     Ok(out)
