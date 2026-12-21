@@ -35,6 +35,8 @@ mongodb = { version = "3.11.0", default-features = false, features = ["compat-3-
 redis = { version = "1.8.5", default-features = false, features = ["tokio-comp", "tls-rustls", "tls-rustls-webpki-roots"] }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+roxmltree = "0.20"
+plist = "1"
 
 # Keep target/ small: line tables only for our code, no debug info for dependencies.
 [profile.dev]

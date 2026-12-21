@@ -1069,9 +1069,13 @@ p {
   gap: 12px;
 }
 .recent h2 {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
   font-size: 14px;
   font-weight: 600;
 }
+.recent h2 .link { font-size: 12px; font-weight: 400; }
 .empty {
   min-height: 180px;
   display: flex;
@@ -2851,3 +2855,19 @@ tr.st-row:hover .st-actions { display: inline-flex; }
 .condition-input .cm-editor { height: calc(var(--control-h) - 2px); }
 .filter-note { font-size: 12px; white-space: nowrap; }
 .filter-error { flex-basis: 100%; font-size: 12px; color: var(--error); user-select: text; }
+
+/* Import connections */
+.dialog.import-conn { width: min(860px, 94vw); }
+.import-conn-body { display: grid; grid-template-columns: 200px 1fr; min-height: 320px; max-height: 60vh; }
+.import-conn-tools { display: flex; flex-direction: column; gap: 4px; padding: 12px; border-right: 1px solid var(--line); overflow-y: auto; }
+.import-conn-tools .btn { margin-top: 8px; }
+.import-conn-tool { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font: inherit; cursor: pointer; text-align: left; }
+.import-conn-tool:hover { background: var(--control); }
+.import-conn-tool.on { background: var(--active); color: var(--text); }
+.import-conn-main { display: flex; flex-direction: column; gap: 8px; padding: 12px; overflow: auto; min-width: 0; }
+.import-conn-empty { margin: 0; padding: 24px 0; }
+.import-conn-note { margin: 0; font-size: 12px; }
+.import-conn-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.import-conn-table th { text-align: left; font-weight: 500; color: var(--text-3); padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.import-conn-table td { padding: 6px 8px; border-bottom: 1px solid var(--row-line); vertical-align: middle; }
+.import-conn-addr { font-family: var(--font-mono); font-size: 12px; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
