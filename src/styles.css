@@ -22,7 +22,7 @@
   --error: #f7768e;
   /* One height for every button, text box and drop-down. */
   --control-h: 32px;
-  --font-ui: "Inter Variable", Inter, system-ui, sans-serif;
+  --font-ui: system-ui, -apple-system, "SF Pro Text", sans-serif;
   --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
   color-scheme: dark;
   --k-0b0d11: #0b0d11;

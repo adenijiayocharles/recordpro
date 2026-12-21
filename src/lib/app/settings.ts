@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { ACTIONS, normalize, validBinding, type ActionId } from "@/lib/app/keymap";
 
-/** The interface fonts offered: Inter ships with the app, the rest are on every Mac. */
+/** The interface fonts offered: System (SF Pro) is the default, Inter ships with the app, the rest are on every Mac. */
 export const APP_FONTS = {
   Inter: '"Inter Variable", Inter, system-ui, sans-serif',
   System: 'system-ui, -apple-system, "SF Pro Text", sans-serif',
@@ -85,7 +85,7 @@ export const DEFAULTS: Settings = {
   theme: "dark",
   density: "comfortable",
   accent: "#4c9aff",
-  appFont: "Inter",
+  appFont: "System",
   editorFont: "JetBrains Mono",
   editorSize: 13,
   editorLine: 22,

@@ -13,7 +13,7 @@ describe("sanitize", () => {
   });
   it("keeps a known app font and drops others", () => {
     expect(sanitize({ appFont: "Georgia" })).toMatchObject({ appFont: "Georgia" });
-    expect(sanitize({ appFont: "Comic Sans" })).toMatchObject({ appFont: "Inter" });
+    expect(sanitize({ appFont: "Comic Sans" })).toMatchObject({ appFont: "System" });
   });
   it("checks theme and history length", () => {
     expect(sanitize({ theme: "light", historyDays: 30 })).toMatchObject({ theme: "light", historyDays: 30 });
