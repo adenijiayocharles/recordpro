@@ -319,10 +319,12 @@ impl Known {
     }
 }
 
+mod create;
 mod plan;
 mod run;
 #[cfg(test)]
 #[path = "../../../tests/unit/db/change/change.rs"]
 mod tests;
 
+pub use create::{plan_create_table, NewTable};
 pub use plan::plan;

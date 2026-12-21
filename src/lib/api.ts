@@ -424,6 +424,23 @@ export interface Planned {
   destructive: boolean;
 }
 
+export interface NewColumn {
+  name: string;
+  data_type: string;
+  default: string | null;
+  not_null: boolean;
+  primary_key: boolean;
+  unique: boolean;
+  auto_increment: boolean;
+  comment: string | null;
+}
+
+export interface NewTable {
+  name: string;
+  columns: NewColumn[];
+  comment: string | null;
+}
+
 export interface ApplyReport {
   statements: { sql: string; ran: boolean; error: string | null }[];
   committed: boolean;
@@ -475,6 +492,9 @@ export const api = {
     invoke<Planned[]>("preview_changes", { id, schema, table, changes }),
   applyChanges: (id: string, schema: string, table: string, changes: Change[], oneTransaction: boolean, confirmDestructive: boolean) =>
     write(id, "change the structure of this table", () => invoke<ApplyReport>("apply_changes", { id, schema, table, changes, oneTransaction, confirmDestructive })),
+  previewNewTable: (id: string, schema: string, table: NewTable) => invoke<Planned[]>("preview_new_table", { id, schema, table }),
+  createTable: (id: string, schema: string, table: NewTable) =>
+    write(id, "create a table", () => invoke<ApplyReport>("create_table", { id, schema, table })),
   previewEdits: (id: string, schema: string, table: string, edits: RowEdit[]) => invoke<Planned[]>("preview_edits", { id, schema, table, edits }),
   applyEdits: (id: string, schema: string, table: string, edits: RowEdit[], oneTransaction: boolean) =>
     write(id, "write these row changes to the table", () => invoke<ApplyReport>("apply_edits", { id, schema, table, edits, oneTransaction })),

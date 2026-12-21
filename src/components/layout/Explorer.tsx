@@ -16,6 +16,7 @@ export interface ExplorerActions {
   onOpenDiagram: (conn: Conn, schema: string, focus?: string) => void;
   onExport: (conn: Conn, schema: string, table: string) => void;
   onImport: (conn: Conn, schema: string, table: string) => void;
+  onNewTable: (conn: Conn, schema: string) => void;
   onCompare: (conn: Conn, schema?: string, table?: string) => void;
   onOpenConsole: (conn: Conn, sql: string, run: boolean) => void;
   onConnect: (config: ConnectionConfig) => void;
@@ -157,7 +158,7 @@ export function Explorer(props: Props) {
           { label: "Copy name", onSelect: () => copy(t.schema.name) },
           { label: "Collapse all", onSelect: () => collapse(t.conn, t.schema.name) },
           { separator: true },
-          { label: "New table…", ...later(PHASE3) },
+          { label: "New table…", onSelect: () => props.onNewTable(t.conn, t.schema.name) },
           { label: "Schema diagram", onSelect: () => props.onOpenDiagram(t.conn, t.schema.name) },
           { label: "Export…", ...later(PHASE3) },
         ];
@@ -166,7 +167,9 @@ export function Explorer(props: Props) {
           { label: "Refresh", onSelect: () => props.onRefresh(t.conn) },
           { label: "Collapse all", onSelect: () => collapse(t.conn, t.schema.name) },
           { separator: true },
-          { label: t.folder === "tables" ? "New table…" : "New view…", ...later(PHASE3) },
+          t.folder === "tables"
+            ? { label: "New table…", onSelect: () => props.onNewTable(t.conn, t.schema.name) }
+            : { label: "New view…", ...later(PHASE3) },
         ];
       case "table": {
         const d = t.conn.config.driver;

@@ -26,6 +26,7 @@ import { useTabs } from "@/lib/hooks/useTabs";
 import { useGlobalErrors } from "@/lib/hooks/useGlobalErrors";
 import { useShortcuts } from "@/lib/hooks/useShortcuts";
 
+const NewTableDialog = lazy(() => import("@/components/dialogs/NewTableDialog").then((m) => ({ default: m.NewTableDialog })));
 const ImportDialog = lazy(() => import("@/components/dialogs/ImportDialog").then((m) => ({ default: m.ImportDialog })));
 
 export default function App() {
@@ -53,6 +54,7 @@ export default function App() {
 
   const [removing, setRemoving] = useState<ConnectionConfig | null>(null);
   const [importing, setImporting] = useState<{ conn: Conn; schema: string; table: string } | null>(null);
+  const [creating, setCreating] = useState<{ conn: Conn; schema: string } | null>(null);
   const [importTick, setImportTick] = useState(0);
   const [exporting, setExporting] = useState<{ conn: Conn; source: ExportSource } | null>(null);
   const [status, setStatus] = useState<Status>({});
@@ -355,6 +357,20 @@ export default function App() {
     />
   );
 
+  const newTableEl = creating && (
+    <Suspense fallback={null}>
+      <NewTableDialog
+        conn={creating.conn}
+        schema={creating.schema}
+        onClose={() => setCreating(null)}
+        onCreated={(table) => {
+          const { conn, schema } = creating;
+          setCreating(null);
+          void refresh(conn).then(() => openTable(conn, schema, table, "structure"));
+        }}
+      />
+    </Suspense>
+  );
   const importEl = importing && (
     <Suspense fallback={null}>
     <ImportDialog
@@ -428,6 +444,7 @@ export default function App() {
           onOpenDiagram={openDiagram}
           onCompare={openCompare}
           onImport={(conn, schema, table) => setImporting({ conn, schema, table })}
+          onNewTable={(conn, schema) => setCreating({ conn, schema })}
           onExport={(conn, schema, table) => setExporting({ conn, source: { kind: "table", schema, table, columns: conn.schema.schemas.find((s) => s.name === schema)?.tables.find((t) => t.name === table)?.columns.map((c) => c.name) ?? [] } })}
           onOpenConsole={openConsole}
           onConnect={(c) => void connectConfig(c)}
@@ -491,6 +508,7 @@ export default function App() {
       {prodEl}
 {exportEl}
 {importEl}
+{newTableEl}
     </div>
   );
 }
