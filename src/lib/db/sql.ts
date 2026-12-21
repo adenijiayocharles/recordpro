@@ -90,6 +90,12 @@ export function quoteIdent(driver: Driver, name: string): string {
   return driver === "mysql" ? `\`${name.replace(/`/g, "``")}\`` : `"${name.replace(/"/g, '""')}"`;
 }
 
+/** A string as an SQL literal. MySQL also reads a backslash as an escape, so it is doubled there. */
+export function sqlString(driver: Driver, text: string): string {
+  const body = text.replace(/'/g, "''");
+  return `'${driver === "mysql" ? body.replace(/\\/g, "\\\\") : body}'`;
+}
+
 /** SQLite has one schema, so its tables are named bare; the others are qualified. */
 export function qualifiedName(driver: Driver, schema: string, table: string): string {
   return driver === "sqlite" ? quoteIdent(driver, table) : `${quoteIdent(driver, schema)}.${quoteIdent(driver, table)}`;

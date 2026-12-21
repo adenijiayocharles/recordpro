@@ -1,8 +1,9 @@
 import { CellEditor } from "@/components/table/CellEditor";
 import { JsonPanel } from "@/components/table/JsonPanel";
+import { CellModal } from "@/components/dialogs/CellModal";
 import { ContextMenu, type MenuItem } from "@/components/common/ContextMenu";
-import { copyText } from "@/lib/app/clipboard";
-import { isJsonColumn } from "@/lib/grid/jsonText";
+import { buildCellMenu, cellsText, planNewRows, planPaste, targetCells } from "@/components/table/cellMenu";
+import { useFlash } from "@/lib/hooks/useFlash";
 import { cellColor, cellText } from "@/lib/grid/cellDisplay";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { columnSizingFeature, createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
@@ -10,7 +11,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Icon, PATHS } from "@/components/common/Icon";
 import { useSettings } from "@/lib/app/settings";
 import { KINDS, MIN_COLUMN_WIDTH, columnWidth, kindOf, type Kind } from "@/lib/grid/columnKind";
-import type { Cell, ColumnInfo, Sort } from "@/lib/api";
+import type { Cell, ColumnInfo, Driver, Sort } from "@/lib/api";
 
 const ROW_HEIGHTS = { compact: 24, normal: 29, tall: 36 } as const;
 const NUM_WIDTH = 64;
@@ -40,6 +41,14 @@ export interface GridEdit {
   /** The rows picked by their numbers, from the first to the last (inclusive), or null. */
   selection: { from: number; to: number } | null;
   onSelect: (range: { from: number; to: number } | null) => void;
+  /** A new empty row at the end. */
+  addRow: () => void;
+  /** New rows holding copies of these rows' values, leaving out the key and generated columns. */
+  cloneRows: (rows: number[]) => void;
+  /** Mark these rows for deletion (or ask first, as the setting says). */
+  deleteRows: (rows: number[]) => void;
+  /** New rows with these values, one entry per column in order; `undefined` leaves the default. */
+  addRows: (rows: (string | null | undefined)[][]) => void;
 }
 
 interface Props {
@@ -55,9 +64,15 @@ interface Props {
   /** Changes when the data behind the rows changes, to scroll back to the top. */
   resetKey: string;
   edit?: GridEdit;
+  /** Lets the right-click menu write SQL (Copy as SQL needs `sqlTable`) and build filters. */
+  driver?: Driver;
+  /** The table's quoted name, such as "public"."orders". */
+  sqlTable?: string;
+  /** Add a condition to the table's filter; leave out where there is no filter. */
+  onQuickFilter?: (column: ColumnInfo, condition: string) => void;
 }
 
-export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedColumn, onSelectColumn, resetKey, edit }: Props) {
+export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedColumn, onSelectColumn, resetKey, edit, driver, sqlTable, onQuickFilter }: Props) {
   const st = useSettings();
   const { nullText } = st;
   const rowH = ROW_HEIGHTS[st.rowHeight];
@@ -106,12 +121,15 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   // Right-click menu on a cell, and the side panel that shows a JSON cell.
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const [jsonView, setJsonView] = useState<{ row: number; col: string } | null>(null);
+  const [modal, setModal] = useState<{ row: number; col: number } | null>(null);
+  const [notice, flashNotice] = useFlash<string>(3500);
   const gridRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setEditing(null);
     setActive(null);
     setJsonView(null);
     setMenu(null);
+    setModal(null);
   }, [resetKey, columns]);
 
   const meta = useMemo(() => {
@@ -244,7 +262,8 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
         const id = headers[at.col]?.id;
         if (edit && id && active && edit.rowState(at.row) !== "deleted") {
           e.preventDefault();
-          startEdit(at.row, at.col);
+          if (e.shiftKey) setModal({ row: at.row, col: at.col });
+          else startEdit(at.row, at.col);
         }
         return;
       }
@@ -272,15 +291,79 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   const jsonRaw = jsonView && jsonColumn >= 0 ? rows[jsonView.row]?.[jsonColumn] : undefined;
   const jsonValue = jsonView && jsonRaw !== undefined ? (edit ? edit.valueAt(jsonView.row, jsonView.col, jsonRaw) : jsonRaw) : undefined;
 
-  const openMenu = (e: React.MouseEvent, row: number, colIndex: number, value: Cell | undefined) => {
+  const shownAt = (row: number, col: number): Cell | undefined => {
+    const raw = rows[row]?.[col];
+    if (raw === undefined) return undefined;
+    return edit ? edit.valueAt(row, columns[col].name, raw) : raw;
+  };
+  const isDeleted = (row: number) => edit?.rowState(row) === "deleted";
+  const blockOf = (row: number, col: number) => (inRange(row, col) && range ? range : null);
+  const pickedRowList = () => {
+    const sel = edit?.selection;
+    if (!sel) return [];
+    const lo = Math.min(sel.from, sel.to);
+    return Array.from({ length: Math.max(sel.from, sel.to) - lo + 1 }, (_, i) => lo + i);
+  };
+
+  /** Put text into cells, from a starting cell or over a dragged block. */
+  const pasteText = (text: string, at: { row: number; col: number }, block: Span | null) => {
+    if (!edit) return;
+    const plan = planPaste(text, at, block, { rows: rows.length, cols: columns.length }, isDeleted);
+    for (const s of plan.sets) edit.commit(s.row, columns[s.col].name, s.text);
+    setRange(null);
+    flashNotice(plan.clipped > 0 ? `Pasted ${plan.sets.length} cells; ${plan.clipped} did not fit in the rows on screen` : `Pasted ${plan.sets.length} ${plan.sets.length === 1 ? "cell" : "cells"}`);
+  };
+  const pasteAsRows = (text: string) => {
+    const made = planNewRows(text, columns.length);
+    if (made.length === 0) return flashNotice("Nothing to paste");
+    edit?.addRows(made);
+    flashNotice(`Added ${made.length} ${made.length === 1 ? "row" : "rows"} to the pending changes`);
+  };
+  const setNull = (cells: Span) => {
+    if (!edit) return;
+    for (let r = cells.r1; r <= cells.r2; r++) {
+      if (isDeleted(r)) continue;
+      for (let c = cells.c1; c <= cells.c2; c++) if (!columns[c].not_null) edit.commit(r, columns[c].name, null);
+    }
+    setRange(null);
+  };
+
+  const openMenu = (e: React.MouseEvent, row: number, col: number) => {
     e.preventDefault();
-    const info = columns[colIndex];
-    setActive({ row, col: colIndex });
-    onSelectColumn(info);
-    const items: MenuItem[] = [];
-    if (isJsonColumn(info)) items.push({ label: "View JSON", onSelect: () => setJsonView({ row, col: info.name }) }, { separator: true });
-    items.push({ label: "Copy value", disabled: value === null || value === undefined, onSelect: () => void copyText(String(value)) });
-    setMenu({ x: e.clientX, y: e.clientY, items });
+    setActive({ row, col });
+    onSelectColumn(columns[col]);
+    // A right-click outside the dragged block lets go of it, as a left click does.
+    const block = blockOf(row, col);
+    if (!block) clearRange();
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: buildCellMenu({
+        row,
+        col,
+        columns,
+        valueAt: shownAt,
+        rowCount: rows.length,
+        block,
+        pickedRows: pickedRowList(),
+        editable: !!edit,
+        isDeleted,
+        driver,
+        sqlTable,
+        actions: {
+          viewJson: () => setJsonView({ row, col: columns[col].name }),
+          editInModal: () => setModal({ row, col }),
+          setNull,
+          quickFilter: onQuickFilter,
+          notify: flashNotice,
+          pasteText: (t) => pasteText(t, { row, col }, block),
+          pasteAsRows,
+          addRow: () => edit?.addRow(),
+          cloneRows: (r) => edit?.cloneRows(r),
+          deleteRows: (r) => edit?.deleteRows(r),
+        },
+      }),
+    });
   };
 
   return (
@@ -294,6 +377,17 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
         aria-label="Table data"
         aria-activedescendant={active && !editing ? cellId(active.row, active.col) : undefined}
         onKeyDown={onGridKey}
+        onCopy={(e) => {
+          // The grid has no text selection of its own, so copy what the active cell or dragged block holds.
+          if (!active || editing) return;
+          e.preventDefault();
+          e.clipboardData.setData("text/plain", cellsText({ valueAt: shownAt }, targetCells({ row: active.row, col: active.col, block: blockOf(active.row, active.col) })));
+        }}
+        onPaste={(e) => {
+          if (!edit || !active || editing) return;
+          e.preventDefault();
+          pasteText(e.clipboardData.getData("text/plain"), active, blockOf(active.row, active.col));
+        }}
         aria-rowcount={tableRows.length + 1}
         aria-colcount={headers.length + 1}
         style={{ width: totalWidth, ["--row-h" as string]: `${rowH}px` }}
@@ -473,7 +567,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                         if (!st.doubleClickEdit && edit && state !== "deleted") startEdit(v.index, colIndex);
                       }}
                       onDoubleClick={st.doubleClickEdit && edit && state !== "deleted" ? () => startEdit(v.index, colIndex) : undefined}
-                      onContextMenu={(e) => openMenu(e, v.index, colIndex, value)}
+                      onContextMenu={(e) => openMenu(e, v.index, colIndex)}
                       title={value === null ? "NULL" : value === undefined ? "Uses the column's default" : String(value)}
                     >
                       {value === null ? <span className="null">{nullText}</span> : value === undefined ? <span className="null">DEFAULT</span> : cellText(value, m.kind, m.info, st)}
@@ -501,6 +595,30 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
       />
     )}
     {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
+    {notice && (
+      <div className="grid-toast" role="status">
+        {notice}
+      </div>
+    )}
+    {modal && columns[modal.col] && (
+      <CellModal
+        column={columns[modal.col].name}
+        type={columns[modal.col].data_type}
+        value={(() => {
+          const v = shownAt(modal.row, modal.col);
+          return v === null || v === undefined ? null : String(v);
+        })()}
+        onSave={(text) => {
+          edit?.commit(modal.row, columns[modal.col].name, text);
+          setModal(null);
+          gridRef.current?.focus();
+        }}
+        onClose={() => {
+          setModal(null);
+          gridRef.current?.focus();
+        }}
+      />
+    )}
     </div>
   );
 }
