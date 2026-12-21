@@ -76,8 +76,10 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
             # Create the draft once here, so the two builds below only upload to it
             # (creating it from both at the same moment can make two drafts).
-            gh release create "v$version" --draft --generate-notes \
-              --title "RecordPro v$version" --target "$SHA"
+            # A draft left by an earlier failed run is reused.
+            gh release list --json tagName --jq '.[].tagName' | grep -qx "v$version" || \
+              gh release create "v$version" --draft --generate-notes \
+                --title "RecordPro v$version" --target "$SHA"
           fi
 
   build:
@@ -117,16 +119,27 @@ jobs:
         run: |
           jq --arg v "$VERSION" '.version = $v' src-tauri/tauri.conf.json > "$RUNNER_TEMP/tauri.conf.json"
           mv "$RUNNER_TEMP/tauri.conf.json" src-tauri/tauri.conf.json
-      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+      # An empty signing variable still counts as set and makes the build try to
+      # sign, so these are exported only when the secrets exist.
+      - name: Enable signing and notarization
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Signing and notarization turn on only when these secrets exist.
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ]; then
+            for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+              echo "$name=${!name}" >> "$GITHUB_ENV"
+            done
+          else
+            echo "No signing certificate set, building unsigned."
+          fi
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: v${{ needs.version.outputs.version }}
           releaseName: RecordPro v${{ needs.version.outputs.version }}
