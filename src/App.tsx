@@ -424,6 +424,7 @@ export default function App() {
       {closeEl}
       <div className="workspace">
         <ToolRail
+          explorerActive={activeTab?.kind !== "history" && activeTab?.kind !== "compare"}
           historyActive={activeTab?.kind === "history"}
           onHistory={openHistory}
           compareActive={activeTab?.kind === "compare"}
