@@ -70,9 +70,11 @@ interface Props {
   sqlTable?: string;
   /** Add a condition to the table's filter; leave out where there is no filter. */
   onQuickFilter?: (column: ColumnInfo, condition: string) => void;
+  /** Foreign key columns: ⌘-click on a value (or the menu item) opens the row it points at. */
+  follow?: { has: (column: string) => boolean; label: (column: string) => string; go: (row: number, column: string) => void };
 }
 
-export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedColumn, onSelectColumn, resetKey, edit, driver, sqlTable, onQuickFilter }: Props) {
+export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedColumn, onSelectColumn, resetKey, edit, driver, sqlTable, onQuickFilter, follow }: Props) {
   const st = useSettings();
   const { nullText } = st;
   const rowH = ROW_HEIGHTS[st.rowHeight];
@@ -352,6 +354,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
         sqlTable,
         actions: {
           viewJson: () => setJsonView({ row, col: columns[col].name }),
+          followRef: follow?.has(columns[col].name) ? { label: follow.label(columns[col].name), run: () => follow.go(row, columns[col].name) } : undefined,
           editInModal: () => setModal({ row, col }),
           setNull,
           quickFilter: onQuickFilter,
@@ -534,7 +537,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                       key={cell.id}
                       id={cellId(v.index, colIndex)}
                       role="gridcell"
-                      className={"cell" + (k.right ? " right" : "") + (changed && st.highlightEdited ? " cell-changed" : "") + (pinned.has(cell.column.id) ? " pinned" : "") + (active?.row === v.index && active.col === colIndex ? " active" : "") + (inRange(v.index, colIndex) ? " in-range" : "")}
+                      className={"cell" + (k.right ? " right" : "") + (changed && st.highlightEdited ? " cell-changed" : "") + (pinned.has(cell.column.id) ? " pinned" : "") + (active?.row === v.index && active.col === colIndex ? " active" : "") + (inRange(v.index, colIndex) ? " in-range" : "") + (follow?.has(cell.column.id) && value !== null && value !== undefined ? " fk-cell" : "")}
                       style={{ width, ...pinStyle(cell.column.id), color: value === null || value === undefined ? undefined : cellColor(m.kind, m.info) }}
                       onMouseDown={
                         edit
@@ -559,7 +562,12 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                         // Their rows are picked too, so the trash icon marks them for deletion.
                         edit.onSelect({ from: d.r, to: v.index });
                       }}
-                      onClick={() => {
+                      onClick={(e) => {
+                        if ((e.metaKey || e.ctrlKey) && follow?.has(cell.column.id) && value !== null && value !== undefined) {
+                          e.preventDefault();
+                          follow.go(v.index, cell.column.id);
+                          return;
+                        }
                         setActive({ row: v.index, col: colIndex });
                         onSelectColumn(m.info);
                         // A click inside a selected block keeps it; anywhere else lets go of it.
@@ -568,7 +576,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                       }}
                       onDoubleClick={st.doubleClickEdit && edit && state !== "deleted" ? () => startEdit(v.index, colIndex) : undefined}
                       onContextMenu={(e) => openMenu(e, v.index, colIndex)}
-                      title={value === null ? "NULL" : value === undefined ? "Uses the column's default" : String(value)}
+                      title={value === null ? "NULL" : value === undefined ? "Uses the column's default" : String(value) + (follow?.has(cell.column.id) ? "\n⌘-click to open the referenced row" : "")}
                     >
                       {value === null ? <span className="null">{nullText}</span> : value === undefined ? <span className="null">DEFAULT</span> : cellText(value, m.kind, m.info, st)}
                     </div>
