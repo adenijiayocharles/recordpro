@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseConnectionUrl } from "@/lib/app/connectionUrl";
+import { PASSWORD_MASK, buildConnectionUrl, parseConnectionUrl } from "@/lib/app/connectionUrl";
+import { blankConfig } from "@/lib/api";
 
 const ok = (s: string) => {
   const r = parseConnectionUrl(s);
@@ -44,5 +45,26 @@ describe("parseConnectionUrl", () => {
     expect(bad("postgres://u:p@h:99999/db")).toContain("port");
     expect(bad("postgres://u:p@h/db name")).toContain("does not look");
     expect(bad("postgres://u:p@/db")).toBeTruthy();
+  });
+});
+
+describe("buildConnectionUrl", () => {
+  const cfg = (driver: "postgres" | "mysql" | "mongodb" | "redis" | "sqlite", over: object = {}) => ({ ...blankConfig(driver), host: "db.example.com", port: 5432, user: "app", database: "d b", ...over });
+  it("writes a URL that reads back to the same settings", () => {
+    const c = cfg("postgres", { ssl: { enabled: true, mode: "require", ca_cert: null, client_cert: null, client_key: null } });
+    const url = buildConnectionUrl(c, "p@ss/w")!;
+    expect(url).toBe("postgresql://app:p%40ss%2Fw@db.example.com:5432/d%20b?sslmode=require");
+    expect(ok(url)).toMatchObject({ host: "db.example.com", port: 5432, user: "app", password: "p@ss/w", database: "d b", ssl: "require" });
+  });
+  it("shows the mask for a hidden password, and none when there is no password", () => {
+    expect(buildConnectionUrl(cfg("postgres"), PASSWORD_MASK)).toContain(`app:${PASSWORD_MASK}@`);
+    expect(buildConnectionUrl(cfg("postgres"), "")).toContain("://app@db.example.com");
+    expect(ok(buildConnectionUrl(cfg("postgres"), PASSWORD_MASK)!).password).toBe(PASSWORD_MASK);
+  });
+  it("uses each database's own SSL words, and none for SQLite", () => {
+    const on = { ssl: { enabled: true, mode: "verify-full", ca_cert: null, client_cert: null, client_key: null } };
+    expect(buildConnectionUrl(cfg("mysql", on), "")).toContain("ssl-mode=VERIFY_IDENTITY");
+    expect(buildConnectionUrl(cfg("redis", on), "")).toMatch(/^rediss:/);
+    expect(buildConnectionUrl(cfg("sqlite"), "")).toBeNull();
   });
 });

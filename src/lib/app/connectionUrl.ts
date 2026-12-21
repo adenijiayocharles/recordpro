@@ -1,4 +1,4 @@
-import type { Driver, SslMode } from "@/lib/api";
+import type { ConnectionConfig, Driver, SslMode } from "@/lib/api";
 
 /** What a connection URL says, ready to put in the connect dialog. The password is kept apart: it goes to the Keychain, never into the saved settings. */
 export interface ParsedUrl {
@@ -84,4 +84,37 @@ export function parseConnectionUrl(input: string): UrlResult {
       authSource: known.driver === "mongodb" ? q.get("authSource") : null,
     },
   };
+}
+
+/** Stands in for a password in a URL that is shown; a URL read back with it keeps the password it already has. */
+export const PASSWORD_MASK = "••••";
+
+const SCHEME: Record<ParsedUrl["driver"], string> = { postgres: "postgresql", mysql: "mysql", mongodb: "mongodb", redis: "redis" };
+const SSL_VALUE: Record<SslMode, { pg: string; mysql: string }> = {
+  disable: { pg: "disable", mysql: "DISABLED" },
+  prefer: { pg: "prefer", mysql: "PREFERRED" },
+  require: { pg: "require", mysql: "REQUIRED" },
+  "verify-ca": { pg: "verify-ca", mysql: "VERIFY_CA" },
+  "verify-full": { pg: "verify-full", mysql: "VERIFY_IDENTITY" },
+};
+
+/**
+ * The connection URL for a form's settings, so it can be shown, copied and edited. `password` is
+ * what to put in it: the typed password, the mask, or empty for none. Null for a SQLite file.
+ */
+export function buildConnectionUrl(c: Pick<ConnectionConfig, "driver" | "host" | "port" | "user" | "database" | "ssl" | "advanced">, password: string): string | null {
+  if (c.driver === "sqlite") return null;
+  const enc = encodeURIComponent;
+  const host = c.host.includes(":") && !c.host.startsWith("[") ? `[${c.host}]` : c.host;
+  const auth = c.user || password ? `${enc(c.user)}${password ? ":" + (password === PASSWORD_MASK ? password : enc(password)) : ""}@` : "";
+  const query: string[] = [];
+  const mode = c.ssl.enabled ? c.ssl.mode : null;
+  if (c.driver === "postgres" && mode) query.push(`sslmode=${SSL_VALUE[mode].pg}`);
+  if (c.driver === "mysql" && mode) query.push(`ssl-mode=${SSL_VALUE[mode].mysql}`);
+  if (c.driver === "mongodb") {
+    if (mode && mode !== "disable") query.push("tls=true");
+    if (c.advanced.auth_source) query.push(`authSource=${enc(c.advanced.auth_source)}`);
+  }
+  const scheme = c.driver === "redis" && mode && mode !== "disable" ? "rediss" : SCHEME[c.driver];
+  return `${scheme}://${auth}${host}:${c.port}${c.database ? "/" + enc(c.database) : ""}${query.length ? "?" + query.join("&") : ""}`;
 }

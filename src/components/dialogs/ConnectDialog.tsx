@@ -14,7 +14,7 @@ import {
 import { DRIVER_LABEL } from "@/lib/types";
 import { Button } from "@/components/common/ui";
 import { AdvancedTab } from "@/components/dialogs/connect/AdvancedTab";
-import { parseConnectionUrl } from "@/lib/app/connectionUrl";
+import { PASSWORD_MASK, parseConnectionUrl } from "@/lib/app/connectionUrl";
 import { GeneralTab } from "@/components/dialogs/connect/GeneralTab";
 import { SshTab } from "@/components/dialogs/connect/SshTab";
 import { SslTab } from "@/components/dialogs/connect/SslTab";
@@ -125,8 +125,11 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
       ssl: v.ssl ? { ...base.ssl, enabled: v.ssl !== "disable", mode: v.ssl } : base.ssl,
       advanced: v.authSource ? { ...base.advanced, auth_source: v.authSource } : base.advanced,
     });
-    setPassword(v.password);
-    setRemovePassword(false);
+    // A URL read back from the box carries the mask for a password that was not shown: keep the real one.
+    if (v.password !== PASSWORD_MASK) {
+      setPassword(v.password);
+      setRemovePassword(false);
+    }
     setTab("general");
     setTest({ state: "idle" });
     return null;

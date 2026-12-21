@@ -60,7 +60,7 @@ describe("ConnectDialog", () => {
     expect(screen.getByRole("checkbox", { name: /I accept this risk/ })).toBeTruthy();
   });
 
-  it("fills the form from a pasted connection URL, then clears the box so the password is not left on screen", async () => {
+  it("fills the form from a pasted connection URL, then keeps showing it with the password hidden until asked", async () => {
     render(<ConnectDialog editing={null} connected={false} onClose={noop} onSave={saveStub} />);
     const box = screen.getByLabelText("Connection URL") as HTMLInputElement;
     await userEvent.click(box);
@@ -70,12 +70,26 @@ describe("ConnectDialog", () => {
     expect((screen.getByLabelText("User") as HTMLInputElement).value).toBe("avn");
     expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe("p@ss");
     expect((screen.getByLabelText("Database") as HTMLInputElement).value).toBe("defaultdb");
-    expect(box.value).toBe("");
+    expect(box.value).toBe("postgresql://avn:••••@db.example.com:22238/defaultdb?sslmode=require");
+    await userEvent.click(screen.getByRole("button", { name: "Show password" }));
+    expect(box.value).toContain("avn:p%40ss@");
+  });
+
+  it("keeps the real password when the URL shown is edited", async () => {
+    render(<ConnectDialog editing={null} connected={false} onClose={noop} onSave={saveStub} />);
+    const box = screen.getByLabelText("Connection URL") as HTMLInputElement;
+    await userEvent.click(box);
+    await userEvent.paste("postgres://avn:secret@db.example.com:5432/d");
+    await userEvent.clear(box);
+    await userEvent.type(box, "postgresql://avn:••••@other.example.com:5432/d{Enter}");
+    expect((screen.getByLabelText("Host") as HTMLInputElement).value).toBe("other.example.com");
+    expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe("secret");
   });
 
   it("says why a URL cannot be used, and keeps the text", async () => {
     render(<ConnectDialog editing={null} connected={false} onClose={noop} onSave={saveStub} />);
     const box = screen.getByLabelText("Connection URL") as HTMLInputElement;
+    await userEvent.clear(box);
     await userEvent.type(box, "ftp://u:p@h/db{Enter}");
     expect(screen.getByRole("alert").textContent).toContain("not a supported database");
     expect(box.value).toContain("ftp://");

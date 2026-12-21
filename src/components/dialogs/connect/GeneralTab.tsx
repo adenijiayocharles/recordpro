@@ -1,13 +1,10 @@
 import { useState } from "react";
 import type { ConnectionConfig } from "@/lib/api";
 import { Button, TextInput } from "@/components/common/ui";
+import { PASSWORD_MASK, buildConnectionUrl } from "@/lib/app/connectionUrl";
+import { copyText } from "@/lib/app/clipboard";
+import { useFlash } from "@/lib/hooks/useFlash";
 import { SecretField, browseFile, num, type SecretState } from "@/components/dialogs/connect/fields";
-
-function urlPreview(c: ConnectionConfig): string {
-  if (c.driver === "sqlite") return `sqlite://${c.file ?? ""}`;
-  const scheme = c.driver === "postgres" ? "postgresql" : c.driver;
-  return `${scheme}://${c.user ? c.user + "@" : ""}${c.host}:${c.port}${c.database ? "/" + c.database : ""}`;
-}
 
 interface Props {
   cfg: ConnectionConfig;
@@ -28,13 +25,18 @@ interface Props {
 
 /** General: the name, where the database is, and who connects to it. */
 export function GeneralTab({ cfg, patch, patchAdv, nameRef, onNameTyped, changeFile, onUrl, secret, onEdit, unprotected }: Props) {
-  const [url, setUrl] = useState("");
+  // `draft` is text being typed into the URL box; otherwise the box shows the form's own URL.
+  const [draft, setDraft] = useState<string | null>(null);
   const [urlProblem, setUrlProblem] = useState<string | null>(null);
-  // The URL holds the password, so it is cleared as soon as it has filled the form.
-  const fillFromUrl = (text: string) => {
+  const [reveal, setReveal] = useState(false);
+  const [copied, flashCopied] = useFlash<boolean>();
+  const typed = secret.value !== "";
+  const shownPassword = typed ? (reveal ? secret.value : PASSWORD_MASK) : secret.stored && !secret.removed ? PASSWORD_MASK : "";
+  const formUrl = buildConnectionUrl(cfg, shownPassword) ?? "";
+  const applyDraft = (text: string) => {
     const problem = onUrl(text);
     setUrlProblem(problem);
-    setUrl(problem ? text : "");
+    setDraft(problem ? text : null);
   };
   const server = cfg.driver !== "sqlite";
   const mongo = cfg.driver === "mongodb";
@@ -90,30 +92,37 @@ export function GeneralTab({ cfg, patch, patchAdv, nameRef, onNameTyped, changeF
                   id="conn-url"
                   type="text"
                   className="mono"
-                  value={url}
+                  value={draft ?? formUrl}
                   spellCheck={false}
                   autoComplete="off"
                   placeholder="Paste postgres://user:password@host:5432/db?sslmode=require"
                   aria-invalid={urlProblem ? true : undefined}
                   onChange={(e) => {
-                    setUrl(e.target.value);
+                    setDraft(e.target.value);
                     setUrlProblem(null);
                   }}
                   onPaste={(e) => {
                     const text = e.clipboardData.getData("text");
                     if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(text.trim())) return;
                     e.preventDefault();
-                    fillFromUrl(text);
+                    applyDraft(text);
                   }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
-                      fillFromUrl(url);
+                      if (draft !== null) applyDraft(draft);
                     }
                   }}
+                  onBlur={() => {
+                    if (draft !== null && draft.trim() && draft !== formUrl) applyDraft(draft);
+                    else if (draft !== null && !urlProblem) setDraft(null);
+                  }}
                 />
-                <Button type="button" disabled={!url.trim()} onClick={() => fillFromUrl(url)}>
-                  Fill in
+                <Button type="button" disabled={!typed} title={typed ? undefined : "The password is hidden: it is saved in the Keychain, or not set"} onClick={() => setReveal((r) => !r)}>
+                  {reveal ? "Hide password" : "Show password"}
+                </Button>
+                <Button type="button" onClick={() => void copyText(draft ?? formUrl).then((ok) => flashCopied(ok))}>
+                  {copied ? "Copied" : "Copy"}
                 </Button>
               </div>
               {urlProblem && (
@@ -183,11 +192,6 @@ export function GeneralTab({ cfg, patch, patchAdv, nameRef, onNameTyped, changeF
             </label>
           </div>
         )}
-
-        <div className="url-preview">
-          <span className="muted-3">URL</span>
-          <span className="url-text">{urlPreview(cfg)}</span>
-        </div>
     </>
   );
 }
