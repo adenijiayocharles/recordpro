@@ -1960,7 +1960,8 @@ table.st td.from { color: var(--k-7aa2f7); }
 .st-yes { color: var(--k-6ee7a0); }
 .st-yes svg { vertical-align: -2px; }
 .st-neutral { color: var(--k-c4c9d2); } .st-str { color: var(--k-9ece6a); } .st-num { color: var(--k-ff9e64); } .st-call { color: var(--k-7dcfff); }
-.st-badge { display: inline-block; margin-right: 4px; padding: 1px 6px; border: 1px solid var(--line-2); border-radius: 4px; color: var(--k-c4c9d2); font-size: 11px; }
+.st-keys { display: flex; flex-wrap: nowrap; gap: 4px; }
+.st-badge { display: inline-block; white-space: nowrap; flex: none; padding: 1px 6px; border: 1px solid var(--line-2); border-radius: 4px; color: var(--k-c4c9d2); font-size: 11px; }
 .st-badge.pk { border-color: var(--k-5a4a2a); color: var(--k-e0af68); }
 .st-empty { margin: 0; color: var(--text-3); }
 .st-aside { flex: 1 1 320px; max-width: 420px; box-sizing: border-box; border-left: 1px solid var(--line); background: var(--panel-2); padding: 18px 20px; display: flex; flex-direction: column; gap: 16px; }

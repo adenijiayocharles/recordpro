@@ -113,8 +113,8 @@ export function StructureView({ table, detail, error, pending, pendingSql, pendi
                 <th scope="col" style={{ width: "12%" }}>Type</th>
                 <th scope="col" className="c" style={{ width: "7%" }}>Not null</th>
                 <th scope="col" style={{ width: "17%" }}>Default</th>
-                <th scope="col" style={{ width: "9%" }}>Key</th>
-                <th scope="col" style={{ width: "30%" }}>Comment</th>
+                <th scope="col" style={{ width: "13%" }}>Key</th>
+                <th scope="col" style={{ width: "26%" }}>Comment</th>
               </tr>
             </thead>
             <tbody>
@@ -138,9 +138,11 @@ export function StructureView({ table, detail, error, pending, pendingSql, pendi
                       <DefaultCell value={c.default} generated={c.generated} />
                     </td>
                     <td>
-                      {c.keys.map((key) => (
-                        <Badge key={key} k={key} />
-                      ))}
+                      <div className="st-keys">
+                        {c.keys.map((key) => (
+                          <Badge key={key} k={key} />
+                        ))}
+                      </div>
                     </td>
                     <td className="st-comment">
                       {c.comment}
