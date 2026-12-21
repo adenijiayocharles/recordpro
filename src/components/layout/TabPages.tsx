@@ -35,6 +35,7 @@ interface Props {
   importTick: number;
   onStatus: (s: Status) => void;
   onTableView: (key: string, view: TableViewMode) => void;
+  onOpenTable: (conn: Conn, schema: string, table: string, view: TableViewMode, filter?: string) => void;
   onOpenConsole: (conn: Conn, sql: string, run: boolean) => void;
   onOpenHistory: () => void;
   onOpenFromHistory: (entry: HistoryEntry, run: boolean) => void;
@@ -45,7 +46,7 @@ interface Props {
 }
 
 /** Every open tab's page, shown or hidden. */
-export function TabPages({ tabs, activeKey, conns, sqlConns, importTick, onStatus, onTableView, onOpenConsole, onOpenHistory, onOpenFromHistory, onRefresh, onTxn, registerRun }: Props) {
+export function TabPages({ tabs, activeKey, conns, sqlConns, importTick, onStatus, onTableView, onOpenTable, onOpenConsole, onOpenHistory, onOpenFromHistory, onRefresh, onTxn, registerRun }: Props) {
   return (
     <>
       {tabs.map((t) => {
@@ -99,6 +100,8 @@ export function TabPages({ tabs, activeKey, conns, sqlConns, importTick, onStatu
                   onOpenInEditor={(sql) => onOpenConsole(conn, sql, false)}
                   onSchemaChanged={() => onRefresh(conn)}
                   externalReload={importTick}
+                  openFilter={t.filter}
+                  onOpenReference={(schema, tbl, filter) => onOpenTable(conn, schema, tbl, "data", filter)}
                 />
               ) : (
                 <div className="main-empty">

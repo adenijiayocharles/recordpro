@@ -39,6 +39,19 @@ describe("cell menu", () => {
     ]);
   });
 
+  it("offers Go to the referenced row on a foreign key cell that has a value", () => {
+    const run = vi.fn();
+    const base = ctx().actions;
+    const menu = buildCellMenu(ctx({ actions: { ...base, followRef: { label: "Go to customers", run } } }));
+    expect(labels(menu)[0]).toBe("Go to customers");
+    const first = menu[0];
+    if (!("label" in first) || !first.onSelect) throw new Error("expected an item");
+    first.onSelect();
+    expect(run).toHaveBeenCalledTimes(1);
+    // A NULL value points at nothing.
+    expect(labels(buildCellMenu(ctx({ col: 2, row: 1, actions: { ...base, followRef: { label: "Go to customers", run } } })))[0]).not.toBe("Go to customers");
+  });
+
   it("shows View as JSON on json columns and on text that is JSON", () => {
     expect(labels(buildCellMenu(ctx({ col: 2 })))[0]).toBe("View as JSON");
     expect(labels(buildCellMenu(ctx({ col: 1, valueAt: () => '{"x": [1]}' })))[0]).toBe("View as JSON");

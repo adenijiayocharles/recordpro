@@ -18,6 +18,7 @@ export function useTabs(onActiveChanged: () => void) {
   const [pendingClose, setPendingClose] = useState<{ keys: string[]; keep?: string } | null>(null);
   const consoles = useRef(0);
   const compares = useRef(0);
+  const filters = useRef(0);
 
   const activeTab = tabs.find((t) => t.key === activeKey) ?? null;
 
@@ -28,11 +29,13 @@ export function useTabs(onActiveChanged: () => void) {
 
   const setTableView = (key: string, view: TableViewMode) => setTabs((ts) => ts.map((t) => (t.kind === "table" && t.key === key ? { ...t, view } : t)));
 
-  const openTable = (conn: Conn, schema: string, table: string, view: TableViewMode = "data") => {
+  /** `filter` is a WHERE condition to show only some rows, as when a foreign key is followed. */
+  const openTable = (conn: Conn, schema: string, table: string, view: TableViewMode = "data", filter?: string) => {
     const key = `${conn.id}/${schema}/${table}`;
+    const asked = filter === undefined ? undefined : { text: filter, seq: ++filters.current };
     // An open tab switches to the view asked for rather than opening a second one.
-    setTableView(key, view);
-    openTab({ key, kind: "table", connId: conn.id, schema, table, title: table, view });
+    setTabs((ts) => ts.map((t) => (t.kind === "table" && t.key === key ? { ...t, view, ...(asked ? { filter: asked } : {}) } : t)));
+    openTab({ key, kind: "table", connId: conn.id, schema, table, title: table, view, filter: asked });
   };
 
   const openDiagram = (conn: Conn, schema: string, focus?: string) => {
