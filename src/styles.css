@@ -1561,9 +1561,9 @@ button.seg:hover:not(.active) {
   overflow: hidden;
 }
 /* CodeMirror's own list rules are more specific than the editors' themes (padding 0 on the list, 1px 3px on the rows), so the spacing is set here with !important.
-   The space is on the tooltip, not the list: the list scrolls the selected row to its top edge, which would scroll list padding out of sight. */
-.cm-tooltip.cm-tooltip-autocomplete { padding: 4px !important; box-sizing: border-box; }
-.cm-tooltip.cm-tooltip-autocomplete > ul { padding: 0 !important; }
+   The top space is a transparent border on the list, which stays put when the list scrolls (padding would scroll away, as the list brings the selected row to its top edge). */
+.cm-tooltip.cm-tooltip-autocomplete { padding: 0 4px 4px !important; box-sizing: border-box; }
+.cm-tooltip.cm-tooltip-autocomplete > ul { padding: 0 !important; margin: 0 !important; border-top: 6px solid transparent !important; box-sizing: border-box; }
 .cm-tooltip.cm-tooltip-autocomplete > ul > li { padding: 0 6px !important; border-radius: 4px; }
 
 /* History */
