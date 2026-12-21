@@ -475,6 +475,7 @@ export default function App() {
             importTick={importTick}
             onStatus={setStatus}
             onTableView={setTableView}
+            onOpenTable={openTable}
             onOpenConsole={openConsole}
             onOpenHistory={openHistory}
             onOpenFromHistory={openFromHistory}

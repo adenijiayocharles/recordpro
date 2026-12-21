@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatCount } from "@/lib/grid/format";
 import { DataGrid, type GridEdit } from "@/components/table/DataGrid";
 import { Icon, PATHS } from "@/components/common/Icon";
-import { api, errorMessage, type Cell, type ColumnInfo, type Change, type RowEdit, type TableInfo, type Value } from "@/lib/api";
+import { api, errorMessage, type Cell, type ColumnInfo, type Change, type ForeignKey, type RowEdit, type TableInfo, type Value } from "@/lib/api";
 import { addInsert, addInsertValues, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, setDeleted, summarizeEdit } from "@/lib/db/edits";
 import { badge as changeBadge, summarize as summarizeChange } from "@/lib/db/changes";
 import { describeColumn } from "@/lib/grid/columnKind";
@@ -21,6 +21,7 @@ import { formatOrderBy } from "@/lib/db/orderBy";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { getSettings } from "@/lib/app/settings";
 import { joinFilter } from "@/lib/db/quickFilter";
+import { referenceFilter } from "@/lib/db/followRef";
 import { qualifiedName } from "@/lib/db/sql";
 import { copyText } from "@/lib/app/clipboard";
 import { useFlash } from "@/lib/hooks/useFlash";
@@ -43,15 +44,28 @@ interface Props {
   onSchemaChanged: () => void;
   /** Changes when rows were added from outside (an import): reload them. */
   externalReload: number;
+  /** Open a table's data with a WHERE condition: how a foreign key leads to the row it points at. */
+  onOpenReference: (schema: string, table: string, filter: string) => void;
+  /** A condition another screen asks for (a followed foreign key); applied each time `seq` changes. */
+  openFilter?: { text: string; seq: number };
 }
 
-export function TableView({ conn, schema, table, active, onStatus, view, onView, onOpenInEditor, onSchemaChanged, externalReload }: Props) {
+export function TableView({ conn, schema, table, active, onStatus, view, onView, onOpenInEditor, onSchemaChanged, externalReload, onOpenReference, openFilter }: Props) {
   const [picked, setPicked] = useState<{ from: number; to: number } | null>(null);
   const {
     sort, setSort, pageIndex, setPageIndex, page, error, setError, loading, filter, filterDraft, setFilterDraft, filterError,
     orderDraft, setOrderDraft, orderError, applyFilter, run, cycleSort, reloads, reload, offset, total, shown, from, to, lastPage,
   } = useTablePage({ conn, schema, table, view, externalReload, onFilterApplied: () => setPicked(null) });
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
+  // A followed foreign key asks this table to show one row: apply its condition once per request.
+  const askedSeq = useRef(0);
+  useEffect(() => {
+    if (!openFilter || openFilter.seq === askedSeq.current) return;
+    askedSeq.current = openFilter.seq;
+    applyFilter(openFilter.text);
+    // applyFilter changes every render; the request is what matters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openFilter?.seq]);
   const [ddl, setDdl] = useState<string | null>(null);
   const [copied, flashCopy] = useFlash<"Copied" | "Copy failed">();
   // Why the keys could not be read, shown instead of a loading message that would never end.
@@ -181,6 +195,32 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
     // deleteRows is defined below and only reads state through its own closure.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canEditRows, rowEdits, loaded, inserts, keyAt, picked, table.columns, pkColumns, detail]);
+
+  // Foreign keys of this table whose target is in the explorer, by the columns they start from.
+  const follow = useMemo(() => {
+    const byColumn = new Map<string, ForeignKey>();
+    for (const fk of detail?.foreign_keys ?? []) {
+      const target = conn.schema.schemas.find((s) => s.name === fk.to_schema)?.tables.find((t) => t.name === fk.to_table);
+      if (target) for (const c of fk.from_columns) byColumn.set(c, fk);
+    }
+    if (byColumn.size === 0) return undefined;
+    return {
+      has: (column: string) => byColumn.has(column),
+      label: (column: string) => `Go to ${byColumn.get(column)?.to_table ?? "referenced row"}`,
+      go: (row: number, column: string) => {
+        const fk = byColumn.get(column);
+        if (!fk) return;
+        const target = conn.schema.schemas.find((s) => s.name === fk.to_schema)?.tables.find((t) => t.name === fk.to_table);
+        const values = fk.from_columns.map((c) => {
+          const i = table.columns.findIndex((x) => x.name === c);
+          const raw = gridRows[row]?.[i] ?? null;
+          return gridEdit ? gridEdit.valueAt(row, c, raw) : raw;
+        });
+        const where = target && referenceFilter(conn.config.driver, fk, target.columns, values);
+        if (where) onOpenReference(fk.to_schema, fk.to_table, where);
+      },
+    };
+  }, [detail, conn.schema, conn.config, table.columns, gridRows, gridEdit, onOpenReference]);
 
   // The system dialog asks about replacing a file, so a chosen path may be overwritten.
   const saveDdl = async () => {
@@ -389,6 +429,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
               driver={conn.config.driver}
               sqlTable={qualifiedName(conn.config.driver, schema, table.name)}
               onQuickFilter={(_, condition) => applyFilter(joinFilter(filter, condition))}
+              follow={follow}
               resetKey={`${conn.id}/${schema}/${table.name}/${offset}/${sort?.column}/${sort?.dir}`}
             />
           )}

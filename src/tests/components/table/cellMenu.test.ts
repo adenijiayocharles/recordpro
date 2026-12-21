@@ -33,10 +33,23 @@ const labels = (items: ReturnType<typeof buildCellMenu>) => items.map((i) => ("s
 describe("cell menu", () => {
   it("offers the whole set in an editable table", () => {
     expect(labels(buildCellMenu(ctx()))).toEqual([
-      "Edit in modal", "Set as NULL", "-", "Quick filter", "-",
+      "Expanded edit", "Set as NULL", "-", "Quick filter", "-",
       "Copy", "Copy column name", "Copy row as TSV for Excel", "Copy row as JSON", "Copy row as Markdown", "Copy row as SQL", "Copy for IN statement", "-",
       "Paste", "Paste as new rows", "-", "Add row", "Clone row", "Delete row",
     ]);
+  });
+
+  it("offers Go to the referenced row on a foreign key cell that has a value", () => {
+    const run = vi.fn();
+    const base = ctx().actions;
+    const menu = buildCellMenu(ctx({ actions: { ...base, followRef: { label: "Go to customers", run } } }));
+    expect(labels(menu)[0]).toBe("Go to customers");
+    const first = menu[0];
+    if (!("label" in first) || !first.onSelect) throw new Error("expected an item");
+    first.onSelect();
+    expect(run).toHaveBeenCalledTimes(1);
+    // A NULL value points at nothing.
+    expect(labels(buildCellMenu(ctx({ col: 2, row: 1, actions: { ...base, followRef: { label: "Go to customers", run } } })))[0]).not.toBe("Go to customers");
   });
 
   it("shows View as JSON on json columns and on text that is JSON", () => {

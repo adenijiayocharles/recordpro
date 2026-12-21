@@ -31,6 +31,8 @@ export interface CellMenuContext {
   sqlTable?: string;
   actions: {
     viewJson: () => void;
+    /** Open the row this cell's foreign key points at; absent for a column that is not one. */
+    followRef?: { label: string; run: () => void };
     editInModal: () => void;
     setNull: (cells: Rect) => void;
     quickFilter?: (column: ColumnInfo, condition: string) => void;
@@ -142,8 +144,9 @@ export function buildCellMenu(ctx: CellMenuContext): MenuItem[] {
 
   const top: MenuItem[] = [];
   if (isJsonColumn(column) || looksLikeJson(value)) top.push({ label: "View as JSON", onSelect: actions.viewJson });
+  if (actions.followRef && value !== null && value !== undefined) top.push({ label: actions.followRef.label, shortcut: "⌘-click", onSelect: actions.followRef.run });
   if (ctx.editable) {
-    top.push({ label: "Edit in modal", shortcut: "⇧↵", disabled: !live, hint: live ? undefined : "This row is marked for deletion", onSelect: actions.editInModal });
+    top.push({ label: "Expanded edit", shortcut: "⇧↵", disabled: !live, hint: live ? undefined : "This row is marked for deletion", onSelect: actions.editInModal });
     top.push({
       label: "Set as NULL",
       disabled: !live || column.not_null,
