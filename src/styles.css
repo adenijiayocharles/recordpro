@@ -1935,8 +1935,8 @@ table.pt .bar div { height: 8px; border-radius: 4px; }
 
 /* Structure, as in the design's Table structure screen */
 .st-layout { flex: 1; min-height: 0; display: flex; flex-wrap: wrap; overflow: auto; }
-.st-main { flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; gap: 22px; padding: 18px 20px 24px; box-sizing: border-box; }
-.st-section { display: flex; flex-direction: column; gap: 8px; }
+.st-main { flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; gap: 28px; padding: 18px 20px 28px; box-sizing: border-box; }
+.st-section { flex: none; display: flex; flex-direction: column; gap: 8px; }
 .st-sh { display: flex; align-items: baseline; gap: 8px; }
 .st-sh h2 { margin: 0; font-size: 13px; font-weight: 600; }
 .st-sh span { color: var(--text-3); font-size: 12px; }
@@ -1960,7 +1960,8 @@ table.st td.from { color: var(--k-7aa2f7); }
 .st-yes { color: var(--k-6ee7a0); }
 .st-yes svg { vertical-align: -2px; }
 .st-neutral { color: var(--k-c4c9d2); } .st-str { color: var(--k-9ece6a); } .st-num { color: var(--k-ff9e64); } .st-call { color: var(--k-7dcfff); }
-.st-badge { display: inline-block; margin-right: 4px; padding: 1px 6px; border: 1px solid var(--line-2); border-radius: 4px; color: var(--k-c4c9d2); font-size: 11px; }
+.st-keys { display: flex; flex-wrap: nowrap; gap: 4px; }
+.st-badge { display: inline-block; white-space: nowrap; flex: none; padding: 1px 6px; border: 1px solid var(--line-2); border-radius: 4px; color: var(--k-c4c9d2); font-size: 11px; }
 .st-badge.pk { border-color: var(--k-5a4a2a); color: var(--k-e0af68); }
 .st-empty { margin: 0; color: var(--text-3); }
 .st-aside { flex: 1 1 320px; max-width: 420px; box-sizing: border-box; border-left: 1px solid var(--line); background: var(--panel-2); padding: 18px 20px; display: flex; flex-direction: column; gap: 16px; }
@@ -2038,8 +2039,10 @@ tr.st-new td.name { color: #fff; }
 tr.st-drop { background: var(--k-2a1519); }
 tr.st-drop td, tr.st-drop th { text-decoration: line-through; color: var(--k-9a6a73); }
 .st-renamed { color: var(--k-f5c46b); font-weight: 600; }
-.st-actions { float: right; display: none; gap: 4px; }
-tr.st-row:hover .st-actions { display: inline-flex; }
+/* Over the end of the cell on an opaque chip, so a long comment never hides or wraps around the buttons. */
+table.st td.st-comment { position: relative; padding-right: 8px; }
+.st-actions { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: none; gap: 4px; padding: 3px; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 6px; box-shadow: 0 2px 8px color-mix(in srgb, black 40%, transparent); }
+tr.st-row:hover .st-actions, tr.st-row:focus-within .st-actions { display: inline-flex; }
 .st-actions button { background: var(--k-1d212a); border: 1px solid var(--line-2); color: var(--text-2); border-radius: 4px; font-size: 11px; padding: 1px 7px; cursor: pointer; }
 .st-actions button:hover { color: var(--text); border-color: var(--accent); }
 .st-actions button.danger:hover { color: var(--k-f7a1ae); border-color: var(--k-5a2a33); }
