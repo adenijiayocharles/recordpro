@@ -265,23 +265,21 @@ pub async fn run(
     run_on(&mut conn, sql, fetch_size).await
 }
 
-/// Ask SQLite whether it can parse one statement without running it: EXPLAIN
-/// compiles the statement and only describes it. Only syntax errors come back.
+/// Ask SQLite whether it can parse one statement, without running it: the
+/// statement is only compiled (prepared), never stepped. Only syntax errors come back.
 pub async fn check(pool: &SqlitePool, sql: &str) -> Option<QueryError> {
     let body = sql.trim_end().trim_end_matches(';');
     if body.trim().is_empty() {
         return None;
     }
     let mut conn = pool.acquire().await.ok()?;
-    let err = run_on(&mut conn, &format!("EXPLAIN {body}"), 1)
+    let err = (&mut *conn)
+        .prepare(AssertSqlSafe(body.to_string()).into_sql_str())
         .await
         .err()?;
+    let err = to_query_error(err, body);
     let syntax = err.message.contains("syntax error") || err.message.contains("incomplete input");
-    // Positions were found in the text after "EXPLAIN ", which is where they differ from `body`.
-    syntax.then(|| QueryError {
-        position: query_error::sqlite_position(&err.message, body),
-        ..err
-    })
+    syntax.then_some(err)
 }
 
 /// Run on one given connection, so a pinned session keeps its transaction.

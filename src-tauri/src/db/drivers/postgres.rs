@@ -391,44 +391,24 @@ pub async fn run(pool: &PgPool, sql: &str, fetch_size: usize) -> Result<QueryRes
 /// SQLSTATE for a syntax error, the only kind `check` reports.
 const SYNTAX_ERROR: &str = "42601";
 
-/// Whether PostgreSQL's PREPARE takes this statement (it takes only these).
-fn can_prepare(sql: &str) -> bool {
-    matches!(
-        crate::db::detail::leading_keyword(sql).as_str(),
-        "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "WITH" | "VALUES" | "MERGE"
-    )
-}
-
-/// Ask the server whether it can parse one statement, without running it:
-/// PREPARE parses and plans but never executes. Only syntax errors come back,
-/// because a missing table may be one the console's own session made. Uses a
-/// pool connection, so an open transaction of a console is never touched.
+/// Ask the server whether it can parse one statement, without running it.
+/// This is the protocol's Parse step, which takes exactly one statement and
+/// never executes it (two statements are refused as a syntax error), not
+/// SQL text sent to be run. Only syntax errors come back, because a missing
+/// table may be one the console's own session made. Uses a pool connection, so
+/// an open transaction of a console is never touched.
 pub async fn check(pool: &PgPool, sql: &str) -> Option<QueryError> {
-    if !can_prepare(sql) {
+    let body = sql.trim_end().trim_end_matches(';');
+    if body.trim().is_empty() {
         return None;
     }
-    let prefix = "PREPARE rp_check AS ";
-    let text = format!("{prefix}{}", sql.trim_end().trim_end_matches(';'));
     let mut conn = pool.acquire().await.ok()?;
-    match sqlx::raw_sql(AssertSqlSafe(text.clone()))
-        .execute(&mut *conn)
+    let err = (&mut *conn)
+        .prepare(AssertSqlSafe(body.to_string()).into_sql_str())
         .await
-    {
-        Ok(_) => {
-            let _ = sqlx::raw_sql("DEALLOCATE rp_check").execute(&mut *conn).await;
-            None
-        }
-        Err(e) => {
-            let mut err = to_query_error(e, &text);
-            if err.code.as_deref() != Some(SYNTAX_ERROR) {
-                return None;
-            }
-            err.position = err
-                .position
-                .and_then(|p| p.checked_sub(query_error::utf16_offset(&text, prefix.len())));
-            Some(err)
-        }
-    }
+        .err()?;
+    let err = to_query_error(err, body);
+    (err.code.as_deref() == Some(SYNTAX_ERROR)).then_some(err)
 }
 
 /// Run on one given connection, so a pinned session keeps its transaction and settings.

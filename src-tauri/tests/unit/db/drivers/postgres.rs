@@ -375,9 +375,17 @@ async fn live_check_finds_syntax_errors_without_running_anything() {
     assert_eq!(check(&pool, dbl).await.unwrap().position, Some(dbl.rfind("=").unwrap()));
     assert!(check(&pool, "SELECT 1;").await.is_none());
     assert!(check(&pool, "DELETE FROM rp_test.orders").await.is_none());
-    // Not a syntax error: left to the real run. DDL cannot be prepared and is skipped.
+    // Not a syntax error: left to the real run.
     assert!(check(&pool, "SELECT * FROM no_such_table").await.is_none());
-    assert!(check(&pool, "CREATE TABLE").await.is_none());
+    assert!(check(&pool, "CREATE TABLE").await.is_some());
+    assert!(check(&pool, "CREATE TABLE rp_test.x (a int)").await.is_none());
+    // A second statement is refused, never run.
+    let _ = check(&pool, "SELECT 1; CREATE TABLE rp_test.smuggled (a int)").await;
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM information_schema.tables WHERE table_name = 'smuggled'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
     // The name can be used again on the same connection.
     assert!(check(&pool, "SELECT 2").await.is_none());
 }

@@ -532,6 +532,13 @@ async fn check_reports_a_syntax_error_where_it_is_and_runs_nothing() {
         .await
         .unwrap();
     assert_eq!(n, 3);
+    // Text that smuggles in a second statement is compiled, never run.
+    let _ = check(&pool, "SELECT 1; DELETE FROM parent").await;
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM parent")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 3);
     // A missing table is not a syntax error: it may be made by the console's own session.
     assert!(check(&pool, "SELECT * FROM nope").await.is_none());
 }
