@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ForeignKey, PlanNode, TableInfo } from "@/lib/api";
-import { columnWidths, ddlHeader, edgePath, edgeRoute, pathThrough, routeAll, verticalSegments, flattenPlan, formatBytes, formatMs, layoutDiagram, missingIndexHint, tokenize } from "@/lib/db/schemaTools";
+import { flameBlocks, columnWidths, ddlHeader, edgePath, edgeRoute, pathThrough, routeAll, verticalSegments, flattenPlan, formatBytes, formatMs, layoutDiagram, missingIndexHint, tokenize } from "@/lib/db/schemaTools";
 
 const col = (name: string, pk = false, fk = false) => ({ name, data_type: "int", not_null: false, primary_key: pk, foreign_key: fk });
 const table = (name: string, cols = [col("id", true)]): TableInfo => ({ name, kind: "table", columns: cols });
@@ -275,5 +275,57 @@ describe("a dense schema", () => {
       }
     });
     expect(through).toBe(0);
+  });
+});
+
+describe("flameBlocks", () => {
+  const node = (label: string, total: number | null, children: PlanNode[] = [], self: number | null = null): PlanNode => ({
+    label,
+    detail: null,
+    est_rows: null,
+    actual_rows: null,
+    self_ms: self,
+    total_ms: total,
+    loops: null,
+    extra: [],
+    children,
+  });
+
+  it("draws nothing without timings", () => {
+    expect(flameBlocks(null)).toEqual([]);
+    expect(flameBlocks(node("Seq Scan", null))).toEqual([]);
+    expect(flameBlocks(node("Seq Scan", 0))).toEqual([]);
+  });
+
+  it("makes the root fill the width", () => {
+    const [root] = flameBlocks(node("Sort", 100));
+    expect(root).toMatchObject({ path: "0", depth: 0, x: 0, w: 1, ms: 100 });
+  });
+
+  it("puts children side by side under their parent, each as wide as its share of the root", () => {
+    const blocks = flameBlocks(node("Hash Join", 100, [node("Seq Scan a", 60), node("Seq Scan b", 30)]));
+    const a = blocks.find((b) => b.path === "0.0")!;
+    const b = blocks.find((b) => b.path === "0.1")!;
+    expect(a).toMatchObject({ depth: 1, x: 0, w: 0.6 });
+    expect(b.depth).toBe(1);
+    expect(b.x).toBeCloseTo(0.6);
+    expect(b.w).toBeCloseTo(0.3);
+  });
+
+  it("keeps children inside the parent when loops make their times add up to more", () => {
+    const blocks = flameBlocks(node("Nested Loop", 100, [node("Index Scan", 90), node("Index Scan", 90)]));
+    const kids = blocks.filter((b) => b.depth === 1);
+    expect(kids.reduce((s, k) => s + k.w, 0)).toBeCloseTo(1);
+    expect(kids[1].x + kids[1].w).toBeLessThanOrEqual(1 + 1e-9);
+  });
+
+  it("skips a child that has no time, and what is below it", () => {
+    const blocks = flameBlocks(node("Append", 50, [node("Result", null, [node("Seq Scan", 10)]), node("Seq Scan", 20)]));
+    expect(blocks.map((b) => b.path)).toEqual(["0", "0.1"]);
+  });
+
+  it("uses the same paths as the tree, so a selection means the same node", () => {
+    const plan = node("A", 10, [node("B", 6, [node("C", 3)]), node("D", 2)]);
+    expect(flameBlocks(plan).map((b) => b.path).sort()).toEqual(flattenPlan(plan).map((r) => r.path).sort());
   });
 });

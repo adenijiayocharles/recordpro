@@ -1879,6 +1879,13 @@ button.seg:hover:not(.active) {
 .plan-seg .seg:disabled { opacity: 0.55; }
 .plan-body { flex: 1; min-height: 0; display: flex; flex-wrap: wrap; overflow: auto; }
 .plan-tablewrap { flex: 999 1 560px; min-width: 0; overflow-x: auto; padding: 12px 20px; box-sizing: border-box; }
+/* Flame graph: absolutely placed blocks, one row per depth. */
+.flame { position: relative; margin: 4px 0 8px; min-width: 640px; }
+.flame-block { position: absolute; height: 24px; padding: 0 6px; border: 1px solid var(--bg); border-radius: 3px; background: var(--k-7aa2f7); color: var(--bg); font: 12px "JetBrains Mono", ui-monospace, monospace; text-align: left; overflow: hidden; white-space: nowrap; cursor: pointer; box-sizing: border-box; }
+.flame-block span { display: block; overflow: hidden; text-overflow: clip; }
+.flame-block.slow { background: var(--k-f5a524); }
+.flame-block:hover { filter: brightness(1.12); }
+.flame-block.sel, .flame-block:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
 table.pt { width: 100%; min-width: 640px; border-collapse: separate; border-spacing: 0; overflow: clip; font-size: 13px; border: 1px solid var(--line); border-radius: 8px; }
 table.pt th, table.pt td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--k-1e222a); vertical-align: middle; }
 table.pt thead th { background: var(--k-181c23); color: var(--text-3); font-weight: 500; font-size: 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
