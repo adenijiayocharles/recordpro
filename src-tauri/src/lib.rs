@@ -93,6 +93,8 @@ pub fn run() {
             commands::schema::apply_edits,
             commands::schema::edit_current_rows,
             commands::schema::preview_changes,
+            commands::schema::preview_new_table,
+            commands::schema::create_table,
             commands::schema::apply_changes,
             commands::query::run_query,
             commands::query::check_sql,
