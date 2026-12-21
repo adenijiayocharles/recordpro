@@ -253,6 +253,18 @@ impl Db {
         }
     }
 
+    /// Types this database defines beyond the built-in ones (PostgreSQL enums,
+    /// domains and extension types such as citext), as names that can be used in
+    /// a column definition as they are: `schema.name`, or just `name` in `public`.
+    /// Other databases have none to list.
+    pub async fn custom_types(&self) -> AppResult<Vec<String>> {
+        match self {
+            Db::Postgres(p) => postgres::custom_types(p).await,
+            Db::Sqlite(_) | Db::MySql(_) => Ok(Vec::new()),
+            Db::Mongo(_) | Db::Redis(_) => Err(crate::db::not_sql()),
+        }
+    }
+
     pub async fn table_ddl(
         &self,
         schema: &str,

@@ -11,6 +11,26 @@ use crate::db::TableKind;
 use crate::db::drivers::postgres::quote_ident;
 use crate::error::{AppError, AppResult};
 
+/// User-defined types, skipping any whose name would need quoting (the name
+/// goes into the column definition as plain text). Array types are left out;
+/// the dialog adds `[]` itself.
+pub async fn custom_types(pool: &PgPool) -> AppResult<Vec<String>> {
+    let rows = sqlx::query(
+        "SELECT CASE WHEN n.nspname = 'public' THEN t.typname::text ELSE n.nspname || '.' || t.typname END \
+         FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace \
+         WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') \
+           AND n.nspname NOT LIKE 'pg\\_temp\\_%' AND n.nspname NOT LIKE 'pg\\_toast\\_temp\\_%' \
+           AND t.typtype IN ('b', 'd', 'e') AND t.typcategory <> 'A' \
+           AND t.typname ~ '^[a-z_][a-z0-9_]*$' AND n.nspname ~ '^[a-z_][a-z0-9_]*$' \
+         ORDER BY 1 LIMIT 500",
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|r| Ok(r.try_get::<String, _>(0)?))
+        .collect()
+}
+
 /// Words that must stay quoted when used as names.
 const RESERVED: &[&str] = &[
     "all",
