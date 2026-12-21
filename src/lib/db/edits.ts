@@ -51,6 +51,9 @@ export const insertsOf = (edits: RowEdit[]): Insert[] => edits.filter((e): e is 
 
 export const addInsert = (edits: RowEdit[]): RowEdit[] => [...edits, { kind: "insert", values: [] }];
 
+/** A new row that already has some values. */
+export const addInsertValues = (edits: RowEdit[], values: Value[]): RowEdit[] => [...edits, { kind: "insert", values }];
+
 /** Set a cell of the `ordinal`-th new row. `undefined` puts the column back to its default. */
 export function editInsertCell(edits: RowEdit[], ordinal: number, column: string, next: string | null | undefined): RowEdit[] {
   let n = -1;

@@ -3,7 +3,7 @@ import { formatCount } from "@/lib/grid/format";
 import { DataGrid, type GridEdit } from "@/components/table/DataGrid";
 import { Icon, PATHS } from "@/components/common/Icon";
 import { api, errorMessage, type Cell, type ColumnInfo, type Change, type RowEdit, type TableInfo, type Value } from "@/lib/api";
-import { addInsert, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, setDeleted, summarizeEdit } from "@/lib/db/edits";
+import { addInsert, addInsertValues, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, setDeleted, summarizeEdit } from "@/lib/db/edits";
 import { badge as changeBadge, summarize as summarizeChange } from "@/lib/db/changes";
 import { describeColumn } from "@/lib/grid/columnKind";
 import { DdlView } from "@/components/table/DdlView";
@@ -20,6 +20,8 @@ import { DataFilterBar } from "@/components/table/DataFilterBar";
 import { formatOrderBy } from "@/lib/db/orderBy";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { getSettings } from "@/lib/app/settings";
+import { joinFilter } from "@/lib/db/quickFilter";
+import { qualifiedName } from "@/lib/db/sql";
 import { copyText } from "@/lib/app/clipboard";
 import { useFlash } from "@/lib/hooks/useFlash";
 import { useTablePage } from "@/lib/hooks/useTablePage";
@@ -58,6 +60,8 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   // Pending row edits, from the data grid.
   const [rowEdits, setRowEdits] = useState<RowEdit[]>([]);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  // Rows waiting for the answer to "Delete this row?", when they came from the right-click menu.
+  const [toDelete, setToDelete] = useState<number[] | null>(null);
   const [edit, setEdit] = useState<{ mode: "rename" | "type"; column: string } | null>(null);
   const queue = (c: Change) => setPending((p) => [...p, c]);
   const onRowAction = (a: RowAction) => {
@@ -128,16 +132,17 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       else if (e.kind === "delete") deletes.add(keyOf(e.key));
     }
     const isNew = (row: number) => row >= loaded.length;
+    const valueAt = (row: number, column: string, raw: Cell): Cell | undefined => {
+      if (isNew(row)) {
+        const found = inserts[row - loaded.length]?.values.find((v) => v.column === column);
+        return found ? found.value : undefined;
+      }
+      const found = updates.get(keyOf(keyAt(row)))?.set.find((v) => v.column === column);
+      return found ? found.value : raw;
+    };
     return {
       loadedCount: loaded.length,
-      valueAt: (row, column, raw) => {
-        if (isNew(row)) {
-          const found = inserts[row - loaded.length]?.values.find((v) => v.column === column);
-          return found ? found.value : undefined;
-        }
-        const found = updates.get(keyOf(keyAt(row)))?.set.find((v) => v.column === column);
-        return found ? found.value : raw;
-      },
+      valueAt,
       rowState: (row) => (isNew(row) ? "new" : deletes.has(keyOf(keyAt(row))) ? "deleted" : undefined),
       isChanged: (row, column) => (isNew(row) ? !!inserts[row - loaded.length]?.values.some((v) => v.column === column) : !!updates.get(keyOf(keyAt(row)))?.set.some((v) => v.column === column)),
       commit: (row, column, text) => {
@@ -150,8 +155,32 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       },
       selection: picked,
       onSelect: setPicked,
+      addRow: () => setRowEdits((e) => addInsert(e)),
+      cloneRows: (rows) =>
+        setRowEdits((e) =>
+          rows.reduce((acc, row) => {
+            // The key and generated columns are left out, so the copy gets its own.
+            const values: Value[] = [];
+            table.columns.forEach((c, i) => {
+              if (pkColumns.includes(c.name) || detail?.columns.find((d) => d.name === c.name)?.generated) return;
+              const v = valueAt(row, c.name, loaded[row]?.[i] ?? null);
+              if (v !== undefined) values.push({ column: c.name, value: cellText(v) });
+            });
+            return addInsertValues(acc, values);
+          }, e),
+        ),
+      deleteRows: (rows) => deleteRows(false, rows),
+      addRows: (made) =>
+        setRowEdits((e) =>
+          made.reduce(
+            (acc, cells) => addInsertValues(acc, cells.flatMap((v, i) => (v === undefined || !table.columns[i] ? [] : [{ column: table.columns[i].name, value: v }]))),
+            e,
+          ),
+        ),
     };
-  }, [canEditRows, rowEdits, loaded, inserts, keyAt, picked, table.columns]);
+    // deleteRows is defined below and only reads state through its own closure.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canEditRows, rowEdits, loaded, inserts, keyAt, picked, table.columns, pkColumns, detail]);
 
   // The system dialog asks about replacing a file, so a chosen path may be overwritten.
   const saveDdl = async () => {
@@ -172,15 +201,16 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
     return Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
   }, [picked]);
 
-  const deleteRows = (confirmed = false) => {
-    if (pickedRows.length === 0) return;
-    const savedKeys = pickedRows.filter((r) => r < loaded.length).map((r) => keyAt(r));
-    const newOrdinals = pickedRows.filter((r) => r >= loaded.length).map((r) => r - loaded.length);
+  const deleteRows = (confirmed = false, target: number[] = pickedRows) => {
+    if (target.length === 0) return;
+    const savedKeys = target.filter((r) => r < loaded.length).map((r) => keyAt(r));
+    const newOrdinals = target.filter((r) => r >= loaded.length).map((r) => r - loaded.length);
     const marked = (k: Value[]) => rowEdits.some((e) => e.kind === "delete" && keyOf(e.key) === keyOf(k));
     // Picking only rows already marked takes the marks off; otherwise every saved row is marked.
     const unmark = savedKeys.length > 0 && savedKeys.every(marked);
     // Saved rows ask first (when the setting is on); the delete itself is only staged until Review.
     if (getSettings().confirmDelete && !confirmed && savedKeys.length > 0 && !unmark) {
+      setToDelete(target);
       setConfirmingDelete(true);
       return;
     }
@@ -356,6 +386,9 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
               onSort={cycleSort}
               selectedColumn={selected?.name ?? null}
               onSelectColumn={setSelected}
+              driver={conn.config.driver}
+              sqlTable={qualifiedName(conn.config.driver, schema, table.name)}
+              onQuickFilter={(_, condition) => applyFilter(joinFilter(filter, condition))}
               resetKey={`${conn.id}/${schema}/${table.name}/${offset}/${sort?.column}/${sort?.dir}`}
             />
           )}
@@ -396,13 +429,14 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       )}
       {confirmingDelete && (
         <ConfirmDialog
-          title={pickedRows.length === 1 ? "Delete this row?" : `Delete ${pickedRows.length} rows?`}
-          message={`${pickedRows.length === 1 ? "The row is" : "The rows are"} marked for deletion. Nothing is removed from the database until you review and apply the changes.`}
+          title={(toDelete ?? pickedRows).length === 1 ? "Delete this row?" : `Delete ${(toDelete ?? pickedRows).length} rows?`}
+          message={`${(toDelete ?? pickedRows).length === 1 ? "The row is" : "The rows are"} marked for deletion. Nothing is removed from the database until you review and apply the changes.`}
           confirmLabel="Mark for deletion"
-          onCancel={() => setConfirmingDelete(false)}
+          onCancel={() => (setConfirmingDelete(false), setToDelete(null))}
           onConfirm={() => {
             setConfirmingDelete(false);
-            deleteRows(true);
+            deleteRows(true, toDelete ?? pickedRows);
+            setToDelete(null);
           }}
         />
       )}
