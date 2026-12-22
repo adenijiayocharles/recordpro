@@ -26,9 +26,11 @@ permissions:
   contents: read
 
 jobs:
+  # macOS jobs are pinned to macos-15: "macos-latest" now points at macos-26, whose
+  # runner pool is small, and two releases in a row sat unassigned for 15 minutes.
   check:
     if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || github.event.pull_request.merged == true
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,7 +96,7 @@ jobs:
   build:
     needs: version
     if: needs.version.outputs.skip != 'true'
-    runs-on: macos-latest
+    runs-on: macos-15
     permissions:
       contents: write
     strategy:
