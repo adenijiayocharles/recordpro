@@ -13,7 +13,7 @@ import {
 } from "@/lib/api";
 import { DRIVER_LABEL } from "@/lib/types";
 import { Button } from "@/components/common/ui";
-import { DRIVER_ICON } from "@/components/common/driverIcons";
+import { DRIVER_ICON, DriverIcon } from "@/components/common/driverIcons";
 import { AdvancedTab } from "@/components/dialogs/connect/AdvancedTab";
 import { PASSWORD_MASK, parseConnectionUrl } from "@/lib/app/connectionUrl";
 import { GeneralTab } from "@/components/dialogs/connect/GeneralTab";
@@ -263,7 +263,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                   title={!supported ? "Not available yet" : locked ? "A saved data source keeps its driver" : undefined}
                   onClick={() => supported && pickDriver(d.id as Driver)}
                 >
-                  <Icon d={d.path} size={18} color={d.color} />
+                  {d.id in DRIVER_ICON ? <DriverIcon driver={d.id as Driver} size={18} /> : <Icon d={d.path} size={18} color={d.color} />}
                   <span className="driver-text">
                     <span>{d.name}</span>
                     <span className="driver-sub">{supported ? d.sub : "Not available yet"}</span>
