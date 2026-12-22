@@ -358,7 +358,7 @@ p {
   height: 28px;
 }
 .icon-btn.bordered {
-  width: 30px;
+  width: var(--control-h);
   height: var(--control-h);
   border: 1px solid var(--line-2);
   color: var(--text-2);
@@ -790,14 +790,14 @@ p {
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 30px;
+  height: var(--control-h);
   padding: 0 2px;
   border: 1px solid var(--line-2);
   border-radius: 6px;
 }
 .pager button {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3053,3 +3053,7 @@ tr.st-row:hover .st-actions, tr.st-row:focus-within .st-actions { display: inlin
 .welcome-art .art-chip.text { fill: var(--text-3); }
 .welcome-art .art-chip.enum { fill: var(--k-bb9af7); }
 .welcome-art .art-chip.time { fill: var(--k-e0af68); }
+
+/* The database-type icon of a source: dimmed while the source is not connected. */
+.conn-icon { display: inline-flex; flex: none; }
+.conn-icon.off { opacity: 0.5; }

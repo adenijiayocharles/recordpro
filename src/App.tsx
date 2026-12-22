@@ -25,6 +25,7 @@ import { TabPages } from "@/components/layout/TabPages";
 import { useTabs } from "@/lib/hooks/useTabs";
 import { useGlobalErrors } from "@/lib/hooks/useGlobalErrors";
 import { useIconTooltips } from "@/lib/hooks/useIconTooltips";
+import { useNoBrowserMenu } from "@/lib/hooks/useNoBrowserMenu";
 import { useShortcuts } from "@/lib/hooks/useShortcuts";
 
 const NewTableDialog = lazy(() => import("@/components/dialogs/NewTableDialog").then((m) => ({ default: m.NewTableDialog })));
@@ -86,6 +87,7 @@ export default function App() {
 
   useGlobalErrors(setNotice);
   useIconTooltips();
+  useNoBrowserMenu();
 
   const [connecting, setConnecting] = useState<Set<string>>(new Set());
   const [canRun, setCanRun] = useState(false);
