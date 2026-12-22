@@ -35,6 +35,8 @@ export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSam
         </button>
       </header>
 
+      <WelcomeArt />
+
       <main className="welcome-main">
         <div className="welcome-intro">
           <h1>Welcome to RecordPro</h1>
@@ -109,7 +111,6 @@ export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSam
           )}
         </section>
 
-        <WelcomeArt />
       </main>
 
       <footer className="statusbar">

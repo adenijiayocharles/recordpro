@@ -3022,15 +3022,19 @@ tr.st-row:hover .st-actions, tr.st-row:focus-within .st-actions { display: inlin
 .fk-arrow:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 
 /* Welcome illustration: the theme's own colours, so it follows every theme. */
+.welcome { position: relative; overflow: hidden; }
+.welcome-main { position: relative; z-index: 1; }
+/* A faint picture behind the page, resting on the status bar. */
 .welcome-art {
-  flex: none;
+  position: absolute;
+  left: 50%;
+  bottom: 32px;
+  z-index: 0;
   display: block;
-  width: 100%;
-  max-width: 880px;
+  width: min(1040px, 100%);
   height: auto;
-  margin: auto auto 0;
-  padding-top: 24px;
-  opacity: 0.9;
+  transform: translateX(-50%);
+  opacity: 0.14;
   pointer-events: none;
   user-select: none;
 }
@@ -3049,5 +3053,3 @@ tr.st-row:hover .st-actions, tr.st-row:focus-within .st-actions { display: inlin
 .welcome-art .art-chip.text { fill: var(--text-3); }
 .welcome-art .art-chip.enum { fill: var(--k-bb9af7); }
 .welcome-art .art-chip.time { fill: var(--k-e0af68); }
-/* A short window has no room for a picture. */
-@media (max-height: 760px) { .welcome-art { display: none; } }
