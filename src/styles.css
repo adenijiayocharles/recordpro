@@ -3020,3 +3020,34 @@ tr.st-row:hover .st-actions, tr.st-row:focus-within .st-actions { display: inlin
 }
 .cell.fk-cell:hover .fk-arrow, .fk-arrow:focus-visible { visibility: visible; }
 .fk-arrow:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+
+/* Welcome illustration: the theme's own colours, so it follows every theme. */
+.welcome-art {
+  flex: none;
+  display: block;
+  width: 100%;
+  max-width: 880px;
+  height: auto;
+  margin: auto auto 0;
+  padding-top: 24px;
+  opacity: 0.9;
+  pointer-events: none;
+  user-select: none;
+}
+.welcome-art .art-card { fill: var(--panel); stroke: var(--line-2); stroke-width: 1; }
+.welcome-art .art-head { fill: color-mix(in srgb, var(--accent) 8%, var(--panel)); }
+.welcome-art .art-bar { fill: var(--line-2); }
+.welcome-art .art-bar.strong { fill: var(--text-3); opacity: 0.7; }
+.welcome-art .art-hot { fill: color-mix(in srgb, var(--accent) 14%, transparent); }
+.welcome-art .art-link path { fill: none; stroke: var(--line-2); stroke-width: 1.5; stroke-dasharray: 4 5; }
+.welcome-art .art-dot { fill: var(--accent); stroke: var(--panel); stroke-width: 2; }
+.welcome-art .art-col { fill: color-mix(in srgb, var(--accent) 22%, var(--panel)); }
+.welcome-art .art-col.on { fill: color-mix(in srgb, var(--accent) 55%, var(--panel)); }
+.welcome-art .art-trend { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.welcome-art .art-chip.int { fill: var(--k-ff9e64); }
+.welcome-art .art-chip.money { fill: var(--k-9ece6a); }
+.welcome-art .art-chip.text { fill: var(--text-3); }
+.welcome-art .art-chip.enum { fill: var(--k-bb9af7); }
+.welcome-art .art-chip.time { fill: var(--k-e0af68); }
+/* A short window has no room for a picture. */
+@media (max-height: 760px) { .welcome-art { display: none; } }
