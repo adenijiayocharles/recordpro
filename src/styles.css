@@ -358,7 +358,7 @@ p {
   height: 28px;
 }
 .icon-btn.bordered {
-  width: 30px;
+  width: var(--control-h);
   height: var(--control-h);
   border: 1px solid var(--line-2);
   color: var(--text-2);
@@ -790,14 +790,14 @@ p {
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 30px;
+  height: var(--control-h);
   padding: 0 2px;
   border: 1px solid var(--line-2);
   border-radius: 6px;
 }
 .pager button {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   display: flex;
   align-items: center;
   justify-content: center;
