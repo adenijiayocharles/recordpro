@@ -52,7 +52,7 @@ const blankToNull = (s: string | null) => (s && s.trim() ? s.trim() : null);
 
 export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
   const nameRef = useRef<HTMLInputElement>(null);
-  const [cfg, setCfg] = useState<ConnectionConfig>(() => editing ?? blankConfig("postgres"));
+  const [cfg, setCfg] = useState<ConnectionConfig>(() => editing ?? blankConfig("mysql"));
   const [tab, setTab] = useState<TabId>("general");
   const [askStartup, setAskStartup] = useState(false);
   // The script the user already agreed to run without a database named.
