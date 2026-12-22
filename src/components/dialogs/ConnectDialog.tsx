@@ -21,8 +21,8 @@ import { SslTab } from "@/components/dialogs/connect/SslTab";
 import { TestResult, type Test } from "@/components/dialogs/connect/fields";
 
 const DRIVERS = [
-  { id: "postgres", name: "PostgreSQL", sub: "Relational", path: PATHS.table, color: "var(--k-7aa2f7)" },
   { id: "mysql", name: "MySQL", sub: "Relational", path: PATHS.table, color: "var(--k-ff9e64)" },
+  { id: "postgres", name: "PostgreSQL", sub: "Relational", path: PATHS.table, color: "var(--k-7aa2f7)" },
   { id: "sqlite", name: "SQLite", sub: "Embedded file", path: PATHS.sqlite, color: "var(--k-9ece6a)" },
   { id: "mssql", name: "SQL Server", sub: "Relational", path: PATHS.table, color: "var(--k-f7768e)" },
   { id: "clickhouse", name: "ClickHouse", sub: "Columnar", path: PATHS.columnar, color: "var(--k-e0af68)" },
