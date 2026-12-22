@@ -118,6 +118,16 @@ describe("ConnectDialog", () => {
     expect((screen.getByRole("checkbox", { name: /Use SSL/ }) as HTMLInputElement).checked).toBe(true);
   });
 
+  it("starts a new data source on MySQL, but an edited one keeps its own database type", () => {
+    const { unmount } = render(<ConnectDialog editing={null} connected={false} onClose={noop} onSave={saveStub} />);
+    expect((screen.getByLabelText("Port") as HTMLInputElement).value).toBe("3306");
+    expect((screen.getByLabelText("User") as HTMLInputElement).value).toBe("root");
+    unmount();
+    const editing = { ...blankConfig("postgres"), id: "pg9", name: "pg", host: "db.example.com" };
+    render(<ConnectDialog editing={editing} connected={false} onClose={noop} onSave={saveStub} />);
+    expect((screen.getByLabelText("Port") as HTMLInputElement).value).toBe("5432");
+  });
+
   it("hides the network fields for a SQLite file", () => {
     const editing = { ...blankConfig("sqlite"), id: "s1", name: "local", file: "/tmp/a.db" };
     render(<ConnectDialog editing={editing} connected={false} onClose={noop} onSave={saveStub} />);

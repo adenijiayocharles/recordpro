@@ -23,8 +23,10 @@ import { Button } from "@/components/common/ui";
 import { TabStrip } from "@/components/layout/TabStrip";
 import { TabPages } from "@/components/layout/TabPages";
 import { useTabs } from "@/lib/hooks/useTabs";
+import { useAppMenu } from "@/lib/hooks/useAppMenu";
 import { useGlobalErrors } from "@/lib/hooks/useGlobalErrors";
 import { useIconTooltips } from "@/lib/hooks/useIconTooltips";
+import { useNoBrowserMenu } from "@/lib/hooks/useNoBrowserMenu";
 import { useShortcuts } from "@/lib/hooks/useShortcuts";
 
 const NewTableDialog = lazy(() => import("@/components/dialogs/NewTableDialog").then((m) => ({ default: m.NewTableDialog })));
@@ -86,6 +88,7 @@ export default function App() {
 
   useGlobalErrors(setNotice);
   useIconTooltips();
+  useNoBrowserMenu();
 
   const [connecting, setConnecting] = useState<Set<string>>(new Set());
   const [canRun, setCanRun] = useState(false);
@@ -192,6 +195,16 @@ export default function App() {
       const conn = await connectConfig(config);
       if (conn) openConsole(conn, "", false);
     });
+
+  useAppMenu({
+    "new-source": () => setDialog({ editing: null }),
+    "open-file": () => void openFilePicker(),
+    import: () => setImportingConns(true),
+    settings: () => setSettingsOpen(true),
+    "close-tab": () => {
+      if (activeKey) closeTabs([activeKey]);
+    },
+  });
 
   const openSaved = (config: ConnectionConfig) =>
     guarded(async () => {

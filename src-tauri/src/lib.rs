@@ -2,6 +2,7 @@ mod commands;
 mod connection;
 mod db;
 mod error;
+mod menu;
 mod storage;
 mod transfer;
 
@@ -27,6 +28,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .menu(menu::build)
+        .on_menu_event(menu::handle)
         .setup(|app| {
             let dir = data_dir(app.path().app_data_dir()?);
             std::fs::create_dir_all(&dir)?;

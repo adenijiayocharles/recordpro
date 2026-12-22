@@ -13,6 +13,7 @@ import {
 } from "@/lib/api";
 import { DRIVER_LABEL } from "@/lib/types";
 import { Button } from "@/components/common/ui";
+import { DRIVER_ICON, DriverIcon } from "@/components/common/driverIcons";
 import { AdvancedTab } from "@/components/dialogs/connect/AdvancedTab";
 import { PASSWORD_MASK, parseConnectionUrl } from "@/lib/app/connectionUrl";
 import { GeneralTab } from "@/components/dialogs/connect/GeneralTab";
@@ -21,13 +22,13 @@ import { SslTab } from "@/components/dialogs/connect/SslTab";
 import { TestResult, type Test } from "@/components/dialogs/connect/fields";
 
 const DRIVERS = [
-  { id: "postgres", name: "PostgreSQL", sub: "Relational", path: PATHS.table, color: "var(--k-7aa2f7)" },
-  { id: "mysql", name: "MySQL", sub: "Relational", path: PATHS.table, color: "var(--k-ff9e64)" },
-  { id: "sqlite", name: "SQLite", sub: "Embedded file", path: PATHS.sqlite, color: "var(--k-9ece6a)" },
+  { id: "mysql", name: "MySQL", sub: "Relational", ...DRIVER_ICON.mysql },
+  { id: "postgres", name: "PostgreSQL", sub: "Relational", ...DRIVER_ICON.postgres },
+  { id: "sqlite", name: "SQLite", sub: "Embedded file", ...DRIVER_ICON.sqlite },
   { id: "mssql", name: "SQL Server", sub: "Relational", path: PATHS.table, color: "var(--k-f7768e)" },
   { id: "clickhouse", name: "ClickHouse", sub: "Columnar", path: PATHS.columnar, color: "var(--k-e0af68)" },
-  { id: "mongodb", name: "MongoDB", sub: "Document", path: PATHS.document, color: "var(--k-bb9af7)" },
-  { id: "redis", name: "Redis", sub: "Key-value", path: PATHS.key, color: "var(--k-7dcfff)" },
+  { id: "mongodb", name: "MongoDB", sub: "Document", ...DRIVER_ICON.mongodb },
+  { id: "redis", name: "Redis", sub: "Key-value", ...DRIVER_ICON.redis },
 ];
 
 type TabId = "general" | "ssh" | "ssl" | "advanced";
@@ -52,7 +53,7 @@ const blankToNull = (s: string | null) => (s && s.trim() ? s.trim() : null);
 
 export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
   const nameRef = useRef<HTMLInputElement>(null);
-  const [cfg, setCfg] = useState<ConnectionConfig>(() => editing ?? blankConfig("postgres"));
+  const [cfg, setCfg] = useState<ConnectionConfig>(() => editing ?? blankConfig("mysql"));
   const [tab, setTab] = useState<TabId>("general");
   const [askStartup, setAskStartup] = useState(false);
   // The script the user already agreed to run without a database named.
@@ -262,7 +263,7 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                   title={!supported ? "Not available yet" : locked ? "A saved data source keeps its driver" : undefined}
                   onClick={() => supported && pickDriver(d.id as Driver)}
                 >
-                  <Icon d={d.path} size={18} color={d.color} />
+                  {d.id in DRIVER_ICON ? <DriverIcon driver={d.id as Driver} size={18} /> : <Icon d={d.path} size={18} color={d.color} />}
                   <span className="driver-text">
                     <span>{d.name}</span>
                     <span className="driver-sub">{supported ? d.sub : "Not available yet"}</span>
