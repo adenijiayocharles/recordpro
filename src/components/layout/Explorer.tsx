@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { ContextMenu, type MenuItem } from "@/components/common/ContextMenu";
+import { DriverIcon } from "@/components/common/driverIcons";
 import { Icon, PATHS } from "@/components/common/Icon";
 import { KINDS, kindOf } from "@/lib/grid/columnKind";
 import type { ColumnInfo, ConnectionConfig, SchemaInfo, TableInfo } from "@/lib/api";
@@ -323,7 +324,9 @@ export function Explorer(props: Props) {
                   onClick={() => (conn ? toggle(conn.id, true) : props.onConnect(config))}
                 >
                   {conn ? <Chevron open={connOpen} /> : <span className="chev-space" />}
-                  <Icon d={config.driver === "sqlite" ? PATHS.sqlite : PATHS.database} size={14} color={conn ? "var(--k-7aa2f7)" : "var(--null)"} />
+                  <span className={"conn-icon" + (conn ? "" : " off")}>
+                    <DriverIcon driver={config.driver} size={14} />
+                  </span>
                   <span className={"conn-name" + (conn ? "" : " off")}>{config.name}</span>
                   <span className="count">{busy ? "connecting…" : conn ? conn.version : "not connected"}</span>
                 </button>
