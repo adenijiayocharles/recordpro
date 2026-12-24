@@ -437,6 +437,11 @@ export interface NewColumn {
   comment: string | null;
 }
 
+export interface NewView {
+  name: string;
+  query: string;
+}
+
 export interface NewTable {
   name: string;
   columns: NewColumn[];
@@ -477,6 +482,11 @@ const describeChanges = (table: string, changes: Change[]) => {
 };
 
 export const api = {
+  schemaDdl: (id: string, schema: string) => invoke<string>("schema_ddl", { id, schema }),
+  previewNewSchema: (id: string, name: string) => invoke<Planned[]>("preview_new_schema", { id, name }),
+  createSchema: (id: string, name: string) => write(id, "create a schema", () => invoke<ApplyReport>("create_schema", { id, name })),
+  previewNewView: (id: string, schema: string, view: NewView) => invoke<Planned[]>("preview_new_view", { id, schema, view }),
+  createView: (id: string, schema: string, view: NewView) => write(id, "create a view", () => invoke<ApplyReport>("create_view", { id, schema, view })),
   listConnections: () => invoke<ConnectionConfig[]>("list_connections"),
   importScan: () => invoke<ImportFound[]>("import_scan"),
   importReadFile: (path: string) => invoke<ImportFound>("import_read_file", { path }),

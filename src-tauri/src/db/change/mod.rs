@@ -165,6 +165,14 @@ pub(super) fn check_name(what: &str, name: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// PostgreSQL cuts a longer name short and only says so in a notice nobody sees.
+pub(super) fn check_length(driver: Driver, name: &str) -> AppResult<()> {
+    if driver == Driver::Postgres && name.len() > 63 {
+        return invalid("PostgreSQL names can be at most 63 bytes long");
+    }
+    Ok(())
+}
+
 /// A type name such as `varchar(255)`, `double precision` or `int[]`.
 pub fn check_type(t: &str) -> AppResult<()> {
     let t = t.trim();
@@ -334,5 +342,5 @@ mod run;
 #[path = "../../../tests/unit/db/change/change.rs"]
 mod tests;
 
-pub use create::{plan_create_table, NewTable};
+pub use create::{plan_create_schema, plan_create_table, plan_create_view, NewTable, NewView};
 pub use plan::{check_rename_target, plan};

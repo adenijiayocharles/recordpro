@@ -50,6 +50,84 @@ fn comment_of(what: &str, c: &Option<String>) -> AppResult<Option<String>> {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct NewView {
+    pub name: String,
+    /// The `SELECT` behind the view, as typed.
+    pub query: String,
+}
+
+/// `CREATE VIEW` around a query the person wrote. It must be one statement that reads.
+pub fn plan_create_view(
+    driver: Driver,
+    schema: &str,
+    v: &NewView,
+    existing: &[String],
+) -> AppResult<Vec<Planned>> {
+    if matches!(driver, Driver::Mongodb | Driver::Redis) {
+        return Err(crate::db::not_sql());
+    }
+    check_name("View name", &v.name)?;
+    check_length(driver, &v.name)?;
+    if existing.iter().any(|e| same(driver, e, &v.name)) {
+        return invalid(format!("There is already a table or view named {}", v.name));
+    }
+    if !crate::db::detail::is_single_statement(&v.query) {
+        return invalid("The query must be one statement, with no ';' inside it, even in quotes");
+    }
+    let query = v.query.trim();
+    let query = query.strip_suffix(';').unwrap_or(query).trim_end();
+    if !matches!(
+        crate::db::detail::leading_keyword(query).as_str(),
+        "SELECT" | "WITH"
+    ) {
+        return invalid("A view is made from a SELECT query");
+    }
+    Ok(vec![Planned {
+        sql: format!(
+            "CREATE VIEW {} AS\n{query}",
+            qualified(driver, schema, &v.name)
+        ),
+        label: "CREATE VIEW".into(),
+        change: 0,
+        no_transaction: false,
+        destructive: false,
+    }])
+}
+
+/// `CREATE SCHEMA`, which MySQL calls a database. `existing` are the schemas listed now;
+/// `database_named` is whether the source names a database.
+pub fn plan_create_schema(
+    driver: Driver,
+    name: &str,
+    existing: &[String],
+    database_named: bool,
+) -> AppResult<Vec<Planned>> {
+    let (what, label) = match driver {
+        Driver::Postgres => ("SCHEMA", "CREATE SCHEMA"),
+        Driver::Mysql if !database_named => ("DATABASE", "CREATE DATABASE"),
+        Driver::Mysql => {
+            return invalid(
+                "This source names one database, so only that one is shown. Clear the database field to work with several.",
+            );
+        }
+        Driver::Sqlite => return invalid("SQLite has no schemas"),
+        Driver::Mongodb | Driver::Redis => return Err(crate::db::not_sql()),
+    };
+    check_name("Schema name", name)?;
+    check_length(driver, name)?;
+    if existing.iter().any(|e| same(driver, e, name)) {
+        return invalid(format!("There is already a schema named {name}"));
+    }
+    Ok(vec![Planned {
+        sql: format!("CREATE {what} {}", q(driver, name)),
+        label: label.into(),
+        change: 0,
+        no_transaction: false,
+        destructive: false,
+    }])
+}
+
 /// The statements that create `table.name` in `schema`. `existing` are the
 /// tables already there, so a clash is reported before the database does.
 pub fn plan_create_table(

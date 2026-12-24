@@ -622,10 +622,7 @@ pub fn check_rename_target(
     exact_names: bool,
 ) -> AppResult<()> {
     check_name("New table name", to)?;
-    // PostgreSQL cuts a longer name short and only says so in a notice nobody sees.
-    if driver == Driver::Postgres && to.len() > 63 {
-        return invalid("PostgreSQL names can be at most 63 bytes long");
-    }
+    check_length(driver, to)?;
     let same = |a: &str, b: &str| {
         if exact_names {
             a == b
