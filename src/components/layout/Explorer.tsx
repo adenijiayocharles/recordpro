@@ -5,10 +5,11 @@ import { Icon, PATHS } from "@/components/common/Icon";
 import { KINDS, kindOf } from "@/lib/grid/columnKind";
 import type { ColumnInfo, ConnectionConfig, SchemaInfo, TableInfo } from "@/lib/api";
 import { qualifiedName, quoteIdent, selectDistinct, selectTop } from "@/lib/db/sql";
-import { DRIVER_LABEL, connDetail, type Conn, type TableViewMode } from "@/lib/types";
+import { DRIVER_LABEL, connDetail, type ColumnActionName, type Conn, type TableViewMode } from "@/lib/types";
 import { TextInput } from "@/components/common/ui";
 import { copyText } from "@/lib/app/clipboard";
 import { tableActionItems, type TableActionName } from "@/components/layout/tableActionItems";
+import { columnActionItems } from "@/components/layout/columnActionItems";
 
 export interface ExplorerActions {
   onOpenTable: (conn: Conn, schema: string, table: string, view?: TableViewMode) => void;
@@ -19,6 +20,7 @@ export interface ExplorerActions {
   onImport: (conn: Conn, schema: string, table: string) => void;
   onNewTable: (conn: Conn, schema: string) => void;
   onTableAction: (conn: Conn, schema: string, table: TableInfo, action: TableActionName) => void;
+  onColumnAction: (conn: Conn, schema: string, table: string, column: string, action: ColumnActionName) => void;
   onCompare: (conn: Conn, schema?: string, table?: string) => void;
   onOpenConsole: (conn: Conn, sql: string, run: boolean) => void;
   onConnect: (config: ConnectionConfig) => void;
@@ -192,10 +194,8 @@ export function Explorer(props: Props) {
           { separator: true },
           { label: "Copy name", onSelect: () => copy(t.column.name) },
           { label: "Copy qualified name", onSelect: () => copy(q) },
-          { separator: true },
-          { label: "Add index…", ...later(PHASE3) },
-          { label: "Rename…", ...later(PHASE3) },
-          { label: "Drop column…", danger: true, ...later(PHASE3) },
+          ...(t.table.kind === "view" ? [] : [{ separator: true as const }]),
+          ...columnActionItems(t.table.kind === "view", t.conn.config.advanced.read_only, (action) => props.onColumnAction(t.conn, t.schema.name, t.table.name, t.column.name, action)),
         ];
       }
     }

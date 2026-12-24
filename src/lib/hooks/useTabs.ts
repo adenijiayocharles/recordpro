@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { api, type TableAction } from "@/lib/api";
 import { afterClose, afterDrop, afterTableAction, tabConnId } from "@/lib/app/tabs";
-import type { Conn, Tab, TableViewMode } from "@/lib/types";
+import type { ColumnActionName, Conn, Tab, TableViewMode } from "@/lib/types";
 
 const HISTORY_TAB: Tab = { key: "history", kind: "history", title: "History" };
 
@@ -19,6 +19,7 @@ export function useTabs(onActiveChanged: () => void) {
   const consoles = useRef(0);
   const compares = useRef(0);
   const filters = useRef(0);
+  const columnAsks = useRef(0);
 
   const activeTab = tabs.find((t) => t.key === activeKey) ?? null;
   /** For work that finishes later and must see the tabs as they are by then. */
@@ -42,6 +43,16 @@ export function useTabs(onActiveChanged: () => void) {
     setTabs((ts) => ts.map((t) => (t.kind === "table" && t.key === key ? { ...t, view, ...(asked ? { filter: asked } : {}) } : t)));
     openTab({ key, kind: "table", connId: conn.id, schema, table, title: table, view, filter: asked });
   };
+
+  /** The Structure view carries the action out, then calls `clearColumnRequest` so it cannot replay. */
+  const openColumnAction = (conn: Conn, schema: string, table: string, column: string, action: ColumnActionName) => {
+    const key = `${conn.id}/${schema}/${table}`;
+    const columnRequest = { action, column, seq: ++columnAsks.current };
+    openTable(conn, schema, table, "structure");
+    setTabs((ts) => ts.map((t) => (t.kind === "table" && t.key === key ? { ...t, columnRequest } : t)));
+  };
+
+  const clearColumnRequest = (key: string) => setTabs((ts) => ts.map((t) => (t.kind === "table" && t.key === key ? { ...t, columnRequest: undefined } : t)));
 
   const openDiagram = (conn: Conn, schema: string, focus?: string) => {
     const key = `diagram:${conn.id}/${schema}`;
@@ -146,6 +157,8 @@ export function useTabs(onActiveChanged: () => void) {
     setActiveKey,
     setTableView,
     openTable,
+    openColumnAction,
+    clearColumnRequest,
     openDiagram,
     openCollection,
     openRedis,
