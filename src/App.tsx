@@ -73,6 +73,8 @@ export default function App() {
     setActiveKey,
     setTableView,
     openTable,
+    openColumnAction,
+    clearColumnRequest,
     openDiagram,
     openCollection,
     openRedis,
@@ -481,6 +483,7 @@ export default function App() {
           onOpenCollection={openCollection}
           onOpenRedis={openRedis}
           onOpenTable={openTable}
+          onColumnAction={openColumnAction}
           onOpenDiagram={openDiagram}
           onCompare={openCompare}
           onImport={(conn, schema, table) => setImporting({ conn, schema, table })}
@@ -513,6 +516,7 @@ export default function App() {
             importTick={importTick}
             onStatus={setStatus}
             onTableView={setTableView}
+            onColumnRequestDone={clearColumnRequest}
             onOpenTable={openTable}
             onOpenConsole={openConsole}
             onOpenHistory={openHistory}
