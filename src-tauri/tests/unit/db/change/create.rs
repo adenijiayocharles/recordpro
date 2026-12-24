@@ -314,7 +314,17 @@ async fn creates_and_lists(db: crate::db::Db, driver: Driver, drop: &str) {
     let schemas = listed().await;
     let new = schemas.iter().find(|s| s.name == "rp_new").unwrap();
     assert_eq!(new.tables[0].kind, crate::db::TableKind::View);
-    run(drop).await;
+
+    let have = ["rp_new".to_string()];
+    let apply = async |cascade| {
+        let planned = plan_drop_schema(driver, "rp_new", &have, false, cascade).unwrap();
+        db.apply_planned(&planned, true).await.unwrap().committed
+    };
+    if driver == Driver::Postgres {
+        assert!(!apply(false).await, "a schema with a view was dropped without CASCADE");
+    }
+    assert!(apply(true).await);
+    assert!(!listed().await.iter().any(|s| s.name == "rp_new"));
 }
 
 #[tokio::test]
@@ -341,4 +351,28 @@ async fn live_mysql_creates_a_database_and_view() {
         .unwrap();
     let db = crate::db::Db::MySql(pool);
     creates_and_lists(db, Driver::Mysql, "DROP DATABASE IF EXISTS rp_new").await;
+}
+
+#[test]
+fn drops_a_schema_and_cascades_only_when_asked() {
+    let have = vec!["sales".to_string(), "we\"ird".to_string()];
+    let p = plan_drop_schema(Driver::Postgres, "sales", &have, false, false).unwrap();
+    assert_eq!(p[0].sql, "DROP SCHEMA sales");
+    assert!(p[0].destructive);
+    // A PostgreSQL source always names its database.
+    let p = plan_drop_schema(Driver::Postgres, "we\"ird", &have, true, true).unwrap();
+    assert_eq!(p[0].sql, "DROP SCHEMA \"we\"\"ird\" CASCADE");
+    // MySQL has no CASCADE: dropping a database takes everything with it.
+    let p = plan_drop_schema(Driver::Mysql, "sales", &have, false, true).unwrap();
+    assert_eq!(p[0].sql, "DROP DATABASE `sales`");
+}
+
+#[test]
+fn refuses_to_drop_what_is_not_listed_or_would_break_the_source() {
+    let have = vec!["sales".to_string()];
+    assert!(plan_drop_schema(Driver::Postgres, "SALES", &have, false, false).is_err());
+    assert!(plan_drop_schema(Driver::Mysql, "mysql", &have, false, false).is_err());
+    assert!(plan_drop_schema(Driver::Mysql, "sales", &have, true, false).is_err());
+    assert!(plan_drop_schema(Driver::Sqlite, "sales", &have, false, false).is_err());
+    assert!(plan_drop_schema(Driver::Redis, "sales", &have, false, false).is_err());
 }

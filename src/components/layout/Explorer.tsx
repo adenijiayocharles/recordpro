@@ -21,6 +21,7 @@ export interface ExplorerActions {
   onNewTable: (conn: Conn, schema: string) => void;
   onNewView: (conn: Conn, schema: string) => void;
   onNewSchema: (conn: Conn) => void;
+  onDropSchema: (conn: Conn, schema: SchemaInfo) => void;
   onExportSchema: (conn: Conn, schema: string) => void;
   onTableAction: (conn: Conn, schema: string, table: TableInfo, action: TableActionName) => void;
   onColumnAction: (conn: Conn, schema: string, table: string, column: string, action: ColumnActionName) => void;
@@ -159,6 +160,8 @@ export function Explorer(props: Props) {
           newView(t.conn, t.schema.name),
           { label: "Schema diagram", onSelect: () => props.onOpenDiagram(t.conn, t.schema.name) },
           { label: "Export…", onSelect: () => props.onExportSchema(t.conn, t.schema.name) },
+          // A SQLite database is its file, so there is nothing to drop there.
+          ...(t.conn.config.driver === "sqlite" ? [] : [{ separator: true as const }, dropSchema(t.conn, t.schema)]),
         ];
       case "folder":
         return [
@@ -222,6 +225,16 @@ export function Explorer(props: Props) {
             ? "This data source is read-only"
             : undefined;
     return { label: "New schema…", disabled: !!why, hint: why, onSelect: () => conn && props.onNewSchema(conn) };
+  };
+
+  const dropSchema = (conn: Conn, schema: SchemaInfo): MenuItem => {
+    const mysql = conn.config.driver === "mysql";
+    const why = conn.config.advanced.read_only
+      ? "This data source is read-only"
+      : mysql && conn.config.database
+        ? "This source names this database, so it would stop working"
+        : undefined;
+    return { label: mysql ? "Drop database…" : "Drop schema…", danger: true, disabled: !!why, hint: why, onSelect: () => props.onDropSchema(conn, schema) };
   };
 
   const onMenu = (e: React.MouseEvent, target: Target) => {

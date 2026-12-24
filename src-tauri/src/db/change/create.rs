@@ -128,6 +128,37 @@ pub fn plan_create_schema(
     }])
 }
 
+/// `DROP SCHEMA`, or MySQL's `DROP DATABASE`. Only a listed schema can be dropped.
+/// `cascade` is PostgreSQL's; MySQL always takes everything in the database.
+pub fn plan_drop_schema(
+    driver: Driver,
+    name: &str,
+    existing: &[String],
+    database_named: bool,
+    cascade: bool,
+) -> AppResult<Vec<Planned>> {
+    let (label, tail) = match driver {
+        Driver::Postgres if cascade => ("DROP SCHEMA", " CASCADE"),
+        Driver::Postgres => ("DROP SCHEMA", ""),
+        Driver::Mysql if !database_named => ("DROP DATABASE", ""),
+        Driver::Mysql => {
+            return invalid("This source names this database and would stop working without it");
+        }
+        Driver::Sqlite => return invalid("SQLite has no schemas"),
+        Driver::Mongodb | Driver::Redis => return Err(crate::db::not_sql()),
+    };
+    if !existing.iter().any(|e| e == name) {
+        return invalid(format!("There is no schema named {name}"));
+    }
+    Ok(vec![Planned {
+        sql: format!("{label} {}{tail}", q(driver, name)),
+        label: label.into(),
+        change: 0,
+        no_transaction: false,
+        destructive: true,
+    }])
+}
+
 /// The statements that create `table.name` in `schema`. `existing` are the
 /// tables already there, so a clash is reported before the database does.
 pub fn plan_create_table(

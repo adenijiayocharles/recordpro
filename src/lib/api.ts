@@ -485,6 +485,8 @@ export const api = {
   schemaDdl: (id: string, schema: string) => invoke<string>("schema_ddl", { id, schema }),
   previewNewSchema: (id: string, name: string) => invoke<Planned[]>("preview_new_schema", { id, name }),
   createSchema: (id: string, name: string) => write(id, "create a schema", () => invoke<ApplyReport>("create_schema", { id, name })),
+  previewDropSchema: (id: string, name: string, cascade: boolean) => invoke<Planned[]>("preview_drop_schema", { id, name, cascade }),
+  dropSchema: (id: string, name: string, cascade: boolean) => write(id, `drop ${name} and what is in it`, () => invoke<ApplyReport>("drop_schema", { id, name, cascade })),
   previewNewView: (id: string, schema: string, view: NewView) => invoke<Planned[]>("preview_new_view", { id, schema, view }),
   createView: (id: string, schema: string, view: NewView) => write(id, "create a view", () => invoke<ApplyReport>("create_view", { id, schema, view })),
   listConnections: () => invoke<ConnectionConfig[]>("list_connections"),

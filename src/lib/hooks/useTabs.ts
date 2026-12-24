@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { api, type TableAction } from "@/lib/api";
-import { afterClose, afterDrop, afterTableAction, tabConnId } from "@/lib/app/tabs";
+import { afterClose, afterDrop, afterSchemaDrop, afterTableAction, tabConnId } from "@/lib/app/tabs";
 import type { ColumnActionName, Conn, Tab, TableViewMode } from "@/lib/types";
 
 const HISTORY_TAB: Tab = { key: "history", kind: "history", title: "History" };
@@ -148,7 +148,17 @@ export function useTabs(onActiveChanged: () => void) {
     }
   };
 
+  const applySchemaDrop = (connId: string, schema: string) => {
+    const next = afterSchemaDrop(latest.current.tabs, latest.current.activeKey, connId, schema);
+    setTabs(next.rest);
+    if (next.activeChanged) {
+      setActiveKey(next.activeKey);
+      onActiveChanged();
+    }
+  };
+
   return {
+    applySchemaDrop,
     applyTableAction,
     tabs,
     activeKey,

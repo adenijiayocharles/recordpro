@@ -102,6 +102,8 @@ pub fn run() {
             commands::schema::create_view,
             commands::schema::preview_new_schema,
             commands::schema::create_schema,
+            commands::schema::preview_drop_schema,
+            commands::schema::drop_schema,
             commands::data_export::schema_ddl,
             commands::schema::apply_changes,
             commands::query::run_query,

@@ -17,7 +17,7 @@ import { CHECK_EVERY_MS, FIRST_CHECK_MS, updater, useUpdate } from "@/lib/app/up
 import { ToolRail } from "@/components/layout/ToolRail";
 import { defaultSchema } from "@/lib/db/defaultSchema";
 import { Welcome } from "@/components/layout/Welcome";
-import { api, blankConfig, errorMessage, type ConnectionConfig, type HistoryEntry, type Opened, type Secrets } from "@/lib/api";
+import { api, blankConfig, errorMessage, type ConnectionConfig, type HistoryEntry, type Opened, type Secrets, type SchemaInfo } from "@/lib/api";
 import type { Conn, Status } from "@/lib/types";
 import { Button } from "@/components/common/ui";
 import { TabStrip } from "@/components/layout/TabStrip";
@@ -32,6 +32,7 @@ import type { TableActionName } from "@/components/layout/tableActionItems";
 import type { TableInfo } from "@/lib/api";
 
 const NewViewDialog = lazy(() => import("@/components/dialogs/NewViewDialog").then((m) => ({ default: m.NewViewDialog })));
+const DropSchemaDialog = lazy(() => import("@/components/dialogs/DropSchemaDialog").then((m) => ({ default: m.DropSchemaDialog })));
 const NewSchemaDialog = lazy(() => import("@/components/dialogs/NewSchemaDialog").then((m) => ({ default: m.NewSchemaDialog })));
 const ExportSchemaDialog = lazy(() => import("@/components/dialogs/ExportSchemaDialog").then((m) => ({ default: m.ExportSchemaDialog })));
 const NewTableDialog = lazy(() => import("@/components/dialogs/NewTableDialog").then((m) => ({ default: m.NewTableDialog })));
@@ -65,6 +66,7 @@ export default function App() {
   const [importing, setImporting] = useState<{ conn: Conn; schema: string; table: string } | null>(null);
   const [creating, setCreating] = useState<{ conn: Conn; schema: string } | null>(null);
   const [creatingSchema, setCreatingSchema] = useState<Conn | null>(null);
+  const [droppingSchema, setDroppingSchema] = useState<{ conn: Conn; schema: SchemaInfo } | null>(null);
   const [scripting, setScripting] = useState<{ conn: Conn; schema: string } | null>(null);
   const [creatingView, setCreatingView] = useState<{ conn: Conn; schema: string } | null>(null);
   const [importTick, setImportTick] = useState(0);
@@ -89,6 +91,7 @@ export default function App() {
     openHistory,
     closeTabs,
     applyTableAction,
+    applySchemaDrop,
     pendingClose,
     cancelClose,
     confirmClose,
@@ -427,6 +430,20 @@ export default function App() {
       />
     </Suspense>
   );
+  const dropSchemaEl = droppingSchema && (
+    <Suspense fallback={null}>
+      <DropSchemaDialog
+        conn={droppingSchema.conn}
+        schema={droppingSchema.schema}
+        onClose={() => setDroppingSchema(null)}
+        onDone={() => {
+          const { conn, schema } = droppingSchema;
+          setDroppingSchema(null);
+          void refresh(conn, () => applySchemaDrop(conn.id, schema.name));
+        }}
+      />
+    </Suspense>
+  );
   const exportSchemaEl = scripting && (
     <Suspense fallback={null}>
       <ExportSchemaDialog conn={scripting.conn} schema={scripting.schema} onClose={() => setScripting(null)} />
@@ -527,6 +544,7 @@ export default function App() {
           onNewTable={(conn, schema) => setCreating({ conn, schema })}
           onNewView={(conn, schema) => setCreatingView({ conn, schema })}
           onNewSchema={setCreatingSchema}
+          onDropSchema={(conn, schema) => setDroppingSchema({ conn, schema })}
           onExportSchema={(conn, schema) => setScripting({ conn, schema })}
           onTableAction={(conn, schema, table, action) => setActing({ conn, schema, table, action })}
           onExport={(conn, schema, table) => setExporting({ conn, source: { kind: "table", schema, table, columns: conn.schema.schemas.find((s) => s.name === schema)?.tables.find((t) => t.name === table)?.columns.map((c) => c.name) ?? [] } })}
@@ -599,6 +617,7 @@ export default function App() {
       {newSchemaEl}
       {exportSchemaEl}
       {tableActionEl}
+      {dropSchemaEl}
       {/* Last, so it sits over whichever dialog asked to change a production source. */}
       {prodEl}
     </div>
