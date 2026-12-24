@@ -96,6 +96,13 @@ async fn plan_changes(
             );
         }
     }
+    for c in changes {
+        if let Change::RenameTable { to } = c {
+            let siblings = tables_in(conn, schema).await?;
+            let exact = conn.db.exact_table_names().await?;
+            change::check_rename_target(driver, table, to, &siblings, exact)?;
+        }
+    }
     change::plan(driver, schema, table, &existing, changes, &refs)
 }
 

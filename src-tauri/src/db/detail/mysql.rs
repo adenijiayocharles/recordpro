@@ -246,6 +246,7 @@ pub async fn table_detail(pool: &MySqlPool, schema: &str, table: &str) -> AppRes
         } else {
             TableKind::Table
         },
+        object: Default::default(),
         columns,
         indexes,
         foreign_keys,

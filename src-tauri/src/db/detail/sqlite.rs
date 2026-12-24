@@ -213,6 +213,7 @@ pub async fn table_detail(pool: &SqlitePool, _schema: &str, table: &str) -> AppR
         schema: SCHEMA.into(),
         name: table.to_string(),
         kind,
+        object: Default::default(),
         columns,
         indexes,
         foreign_keys,

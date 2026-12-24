@@ -28,8 +28,11 @@ import { useGlobalErrors } from "@/lib/hooks/useGlobalErrors";
 import { useIconTooltips } from "@/lib/hooks/useIconTooltips";
 import { useNoBrowserMenu } from "@/lib/hooks/useNoBrowserMenu";
 import { useShortcuts } from "@/lib/hooks/useShortcuts";
+import type { TableActionName } from "@/components/layout/tableActionItems";
+import type { TableInfo } from "@/lib/api";
 
 const NewTableDialog = lazy(() => import("@/components/dialogs/NewTableDialog").then((m) => ({ default: m.NewTableDialog })));
+const TableActionDialog = lazy(() => import("@/components/dialogs/TableActionDialog").then((m) => ({ default: m.TableActionDialog })));
 const ImportDialog = lazy(() => import("@/components/dialogs/ImportDialog").then((m) => ({ default: m.ImportDialog })));
 
 export default function App() {
@@ -59,6 +62,7 @@ export default function App() {
   const [importing, setImporting] = useState<{ conn: Conn; schema: string; table: string } | null>(null);
   const [creating, setCreating] = useState<{ conn: Conn; schema: string } | null>(null);
   const [importTick, setImportTick] = useState(0);
+  const [acting, setActing] = useState<{ conn: Conn; schema: string; table: TableInfo; action: TableActionName } | null>(null);
   const [exporting, setExporting] = useState<{ conn: Conn; source: ExportSource } | null>(null);
   const [status, setStatus] = useState<Status>({});
   const {
@@ -76,6 +80,7 @@ export default function App() {
     openConsole,
     openHistory,
     closeTabs,
+    applyTableAction,
     pendingClose,
     cancelClose,
     confirmClose,
@@ -223,13 +228,15 @@ export default function App() {
     dropConn(conn.id);
   };
 
-  const refresh = async (conn: Conn) => {
+  /** `then` runs with the new schema in the same render, so tabs never show the two out of step. */
+  const refresh = async (conn: Conn, then?: () => void) => {
     try {
       const schema = await api.getSchema(conn.id);
       setConns((cs) => cs.map((c) => (c.id === conn.id ? { ...c, schema, version: schema.version } : c)));
     } catch (e) {
       setNotice(`Could not refresh ${conn.config.name}: ${errorMessage(e)}`);
     }
+    then?.();
   };
 
   const save = async (config: ConnectionConfig, secrets: Secrets): Promise<{ id: string; error: string | null }> => {
@@ -386,6 +393,23 @@ export default function App() {
       />
     </Suspense>
   );
+  const tableActionEl = acting && (
+    <Suspense fallback={null}>
+      <TableActionDialog
+        conn={acting.conn}
+        schema={acting.schema}
+        table={acting.table.name}
+        isView={acting.table.kind === "view"}
+        action={acting.action}
+        onClose={() => setActing(null)}
+        onDone={(change) => {
+          const { conn, schema, table } = acting;
+          setActing(null);
+          void refresh(conn, () => applyTableAction(conn.id, schema, table.name, change));
+        }}
+      />
+    </Suspense>
+  );
   const importEl = importing && (
     <Suspense fallback={null}>
     <ImportDialog
@@ -461,6 +485,7 @@ export default function App() {
           onCompare={openCompare}
           onImport={(conn, schema, table) => setImporting({ conn, schema, table })}
           onNewTable={(conn, schema) => setCreating({ conn, schema })}
+          onTableAction={(conn, schema, table, action) => setActing({ conn, schema, table, action })}
           onExport={(conn, schema, table) => setExporting({ conn, source: { kind: "table", schema, table, columns: conn.schema.schemas.find((s) => s.name === schema)?.tables.find((t) => t.name === table)?.columns.map((c) => c.name) ?? [] } })}
           onOpenConsole={openConsole}
           onConnect={(c) => void connectConfig(c)}
@@ -523,10 +548,12 @@ export default function App() {
       {updateEl}
       {dialogEl}
       {confirmEl}
+      {exportEl}
+      {importEl}
+      {newTableEl}
+      {tableActionEl}
+      {/* Last, so it sits over whichever dialog asked to change a production source. */}
       {prodEl}
-{exportEl}
-{importEl}
-{newTableEl}
     </div>
   );
 }

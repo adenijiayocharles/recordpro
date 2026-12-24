@@ -507,6 +507,12 @@ pub fn plan(
         ref_key(driver, Some(schema), schema, table),
         existing.columns.iter().map(|c| c.name.clone()).collect(),
     );
+    if changes.iter().any(is_table_action) {
+        let [change] = changes else {
+            return invalid("Rename, truncate and drop are each done on their own");
+        };
+        return plan_table_action(driver, schema, table, existing, change);
+    }
     if existing.kind == crate::db::TableKind::View {
         return invalid("Views cannot be changed here");
     }
@@ -544,9 +550,94 @@ pub fn plan(
                 data_type,
                 using,
             } => plan_type(driver, &qt, name, data_type, using.as_deref(), &known, i),
+            Change::RenameTable { .. } | Change::TruncateTable | Change::DropTable => {
+                unreachable!("table actions are planned above")
+            }
         }
         .map_err(|e| AppError::Invalid(format!("Change {}: {e}", i + 1)))?;
         out.extend(steps);
     }
     Ok(out)
+}
+
+fn is_table_action(c: &Change) -> bool {
+    matches!(
+        c,
+        Change::RenameTable { .. } | Change::TruncateTable | Change::DropTable
+    )
+}
+
+fn plan_table_action(
+    driver: Driver,
+    schema: &str,
+    table: &str,
+    existing: &TableDetail,
+    change: &Change,
+) -> AppResult<Vec<Planned>> {
+    if matches!(driver, Driver::Mongodb | Driver::Redis) {
+        return Err(crate::db::not_sql());
+    }
+    let view = existing.kind == crate::db::TableKind::View;
+    let qt = qualified(driver, schema, table);
+    let (label, sql) = match change {
+        Change::DropTable if existing.object == ObjectType::MaterializedView => (
+            "DROP MATERIALIZED VIEW",
+            format!("DROP MATERIALIZED VIEW {qt}"),
+        ),
+        Change::DropTable if existing.object == ObjectType::ForeignTable => {
+            ("DROP FOREIGN TABLE", format!("DROP FOREIGN TABLE {qt}"))
+        }
+        Change::DropTable if view => ("DROP VIEW", format!("DROP VIEW {qt}")),
+        _ if view => return invalid("A view can only be dropped here"),
+        Change::DropTable => ("DROP TABLE", format!("DROP TABLE {qt}")),
+        Change::TruncateTable if driver == Driver::Sqlite => {
+            ("DELETE", format!("DELETE FROM {qt}"))
+        }
+        Change::TruncateTable => ("TRUNCATE", format!("TRUNCATE TABLE {qt}")),
+        Change::RenameTable { to } => {
+            check_name("New table name", to)?;
+            // MySQL takes a schema on the new name; the others keep the table where it is.
+            if driver == Driver::Mysql {
+                let target = qualified(driver, schema, to);
+                ("RENAME TABLE", format!("RENAME TABLE {qt} TO {target}"))
+            } else {
+                let target = q(driver, to);
+                (
+                    "ALTER TABLE",
+                    format!("ALTER TABLE {qt} RENAME TO {target}"),
+                )
+            }
+        }
+        _ => return invalid("This is not a table action"),
+    };
+    Ok(destructive(0, label, sql))
+}
+
+/// Whether `from` may be renamed to `to`, given the tables and views already in the schema.
+pub fn check_rename_target(
+    driver: Driver,
+    from: &str,
+    to: &str,
+    siblings: &[String],
+    exact_names: bool,
+) -> AppResult<()> {
+    check_name("New table name", to)?;
+    // PostgreSQL cuts a longer name short and only says so in a notice nobody sees.
+    if driver == Driver::Postgres && to.len() > 63 {
+        return invalid("PostgreSQL names can be at most 63 bytes long");
+    }
+    let same = |a: &str, b: &str| {
+        if exact_names {
+            a == b
+        } else {
+            a.eq_ignore_ascii_case(b)
+        }
+    };
+    if same(from, to) {
+        return invalid("The new name is the same as the old one");
+    }
+    if siblings.iter().any(|s| same(s, to)) {
+        return invalid(format!("There is already a table or view named {to}"));
+    }
+    Ok(())
 }

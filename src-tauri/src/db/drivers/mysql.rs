@@ -47,6 +47,15 @@ pub fn session_script(cfg: &ConnectionConfig) -> String {
     script
 }
 
+/// Whether this server tells `orders` and `Orders` apart, which its
+/// `lower_case_table_names` setting decides (0 on Linux, not on macOS or Windows).
+pub async fn exact_table_names(pool: &MySqlPool) -> AppResult<bool> {
+    let (setting,): (i64,) = sqlx::query_as("SELECT CAST(@@lower_case_table_names AS SIGNED)")
+        .fetch_one(pool)
+        .await?;
+    Ok(setting == 0)
+}
+
 pub async fn connect(
     cfg: &ConnectionConfig,
     password: Option<&str>,
