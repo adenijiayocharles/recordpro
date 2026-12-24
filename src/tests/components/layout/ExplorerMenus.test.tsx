@@ -1,0 +1,52 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Explorer } from "@/components/layout/Explorer";
+import type { Conn } from "@/lib/types";
+
+afterEach(cleanup);
+
+const table = (name: string, kind: "table" | "view") => ({ name, kind, columns: [] });
+function conn(driver: string, over: { read_only?: boolean; database?: string } = {}): Conn {
+  return {
+    id: driver,
+    sample: false,
+    version: "1",
+    config: { id: driver, name: `${driver} source`, driver, database: over.database ?? "shop", host: "localhost", port: 1, user: "u", file: "/tmp/a.db", advanced: { read_only: !!over.read_only } },
+    schema: { version: "1", database: "shop", schemas: [{ name: driver === "sqlite" ? "main" : "public", tables: [table("orders", "table"), table("paid", "view")] }] },
+  } as unknown as Conn;
+}
+function setup(c: Conn) {
+  const props = new Proxy({ saved: [c.config], conns: [c], activeTable: null, connecting: new Set<string>() } as Record<string, unknown>, {
+    get: (t, key: string) => (key in t ? t[key] : key.startsWith("on") ? (t[key] = vi.fn()) : undefined),
+  });
+  // Spread would drop the handlers made on demand, so each is named.
+  const handlers = Object.fromEntries(["onNewView", "onNewSchema", "onExportSchema"].map((n) => [n, props[n]]));
+  render(<Explorer {...(props as never as Parameters<typeof Explorer>[0])} saved={[c.config]} conns={[c]} activeTable={null} connecting={new Set()} {...handlers} />);
+  return handlers as Record<string, ReturnType<typeof vi.fn>>;
+}
+const rightClick = (text: string) => fireEvent.contextMenu(screen.getByText(text));
+const item = (name: string) => screen.queryByRole("menuitem", { name: new RegExp(`^${name}`) }) as HTMLButtonElement | null;
+
+describe("New view in the Explorer", () => {
+  it("is offered on a schema", async () => {
+    const c = conn("postgres");
+    const h = setup(c);
+    rightClick("public");
+    await userEvent.click(item("New view…")!);
+    expect(h.onNewView).toHaveBeenCalledWith(c, "public");
+  });
+  it("is offered on a SQLite source, which has no schema level", async () => {
+    const c = conn("sqlite");
+    const h = setup(c);
+    rightClick("sqlite source");
+    await userEvent.click(item("New view…")!);
+    expect(h.onNewView).toHaveBeenCalledWith(c, "main");
+  });
+  it("is disabled on a read-only source", () => {
+    setup(conn("postgres", { read_only: true }));
+    rightClick("public");
+    expect(item("New view…")!.getAttribute("aria-disabled")).toBe("true");
+  });
+});

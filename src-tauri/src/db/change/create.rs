@@ -50,6 +50,51 @@ fn comment_of(what: &str, c: &Option<String>) -> AppResult<Option<String>> {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct NewView {
+    pub name: String,
+    /// The `SELECT` behind the view, as typed.
+    pub query: String,
+}
+
+/// `CREATE VIEW` around a query the person wrote. It must be one statement that reads.
+pub fn plan_create_view(
+    driver: Driver,
+    schema: &str,
+    v: &NewView,
+    existing: &[String],
+) -> AppResult<Vec<Planned>> {
+    if matches!(driver, Driver::Mongodb | Driver::Redis) {
+        return Err(crate::db::not_sql());
+    }
+    check_name("View name", &v.name)?;
+    check_length(driver, &v.name)?;
+    if existing.iter().any(|e| same(driver, e, &v.name)) {
+        return invalid(format!("There is already a table or view named {}", v.name));
+    }
+    if !crate::db::detail::is_single_statement(&v.query) {
+        return invalid("The query must be one statement, with no ';' inside it, even in quotes");
+    }
+    let query = v.query.trim();
+    let query = query.strip_suffix(';').unwrap_or(query).trim_end();
+    if !matches!(
+        crate::db::detail::leading_keyword(query).as_str(),
+        "SELECT" | "WITH"
+    ) {
+        return invalid("A view is made from a SELECT query");
+    }
+    Ok(vec![Planned {
+        sql: format!(
+            "CREATE VIEW {} AS\n{query}",
+            qualified(driver, schema, &v.name)
+        ),
+        label: "CREATE VIEW".into(),
+        change: 0,
+        no_transaction: false,
+        destructive: false,
+    }])
+}
+
 /// The statements that create `table.name` in `schema`. `existing` are the
 /// tables already there, so a clash is reported before the database does.
 pub fn plan_create_table(

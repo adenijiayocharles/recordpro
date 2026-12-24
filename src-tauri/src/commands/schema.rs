@@ -174,6 +174,36 @@ pub async fn create_table(
     conn.db.apply_planned(&planned, true).await
 }
 
+/// The SQL that would create a view, written and checked by the backend.
+#[tauri::command]
+pub async fn preview_new_view(
+    id: String,
+    schema: String,
+    view: change::NewView,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<Planned>> {
+    let conn = state.conns.get(&id).await?;
+    let existing = tables_in(&conn, &schema).await?;
+    change::plan_create_view(conn.config.driver, &schema, &view, &existing)
+}
+
+/// Creates a view. The statement is written again here around the query.
+#[tauri::command]
+pub async fn create_view(
+    id: String,
+    schema: String,
+    view: change::NewView,
+    state: State<'_, AppState>,
+) -> AppResult<ApplyReport> {
+    let conn = state.conns.get(&id).await?;
+    if conn.config.advanced.read_only {
+        return Err(AppError::Invalid("This data source is read-only".into()));
+    }
+    let existing = tables_in(&conn, &schema).await?;
+    let planned = change::plan_create_view(conn.config.driver, &schema, &view, &existing)?;
+    conn.db.apply_planned(&planned, true).await
+}
+
 /// The SQL for pending row edits.
 #[tauri::command]
 pub async fn preview_edits(

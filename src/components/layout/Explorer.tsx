@@ -19,6 +19,7 @@ export interface ExplorerActions {
   onExport: (conn: Conn, schema: string, table: string) => void;
   onImport: (conn: Conn, schema: string, table: string) => void;
   onNewTable: (conn: Conn, schema: string) => void;
+  onNewView: (conn: Conn, schema: string) => void;
   onTableAction: (conn: Conn, schema: string, table: TableInfo, action: TableActionName) => void;
   onColumnAction: (conn: Conn, schema: string, table: string, column: string, action: ColumnActionName) => void;
   onCompare: (conn: Conn, schema?: string, table?: string) => void;
@@ -138,6 +139,8 @@ export function Explorer(props: Props) {
           { label: "Edit data source…", disabled: !!conn?.sample, onSelect: () => props.onEdit(config) },
           { label: "Collapse all", disabled: !conn, onSelect: () => conn && collapse(conn) },
           { separator: true },
+          // A SQLite file has no schema level, so what belongs to a schema sits here.
+          ...(conn && config.driver === "sqlite" ? [newView(conn, "main")] : []),
           { label: "New schema…", ...later(PHASE3) },
           { separator: true },
           { label: "Disconnect", disabled: !conn, hint: conn ? undefined : "Not connected", onSelect: () => conn && props.onDisconnect(conn) },
@@ -153,6 +156,7 @@ export function Explorer(props: Props) {
           { label: "Collapse all", onSelect: () => collapse(t.conn, t.schema.name) },
           { separator: true },
           { label: "New table…", onSelect: () => props.onNewTable(t.conn, t.schema.name) },
+          newView(t.conn, t.schema.name),
           { label: "Schema diagram", onSelect: () => props.onOpenDiagram(t.conn, t.schema.name) },
           { label: "Export…", ...later(PHASE3) },
         ];
@@ -163,7 +167,7 @@ export function Explorer(props: Props) {
           { separator: true },
           t.folder === "tables"
             ? { label: "New table…", onSelect: () => props.onNewTable(t.conn, t.schema.name) }
-            : { label: "New view…", ...later(PHASE3) },
+            : newView(t.conn, t.schema.name),
         ];
       case "table": {
         const d = t.conn.config.driver;
@@ -200,6 +204,12 @@ export function Explorer(props: Props) {
       }
     }
   };
+
+  const newView = (conn: Conn, schema: string): MenuItem => ({
+    label: "New view…",
+    ...(conn.config.advanced.read_only ? { disabled: true, hint: "This data source is read-only" } : {}),
+    onSelect: () => props.onNewView(conn, schema),
+  });
 
   const onMenu = (e: React.MouseEvent, target: Target) => {
     e.preventDefault();

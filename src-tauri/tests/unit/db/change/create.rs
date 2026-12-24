@@ -183,3 +183,65 @@ async fn sqlite_runs_what_it_plans() {
         .unwrap();
     assert_eq!(n, 3);
 }
+
+// ---- views ----
+
+fn view(name: &str, query: &str) -> NewView {
+    NewView {
+        name: name.into(),
+        query: query.into(),
+    }
+}
+
+#[test]
+fn writes_a_view_per_driver() {
+    let v = view("paying", "  SELECT id FROM customers;  ");
+    let sql = |d, s| plan_create_view(d, s, &v, &[]).unwrap()[0].sql.clone();
+    assert_eq!(
+        sql(Driver::Postgres, "public"),
+        "CREATE VIEW public.paying AS\nSELECT id FROM customers"
+    );
+    assert_eq!(
+        sql(Driver::Mysql, "shop"),
+        "CREATE VIEW `shop`.`paying` AS\nSELECT id FROM customers"
+    );
+    assert_eq!(
+        sql(Driver::Sqlite, "main"),
+        "CREATE VIEW \"paying\" AS\nSELECT id FROM customers"
+    );
+}
+
+#[test]
+fn a_view_takes_one_select_and_a_free_name() {
+    let plan = |name: &str, query: &str| {
+        plan_create_view(Driver::Postgres, "public", &view(name, query), &["orders".into()])
+    };
+    assert!(plan("v", "with a as (select 1) select * from a").is_ok());
+    assert!(plan("v", "-- note\n(select 1) union (select 2)").is_ok());
+    for query in ["", "  ", "DELETE FROM t", "DROP TABLE t", "SELECT 1; DROP TABLE t"] {
+        assert!(plan("v", query).is_err(), "{query:?} was accepted");
+    }
+    assert!(plan("orders", "SELECT 1").is_err());
+    assert!(plan("", "SELECT 1").is_err());
+    assert!(plan(&"v".repeat(64), "SELECT 1").is_err());
+    assert!(
+        plan_create_view(Driver::Redis, "x", &view("v", "SELECT 1"), &[]).is_err()
+    );
+}
+
+#[tokio::test]
+async fn sqlite_creates_the_view() {
+    let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let v = view("one", "SELECT 1 AS a -- trailing note");
+    let p = plan_create_view(Driver::Sqlite, "main", &v, &[]).unwrap();
+    let report = crate::db::Db::Sqlite(pool.clone())
+        .apply_planned(&p, true)
+        .await
+        .unwrap();
+    assert!(report.committed, "{report:?}");
+    let n: i64 = sqlx::query_scalar("SELECT a FROM one")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+}
