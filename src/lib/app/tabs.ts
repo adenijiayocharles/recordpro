@@ -44,10 +44,14 @@ export function afterTableAction(tabs: Tab[], activeKey: string | null, connId: 
   const open = tabs.find((t) => t.key === key);
   if (!open || open.kind !== "table") return { rest: tabs, activeKey, activeChanged: false };
   if (action.kind === "drop_table") return afterClose(tabs, activeKey, new Set([key]));
+  const newKey = action.kind === "rename_table" ? `${connId}/${schema}/${action.to}` : key;
+  const leftover = tabs.find((t) => t.key === newKey);
+  // Past both, so the page never reuses another tab's state (and its pending edits).
+  const epoch = Math.max(open.epoch ?? 0, leftover?.kind === "table" ? (leftover.epoch ?? 0) : 0) + 1;
   const next: Tab =
     action.kind === "truncate_table"
-      ? { ...open, epoch: (open.epoch ?? 0) + 1, filter: undefined }
-      : { key: `${connId}/${schema}/${action.to}`, kind: "table", connId, schema, table: action.to, title: action.to, view: open.view };
+      ? { ...open, epoch, filter: undefined }
+      : { key: newKey, kind: "table", connId, schema, table: action.to, title: action.to, view: open.view, epoch };
   // A tab left over from an earlier table with the new name would clash on the key.
   const rest = tabs.filter((t) => t === open || t.key !== next.key).map((t) => (t === open ? next : t));
   const wasActive = activeKey === open.key || activeKey === next.key;

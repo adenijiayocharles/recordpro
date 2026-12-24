@@ -547,11 +547,12 @@ export default function App() {
       {updateEl}
       {dialogEl}
       {confirmEl}
+      {exportEl}
+      {importEl}
+      {newTableEl}
+      {tableActionEl}
+      {/* Last, so it sits over whichever dialog asked to change a production source. */}
       {prodEl}
-{exportEl}
-{importEl}
-{newTableEl}
-{tableActionEl}
     </div>
   );
 }

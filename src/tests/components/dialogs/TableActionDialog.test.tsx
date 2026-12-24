@@ -64,6 +64,21 @@ describe("TableActionDialog", () => {
     expect(warning.textContent).not.toContain("customers");
   });
 
+  it("says nothing about cascades where the server refuses instead", async () => {
+    mocks.tableDetail.mockResolvedValue({ referenced_by: [fk("orders", "CASCADE")] });
+    render(<TableActionDialog conn={{ id: "c2", config: { driver: "postgres" } } as unknown as Conn} schema="main" table="customers" isView={false} action="drop" onClose={() => undefined} onDone={() => undefined} />);
+    await userEvent.type(confirmBox(), "customers");
+    await waitFor(() => expect(button("Drop table").disabled).toBe(false));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("asks for the rename SQL once typing pauses, not per key", async () => {
+    setup("rename");
+    await userEvent.type(screen.getByLabelText("New name"), "clients");
+    await waitFor(() => expect(button("Rename table").disabled).toBe(false));
+    expect(mocks.previewChanges).toHaveBeenCalledTimes(1);
+  });
+
   it("stays open and shows the server's refusal", async () => {
     mocks.applyChanges.mockResolvedValue({ ...ok, committed: false, statements: [{ sql: "x", ran: false, error: "FOREIGN KEY constraint failed" }] });
     const onDone = setup("drop");

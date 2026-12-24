@@ -25,7 +25,7 @@ export function TableActionDialog({ conn, schema, table, isView, action, onClose
   const [sql, setSql] = useState<string[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const [affected, setAffected] = useState<string[] | null>(action === "rename" ? [] : null);
+  const [affected, setAffected] = useState<string[] | null>(action === "rename" || conn.config.driver !== "sqlite" ? [] : null);
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
 
@@ -41,17 +41,24 @@ export function TableActionDialog({ conn, schema, table, isView, action, onClose
     setProblem(null);
     if (!asked) return;
     let current = true;
-    api
-      .previewChanges(conn.id, schema, table, [asked])
-      .then((p) => current && setSql(p.map((s) => s.sql + ";")))
-      .catch((e) => current && setProblem(errorMessage(e)));
+    // Checking a new name reads the schema, so wait for a pause in typing.
+    const wait = setTimeout(
+      () =>
+        void api
+          .previewChanges(conn.id, schema, table, [asked])
+          .then((p) => current && setSql(p.map((s) => s.sql + ";")))
+          .catch((e) => current && setProblem(errorMessage(e))),
+      asked.kind === "rename_table" ? 250 : 0,
+    );
     return () => {
       current = false;
+      clearTimeout(wait);
     };
   }, [conn.id, schema, table, changeKey]);
 
   useEffect(() => {
-    if (action === "rename") return;
+    // PostgreSQL and MySQL refuse to empty or drop a referenced table; only SQLite follows the cascade.
+    if (action === "rename" || conn.config.driver !== "sqlite") return;
     let current = true;
     api
       .tableDetail(conn.id, schema, table)
@@ -66,7 +73,7 @@ export function TableActionDialog({ conn, schema, table, isView, action, onClose
     return () => {
       current = false;
     };
-  }, [conn.id, schema, table, action]);
+  }, [conn.id, conn.config.driver, schema, table, action]);
 
   const confirmed = action === "rename" || typed === table;
   // For truncate and drop the foreign keys must have been read, so the warning is never skipped.

@@ -73,6 +73,11 @@ describe("table actions", () => {
     expect(r.rest.map((x) => x.key)).toEqual(["a/main/x", "a/main/z"]);
     expect(r.activeKey).toBe("a/main/z");
   });
+  it("never remounts a renamed tab onto a leftover's state", () => {
+    const stale = [t("y"), { ...t("z"), epoch: 2 } as Tab];
+    const r = afterTableAction(stale, "a/main/y", "a", "main", "y", { kind: "rename_table", to: "z" });
+    expect(r.rest[0]).toMatchObject({ key: "a/main/z", epoch: 3 });
+  });
   it("leaves other schemas, sources and unopened tables alone", () => {
     const others = [t("y", "b"), t("y", "a", "other")];
     const r = afterTableAction(others, "b/main/y", "a", "main", "y", { kind: "drop_table" });

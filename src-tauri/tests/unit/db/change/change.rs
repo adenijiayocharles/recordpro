@@ -1588,3 +1588,103 @@ async fn sqlite_runs_each_table_action() {
     run("clients", Change::DropTable).await;
     assert!(db.table_detail("main", "clients").await.is_err());
 }
+
+// ---- a locked table ----
+
+fn server(prefix: &str, driver: Driver) -> Option<(crate::connection::config::ConnectionConfig, Option<String>)> {
+    let var = |k: &str| std::env::var(format!("RECORDPRO_TEST_{prefix}_{k}")).ok();
+    let host = var("HOST")?;
+    let mut c = crate::connection::config::ConnectionConfig::sqlite(
+        "lock".into(),
+        "lock".into(),
+        String::new(),
+    );
+    c.driver = driver;
+    c.file = None;
+    c.host = host;
+    c.port = var("PORT")?.parse().unwrap();
+    c.user = var("USER")?;
+    c.database = var("DB")?;
+    Some((c, var("PASSWORD")))
+}
+
+fn drop_of(table: &str) -> Vec<Planned> {
+    vec![Planned {
+        sql: format!("DROP TABLE {table}"),
+        label: "DROP TABLE".into(),
+        change: 0,
+        no_transaction: false,
+        destructive: true,
+    }]
+}
+
+#[tokio::test]
+async fn live_postgres_gives_up_on_a_locked_table() {
+    let Some((c, password)) = server("PG", Driver::Postgres) else {
+        return;
+    };
+    let pool = crate::db::drivers::postgres::connect(&c, password.as_deref(), None)
+        .await
+        .unwrap();
+    for s in ["DROP TABLE IF EXISTS rp_locked", "CREATE TABLE rp_locked (id int)"] {
+        sqlx::raw_sql(s).execute(&pool).await.unwrap();
+    }
+    let mut holder = pool.acquire().await.unwrap();
+    sqlx::raw_sql("BEGIN; SELECT * FROM rp_locked")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let db = crate::db::Db::Postgres(pool.clone());
+    let plan = drop_of("rp_locked");
+    let report = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        db.apply_planned(&plan, true),
+    )
+    .await
+    .expect("the drop waited on the lock")
+    .unwrap();
+    assert!(report.statements[0].error.as_deref().unwrap().contains("lock timeout"));
+    assert!(report.rolled_back);
+    sqlx::raw_sql("ROLLBACK").execute(&mut *holder).await.unwrap();
+    sqlx::raw_sql("DROP TABLE rp_locked").execute(&pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn live_mysql_gives_up_on_a_locked_table() {
+    let Some((c, password)) = server("MYSQL", Driver::Mysql) else {
+        return;
+    };
+    let pool = crate::db::drivers::mysql::connect(&c, password.as_deref(), None)
+        .await
+        .unwrap();
+    for s in ["DROP TABLE IF EXISTS rp_locked", "CREATE TABLE rp_locked (id int)"] {
+        sqlx::raw_sql(s).execute(&pool).await.unwrap();
+    }
+    let mut holder = pool.acquire().await.unwrap();
+    sqlx::raw_sql("BEGIN").execute(&mut *holder).await.unwrap();
+    sqlx::raw_sql("SELECT * FROM rp_locked")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let db = crate::db::Db::MySql(pool.clone());
+    let plan = drop_of("rp_locked");
+    let report = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        db.apply_planned(&plan, true),
+    )
+    .await
+    .expect("the drop waited on the lock")
+    .unwrap();
+    assert!(report.statements[0].error.as_deref().unwrap().contains("Lock wait timeout"));
+    sqlx::raw_sql("ROLLBACK").execute(&mut *holder).await.unwrap();
+    drop(holder);
+    // The short wait must not stay on the pooled connection.
+    for _ in 0..4 {
+        let (wait,): (u64,) = sqlx::query_as("SELECT @@session.lock_wait_timeout")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(wait > 1000, "lock_wait_timeout left at {wait}");
+    }
+    sqlx::raw_sql("DROP TABLE rp_locked").execute(&pool).await.unwrap();
+}
