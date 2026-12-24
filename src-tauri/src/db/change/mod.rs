@@ -343,6 +343,7 @@ mod run;
 mod tests;
 
 pub use create::{
-    NewTable, NewView, plan_create_schema, plan_create_table, plan_create_view, plan_drop_schema,
+    Charset, Encoding, NewTable, NewView, plan_create_schema, plan_create_table, plan_create_view,
+    plan_drop_schema,
 };
 pub use plan::{check_rename_target, plan};

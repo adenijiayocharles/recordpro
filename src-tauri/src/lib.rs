@@ -100,6 +100,7 @@ pub fn run() {
             commands::schema::create_table,
             commands::schema::preview_new_view,
             commands::schema::create_view,
+            commands::schema::list_charsets,
             commands::schema::preview_new_schema,
             commands::schema::create_schema,
             commands::schema::preview_drop_schema,

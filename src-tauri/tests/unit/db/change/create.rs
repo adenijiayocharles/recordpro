@@ -250,7 +250,7 @@ async fn sqlite_creates_the_view() {
 
 #[test]
 fn writes_a_schema_per_driver() {
-    let sql = |d, name| plan_create_schema(d, name, &[], false).unwrap()[0].sql.clone();
+    let sql = |d, name| plan_create_schema(d, name, &[], false, &Encoding::default(), &[]).unwrap()[0].sql.clone();
     assert_eq!(sql(Driver::Postgres, "audit"), "CREATE SCHEMA audit");
     assert_eq!(sql(Driver::Mysql, "audit"), "CREATE DATABASE `audit`");
     assert_eq!(
@@ -262,14 +262,14 @@ fn writes_a_schema_per_driver() {
 #[test]
 fn a_schema_needs_a_free_name_somewhere_it_will_show() {
     let taken = vec!["public".to_string()];
-    assert!(plan_create_schema(Driver::Postgres, "public", &taken, false).is_err());
-    assert!(plan_create_schema(Driver::Postgres, "  ", &taken, false).is_err());
-    assert!(plan_create_schema(Driver::Postgres, &"s".repeat(64), &taken, false).is_err());
+    assert!(plan_create_schema(Driver::Postgres, "public", &taken, false, &Encoding::default(), &[]).is_err());
+    assert!(plan_create_schema(Driver::Postgres, "  ", &taken, false, &Encoding::default(), &[]).is_err());
+    assert!(plan_create_schema(Driver::Postgres, &"s".repeat(64), &taken, false, &Encoding::default(), &[]).is_err());
     // PostgreSQL shows every schema of its database; MySQL only the database the source names.
-    assert!(plan_create_schema(Driver::Postgres, "audit", &taken, true).is_ok());
-    assert!(plan_create_schema(Driver::Mysql, "audit", &taken, true).is_err());
-    assert!(plan_create_schema(Driver::Sqlite, "audit", &taken, false).is_err());
-    assert!(plan_create_schema(Driver::Redis, "audit", &taken, false).is_err());
+    assert!(plan_create_schema(Driver::Postgres, "audit", &taken, true, &Encoding::default(), &[]).is_ok());
+    assert!(plan_create_schema(Driver::Mysql, "audit", &taken, true, &Encoding::default(), &[]).is_err());
+    assert!(plan_create_schema(Driver::Sqlite, "audit", &taken, false, &Encoding::default(), &[]).is_err());
+    assert!(plan_create_schema(Driver::Redis, "audit", &taken, false, &Encoding::default(), &[]).is_err());
 }
 
 fn server(prefix: &str, driver: Driver) -> Option<(crate::connection::config::ConnectionConfig, String)> {
@@ -302,7 +302,7 @@ async fn creates_and_lists(db: crate::db::Db, driver: Driver, drop: &str) {
         assert!(db.apply_planned(&plan, false).await.unwrap().committed, "{sql}");
     };
     run(drop).await;
-    let planned = plan_create_schema(driver, "rp_new", &[], false).unwrap();
+    let planned = plan_create_schema(driver, "rp_new", &[], false, &Encoding::default(), &[]).unwrap();
     assert!(db.apply_planned(&planned, true).await.unwrap().committed);
     let listed = async || db.schema().await.unwrap().schemas;
     assert!(
@@ -375,4 +375,78 @@ fn refuses_to_drop_what_is_not_listed_or_would_break_the_source() {
     assert!(plan_drop_schema(Driver::Mysql, "sales", &have, true, false).is_err());
     assert!(plan_drop_schema(Driver::Sqlite, "sales", &have, false, false).is_err());
     assert!(plan_drop_schema(Driver::Redis, "sales", &have, false, false).is_err());
+}
+
+fn encoding(charset: Option<&str>, collation: Option<&str>) -> Encoding {
+    Encoding {
+        charset: charset.map(Into::into),
+        collation: collation.map(Into::into),
+    }
+}
+
+#[test]
+fn a_mysql_database_takes_an_encoding_the_server_has() {
+    let known = [Charset {
+        name: "latin1".into(),
+        default_collation: "latin1_swedish_ci".into(),
+        collations: vec!["latin1_bin".into(), "latin1_swedish_ci".into()],
+    }];
+    let sql = |e| {
+        plan_create_schema(Driver::Mysql, "audit", &[], false, &e, &known)
+            .map(|p| p[0].sql.clone())
+    };
+    assert_eq!(sql(encoding(None, None)).unwrap(), "CREATE DATABASE `audit`");
+    assert_eq!(
+        sql(encoding(Some("latin1"), None)).unwrap(),
+        "CREATE DATABASE `audit` CHARACTER SET latin1"
+    );
+    assert_eq!(
+        sql(encoding(Some("latin1"), Some("latin1_bin"))).unwrap(),
+        "CREATE DATABASE `audit` CHARACTER SET latin1 COLLATE latin1_bin"
+    );
+    assert!(sql(encoding(Some("latin1; DROP DATABASE x"), None)).is_err());
+    assert!(sql(encoding(Some("latin1"), Some("utf8mb4_bin"))).is_err());
+    assert!(sql(encoding(None, Some("latin1_bin"))).is_err());
+    assert!(
+        plan_create_schema(
+            Driver::Postgres,
+            "audit",
+            &[],
+            false,
+            &encoding(Some("latin1"), None),
+            &known
+        )
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn live_mysql_creates_a_database_with_the_chosen_encoding() {
+    let Some((mut c, password)) = server("MYSQL", Driver::Mysql) else {
+        return;
+    };
+    c.database = String::new();
+    let pool = crate::db::drivers::mysql::connect(&c, Some(&password), None)
+        .await
+        .unwrap();
+    let db = crate::db::Db::MySql(pool.clone());
+    let known = db.charsets().await.unwrap();
+    let latin1 = known.iter().find(|c| c.name == "latin1").unwrap();
+    assert_eq!(latin1.default_collation, "latin1_swedish_ci");
+    assert!(latin1.collations.iter().any(|c| c == "latin1_bin"));
+
+    let drop = "DROP DATABASE IF EXISTS rp_enc";
+    sqlx::raw_sql(drop).execute(&pool).await.unwrap();
+    let chosen = encoding(Some("latin1"), Some("latin1_bin"));
+    let planned = plan_create_schema(Driver::Mysql, "rp_enc", &[], false, &chosen, &known).unwrap();
+    assert!(db.apply_planned(&planned, true).await.unwrap().committed);
+    let made: (String, String) = sqlx::query_as(
+        "SELECT CAST(DEFAULT_CHARACTER_SET_NAME AS CHAR), CAST(DEFAULT_COLLATION_NAME AS CHAR) \
+         FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'rp_enc'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(made, ("latin1".into(), "latin1_bin".into()));
+    sqlx::raw_sql(drop).execute(&pool).await.unwrap();
 }

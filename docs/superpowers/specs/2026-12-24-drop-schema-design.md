@@ -15,5 +15,8 @@ The Explorer can create a schema (PostgreSQL) or database (MySQL) but not drop o
 2. Never cascade: safest, but the schema must be emptied first.
 3. Always cascade: quickest, easiest way to lose data.
 
+## Encoding for a new MySQL database
+"New database…" offers a character set and, once one is chosen, its collation, both read from the server. Left alone, the server decides. PostgreSQL schemas have no encoding, so that dialog is unchanged.
+
 ## Not included
 Dropping a PostgreSQL database. The Explorer lists only the connected database's schemas.

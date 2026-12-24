@@ -64,11 +64,11 @@ describe("New schema in the Explorer", () => {
   it("needs a MySQL source that names no database", () => {
     setup(conn("mysql"));
     rightClick("mysql source");
-    expect(off("New schema…")).toBe(true);
+    expect(off("New database…")).toBe(true);
     cleanup();
     setup(conn("mysql", { database: "" }));
     rightClick("mysql source");
-    expect(off("New schema…")).toBe(false);
+    expect(off("New database…")).toBe(false);
   });
   it("is off on SQLite and read-only sources", () => {
     setup(conn("sqlite"));

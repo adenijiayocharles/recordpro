@@ -224,7 +224,7 @@ export function Explorer(props: Props) {
           : config.advanced.read_only
             ? "This data source is read-only"
             : undefined;
-    return { label: "New schema…", disabled: !!why, hint: why, onSelect: () => conn && props.onNewSchema(conn) };
+    return { label: config.driver === "mysql" ? "New database…" : "New schema…", disabled: !!why, hint: why, onSelect: () => conn && props.onNewSchema(conn) };
   };
 
   const dropSchema = (conn: Conn, schema: SchemaInfo): MenuItem => {
