@@ -111,4 +111,12 @@ describe("cell menu", () => {
     expect(planNewRows("1\tann\t\n\n2\tNULL\t{}\n", 3)).toEqual([["1", "ann", undefined], ["2", null, "{}"]]);
     expect(planNewRows("1\t2\t3\t4", 2)).toEqual([["1", "2"]]);
   });
+
+  it("lists the tables that reference the row", () => {
+    const run = vi.fn();
+    const menu = buildCellMenu(ctx({ actions: { ...ctx().actions, referencing: [{ label: "orders (customer_id)", run }] } }));
+    const entry = menu.find((i) => !("separator" in i) && i.label === "Referencing rows");
+    expect(entry).toMatchObject({ submenu: [{ label: "orders (customer_id)", onSelect: run }] });
+    expect(labels(buildCellMenu(ctx({ actions: { ...ctx().actions, referencing: [] } })))).not.toContain("Referencing rows");
+  });
 });

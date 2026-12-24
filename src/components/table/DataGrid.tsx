@@ -72,9 +72,11 @@ interface Props {
   onQuickFilter?: (column: ColumnInfo, condition: string) => void;
   /** Foreign key columns: ⌘-click on a value (or the menu item) opens the row it points at. */
   follow?: { has: (column: string) => boolean; label: (column: string) => string; go: (row: number, column: string) => void };
+  /** Tables with rows that point at this row, for the right-click menu. */
+  referencing?: (row: number) => { label: string; run: () => void }[];
 }
 
-export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedColumn, onSelectColumn, resetKey, edit, driver, sqlTable, onQuickFilter, follow }: Props) {
+export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedColumn, onSelectColumn, resetKey, edit, driver, sqlTable, onQuickFilter, follow, referencing }: Props) {
   const st = useSettings();
   const { nullText } = st;
   const rowH = ROW_HEIGHTS[st.rowHeight];
@@ -355,6 +357,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
         actions: {
           viewJson: () => setJsonView({ row, col: columns[col].name }),
           followRef: follow?.has(columns[col].name) ? { label: follow.label(columns[col].name), run: () => follow.go(row, columns[col].name) } : undefined,
+          referencing: referencing?.(row),
           editInModal: () => setModal({ row, col }),
           setNull,
           quickFilter: onQuickFilter,

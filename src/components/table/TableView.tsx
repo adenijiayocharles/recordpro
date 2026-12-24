@@ -21,7 +21,7 @@ import { formatOrderBy } from "@/lib/db/orderBy";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { getSettings } from "@/lib/app/settings";
 import { joinFilter } from "@/lib/db/quickFilter";
-import { referenceFilter } from "@/lib/db/followRef";
+import { referenceFilter, referencingRows } from "@/lib/db/followRef";
 import { qualifiedName } from "@/lib/db/sql";
 import { copyText } from "@/lib/app/clipboard";
 import { useFlash } from "@/lib/hooks/useFlash";
@@ -221,6 +221,18 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
     // deleteRows is defined below and only reads state through its own closure.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canEditRows, rowEdits, loaded, inserts, keyAt, picked, table.columns, pkColumns, detail]);
+
+  // What the database holds is what other rows point at, so pending edits are ignored here.
+  const referencing = useMemo(() => {
+    const keys = detail?.referenced_by ?? [];
+    if (keys.length === 0) return undefined;
+    return (row: number) => {
+      const saved = loaded[row];
+      if (!saved) return [];
+      const valueOf = (column: string) => saved[table.columns.findIndex((c) => c.name === column)];
+      return referencingRows(conn.config.driver, keys, conn.schema.schemas, schema, valueOf).map((r) => ({ label: r.label, run: () => onOpenReference(r.schema, r.table, r.filter) }));
+    };
+  }, [detail, loaded, table.columns, conn.schema, conn.config.driver, schema, onOpenReference]);
 
   // Foreign keys of this table whose target is in the explorer, by the columns they start from.
   const follow = useMemo(() => {
@@ -456,6 +468,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
               sqlTable={qualifiedName(conn.config.driver, schema, table.name)}
               onQuickFilter={(_, condition) => applyFilter(joinFilter(filter, condition))}
               follow={follow}
+              referencing={referencing}
               resetKey={`${conn.id}/${schema}/${table.name}/${offset}/${sort?.column}/${sort?.dir}`}
             />
           )}
