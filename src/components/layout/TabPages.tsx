@@ -52,7 +52,7 @@ export function TabPages({ tabs, activeKey, conns, sqlConns, importTick, onStatu
       {tabs.map((t) => {
         const active = t.key === activeKey;
         const pane = (children: ReactNode) => (
-          <Pane key={t.key} hidden={!active} title={t.title}>
+          <Pane key={t.kind === "table" ? `${t.key}:${t.epoch ?? 0}` : t.key} hidden={!active} title={t.title}>
             {children}
           </Pane>
         );

@@ -309,7 +309,9 @@ export interface ChangeType {
   using: string | null;
 }
 
-export type Change = AddColumn | AddIndex | DropColumn | DropIndex | RenameColumn | ChangeType;
+export type TableAction = { kind: "rename_table"; to: string } | { kind: "truncate_table" } | { kind: "drop_table" };
+
+export type Change = AddColumn | AddIndex | DropColumn | DropIndex | RenameColumn | ChangeType | TableAction;
 
 export interface Value {
   column: string;
