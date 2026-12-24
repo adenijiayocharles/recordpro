@@ -8,6 +8,7 @@ import { qualifiedName, quoteIdent, selectDistinct, selectTop } from "@/lib/db/s
 import { DRIVER_LABEL, connDetail, type Conn, type TableViewMode } from "@/lib/types";
 import { TextInput } from "@/components/common/ui";
 import { copyText } from "@/lib/app/clipboard";
+import { tableActionItems, type TableActionName } from "@/components/layout/tableActionItems";
 
 export interface ExplorerActions {
   onOpenTable: (conn: Conn, schema: string, table: string, view?: TableViewMode) => void;
@@ -17,6 +18,7 @@ export interface ExplorerActions {
   onExport: (conn: Conn, schema: string, table: string) => void;
   onImport: (conn: Conn, schema: string, table: string) => void;
   onNewTable: (conn: Conn, schema: string) => void;
+  onTableAction: (conn: Conn, schema: string, table: TableInfo, action: TableActionName) => void;
   onCompare: (conn: Conn, schema?: string, table?: string) => void;
   onOpenConsole: (conn: Conn, sql: string, run: boolean) => void;
   onConnect: (config: ConnectionConfig) => void;
@@ -177,9 +179,9 @@ export function Explorer(props: Props) {
           { label: "Import data…", onSelect: () => props.onImport(t.conn, t.schema.name, t.table.name) },
           { label: "Compare…", onSelect: () => props.onCompare(t.conn, t.schema.name, t.table.name) },
           { separator: true },
-          { label: "Rename…", ...later(PHASE3) },
-          { label: "Truncate…", ...later(PHASE3) },
-          { label: "Drop…", danger: true, ...later(PHASE3) },
+          ...tableActionItems(t.table.kind === "view", t.conn.config.advanced.read_only, (action) =>
+            props.onTableAction(t.conn, t.schema.name, t.table, action),
+          ),
         ];
       }
       case "column": {
