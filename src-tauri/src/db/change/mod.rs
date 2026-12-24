@@ -89,6 +89,14 @@ pub struct AddIndex {
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Change {
+    /// Destructive: everything that uses the old name stops working.
+    RenameTable {
+        to: String,
+    },
+    /// Destructive: every row is gone.
+    TruncateTable,
+    /// Destructive: the table (or view) is gone.
+    DropTable,
     AddColumn(AddColumn),
     AddIndex(AddIndex),
     /// Destructive: the column and its data are gone.
@@ -327,4 +335,4 @@ mod run;
 mod tests;
 
 pub use create::{plan_create_table, NewTable};
-pub use plan::plan;
+pub use plan::{check_rename_target, plan};

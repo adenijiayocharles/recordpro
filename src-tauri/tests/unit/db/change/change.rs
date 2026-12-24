@@ -408,7 +408,7 @@ fn changes_deserialize_from_the_front_end_shape() {
         matches!(&c[0], Change::AddColumn(a) if a.key == ColumnKey::PrimaryKey && a.position == Position::After("id".into()))
     );
     assert!(matches!(&c[1], Change::AddIndex(i) if i.columns == ["a"]));
-    assert!(serde_json::from_str::<Vec<Change>>(r#"[{"kind":"drop_table","name":"x"}]"#).is_err());
+    assert!(serde_json::from_str::<Vec<Change>>(r#"[{"kind":"drop_database","name":"x"}]"#).is_err());
 }
 
 // ---- execution ----
@@ -1009,7 +1009,7 @@ fn destructive_changes_deserialize_and_unknown_kinds_still_fail() {
     )
     .unwrap();
     assert_eq!(c.len(), 4);
-    assert!(serde_json::from_str::<Vec<Change>>(r#"[{"kind":"drop_table","name":"a"}]"#).is_err());
+    assert!(serde_json::from_str::<Vec<Change>>(r#"[{"kind":"drop_database","name":"a"}]"#).is_err());
 }
 
 #[tokio::test]
@@ -1452,4 +1452,139 @@ async fn live_mysql_destructive() {
         "rp_dparent",
     )
     .await;
+}
+
+// ---- table actions ----
+
+fn rename_to(to: &str) -> Vec<Change> {
+    vec![Change::RenameTable { to: to.into() }]
+}
+
+#[test]
+fn table_actions_per_driver() {
+    assert_eq!(
+        sql(Driver::Postgres, rename_to("clients")),
+        ["ALTER TABLE public.customers RENAME TO clients"]
+    );
+    assert_eq!(
+        sql(Driver::Mysql, rename_to("clients")),
+        ["RENAME TABLE `public`.`customers` TO `public`.`clients`"]
+    );
+    assert_eq!(
+        sql(Driver::Sqlite, rename_to("clients")),
+        [r#"ALTER TABLE "customers" RENAME TO "clients""#]
+    );
+    assert_eq!(
+        sql(Driver::Postgres, vec![Change::TruncateTable]),
+        ["TRUNCATE TABLE public.customers"]
+    );
+    assert_eq!(
+        sql(Driver::Sqlite, vec![Change::TruncateTable]),
+        [r#"DELETE FROM "customers""#]
+    );
+    assert_eq!(
+        sql(Driver::Mysql, vec![Change::DropTable]),
+        ["DROP TABLE `public`.`customers`"]
+    );
+    assert_eq!(
+        sql(Driver::Postgres, rename_to(r#"my "new" table"#)),
+        [r#"ALTER TABLE public.customers RENAME TO "my ""new"" table""#]
+    );
+}
+
+#[test]
+fn table_actions_are_alone_and_destructive() {
+    for c in [
+        rename_to("clients"),
+        vec![Change::TruncateTable],
+        vec![Change::DropTable],
+    ] {
+        let planned = plan(
+            Driver::Postgres,
+            "public",
+            "customers",
+            &detail(),
+            &c,
+            &RefColumns::new(),
+        )
+        .unwrap();
+        assert!(planned.iter().all(|p| p.destructive));
+    }
+    let two = vec![Change::DropTable, Change::AddColumn(col("x", "text"))];
+    assert!(err(Driver::Postgres, two).contains("on their own"));
+}
+
+#[test]
+fn views_can_only_be_dropped() {
+    let mut view = detail();
+    view.kind = TableKind::View;
+    let run = |c: Change| {
+        plan(
+            Driver::Postgres,
+            "public",
+            "customers",
+            &view,
+            &[c],
+            &RefColumns::new(),
+        )
+    };
+    assert_eq!(
+        run(Change::DropTable).unwrap()[0].sql,
+        "DROP VIEW public.customers"
+    );
+    assert!(run(Change::TruncateTable).is_err());
+    assert!(run(Change::RenameTable { to: "x".into() }).is_err());
+}
+
+#[test]
+fn rename_target_is_checked() {
+    let others = vec!["customers".to_string(), "Orders".to_string()];
+    let check = |d, to: &str| check_rename_target(d, "customers", to, &others);
+    assert!(check(Driver::Sqlite, "orders").is_err());
+    assert!(check(Driver::Mysql, "ORDERS").is_err());
+    assert!(check(Driver::Postgres, "orders").is_ok());
+    assert!(check(Driver::Postgres, "Orders").is_err());
+    assert!(check(Driver::Postgres, "customers").is_err());
+    assert!(check(Driver::Sqlite, "Customers").is_err());
+    assert!(check(Driver::Postgres, "  ").is_err());
+}
+
+#[test]
+fn table_actions_deserialize() {
+    let c: Vec<Change> = serde_json::from_str(
+        r#"[{"kind":"rename_table","to":"b"},{"kind":"truncate_table"},{"kind":"drop_table"}]"#,
+    )
+    .unwrap();
+    assert_eq!(c.len(), 3);
+}
+
+#[tokio::test]
+async fn sqlite_runs_each_table_action() {
+    let (db, pool) = lite().await;
+    let run = async |table: &str, change: Change| {
+        let existing = db.table_detail("main", table).await.unwrap();
+        let planned = plan(
+            Driver::Sqlite,
+            "main",
+            table,
+            &existing,
+            &[change],
+            &RefColumns::new(),
+        )
+        .unwrap();
+        assert!(db.apply_planned(&planned, true).await.unwrap().committed);
+    };
+    sqlx::query("INSERT INTO customers (name) VALUES ('a')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    run("customers", Change::RenameTable { to: "clients".into() }).await;
+    run("clients", Change::TruncateTable).await;
+    let (rows,): (i64,) = sqlx::query_as("SELECT count(*) FROM clients")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+    run("clients", Change::DropTable).await;
+    assert!(db.table_detail("main", "clients").await.is_err());
 }
