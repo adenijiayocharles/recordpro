@@ -482,6 +482,8 @@ const describeChanges = (table: string, changes: Change[]) => {
 };
 
 export const api = {
+  previewNewSchema: (id: string, name: string) => invoke<Planned[]>("preview_new_schema", { id, name }),
+  createSchema: (id: string, name: string) => write(id, "create a schema", () => invoke<ApplyReport>("create_schema", { id, name })),
   previewNewView: (id: string, schema: string, view: NewView) => invoke<Planned[]>("preview_new_view", { id, schema, view }),
   createView: (id: string, schema: string, view: NewView) => write(id, "create a view", () => invoke<ApplyReport>("create_view", { id, schema, view })),
   listConnections: () => invoke<ConnectionConfig[]>("list_connections"),

@@ -214,15 +214,28 @@ pub async fn schema(pool: &MySqlPool) -> AppResult<Schema> {
             documents: None,
         });
     }
-    // The database in use appears even when it has no tables.
-    if let Some(db) = &database
-        && !schemas.iter().any(|s| &s.name == db)
-    {
-        schemas.push(SchemaInfo {
-            name: db.clone(),
-            tables: vec![],
-        });
+    // Databases with no tables appear too: the one in use, or every one when none is.
+    let empty: Vec<String> = match &database {
+        Some(db) => vec![db.clone()],
+        None => sqlx::query(AssertSqlSafe(format!(
+            "SELECT CAST(SCHEMA_NAME AS CHAR) FROM information_schema.SCHEMATA WHERE {}",
+            scoped("SCHEMA_NAME")
+        )))
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .map(|r| r.try_get(0))
+        .collect::<Result<_, _>>()?,
+    };
+    for name in empty {
+        if !schemas.iter().any(|s| s.name == name) {
+            schemas.push(SchemaInfo {
+                name,
+                tables: vec![],
+            });
+        }
     }
+    schemas.sort_by(|a, b| a.name.cmp(&b.name));
     for r in &column_rows {
         let (sname, tname, cname): (String, String, String) =
             (r.try_get(0)?, r.try_get(1)?, r.try_get(2)?);

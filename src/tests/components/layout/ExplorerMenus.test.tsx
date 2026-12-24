@@ -50,3 +50,33 @@ describe("New view in the Explorer", () => {
     expect(item("New view…")!.getAttribute("aria-disabled")).toBe("true");
   });
 });
+
+const off = (name: string) => item(name)!.getAttribute("aria-disabled") === "true";
+
+describe("New schema in the Explorer", () => {
+  it("is offered on a PostgreSQL source", async () => {
+    const c = conn("postgres");
+    const h = setup(c);
+    rightClick("postgres source");
+    await userEvent.click(item("New schema…")!);
+    expect(h.onNewSchema).toHaveBeenCalledWith(c);
+  });
+  it("needs a MySQL source that names no database", () => {
+    setup(conn("mysql"));
+    rightClick("mysql source");
+    expect(off("New schema…")).toBe(true);
+    cleanup();
+    setup(conn("mysql", { database: "" }));
+    rightClick("mysql source");
+    expect(off("New schema…")).toBe(false);
+  });
+  it("is off on SQLite and read-only sources", () => {
+    setup(conn("sqlite"));
+    rightClick("sqlite source");
+    expect(off("New schema…")).toBe(true);
+    cleanup();
+    setup(conn("postgres", { read_only: true }));
+    rightClick("postgres source");
+    expect(off("New schema…")).toBe(true);
+  });
+});

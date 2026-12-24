@@ -20,6 +20,7 @@ export interface ExplorerActions {
   onImport: (conn: Conn, schema: string, table: string) => void;
   onNewTable: (conn: Conn, schema: string) => void;
   onNewView: (conn: Conn, schema: string) => void;
+  onNewSchema: (conn: Conn) => void;
   onTableAction: (conn: Conn, schema: string, table: TableInfo, action: TableActionName) => void;
   onColumnAction: (conn: Conn, schema: string, table: string, column: string, action: ColumnActionName) => void;
   onCompare: (conn: Conn, schema?: string, table?: string) => void;
@@ -141,7 +142,8 @@ export function Explorer(props: Props) {
           { separator: true },
           // A SQLite file has no schema level, so what belongs to a schema sits here.
           ...(conn && config.driver === "sqlite" ? [newView(conn, "main")] : []),
-          { label: "New schema…", ...later(PHASE3) },
+          // MongoDB and Redis have no schemas to make.
+          ...(config.driver === "mongodb" || config.driver === "redis" ? [] : [newSchema(config, conn)]),
           { separator: true },
           { label: "Disconnect", disabled: !conn, hint: conn ? undefined : "Not connected", onSelect: () => conn && props.onDisconnect(conn) },
           { label: "Remove data source…", danger: true, disabled: !!conn?.sample, hint: conn?.sample ? "The sample is not saved" : undefined, onSelect: () => props.onRemove(config) },
@@ -210,6 +212,19 @@ export function Explorer(props: Props) {
     ...(conn.config.advanced.read_only ? { disabled: true, hint: "This data source is read-only" } : {}),
     onSelect: () => props.onNewView(conn, schema),
   });
+
+  const newSchema = (config: ConnectionConfig, conn: Conn | null): MenuItem => {
+    const why = !conn
+      ? "Connect first"
+      : config.driver === "sqlite"
+        ? "SQLite has no schemas"
+        : config.driver === "mysql" && config.database
+          ? "This source names one database, so only that one is shown"
+          : config.advanced.read_only
+            ? "This data source is read-only"
+            : undefined;
+    return { label: "New schema…", disabled: !!why, hint: why, onSelect: () => conn && props.onNewSchema(conn) };
+  };
 
   const onMenu = (e: React.MouseEvent, target: Target) => {
     e.preventDefault();

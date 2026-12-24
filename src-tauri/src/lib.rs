@@ -100,6 +100,8 @@ pub fn run() {
             commands::schema::create_table,
             commands::schema::preview_new_view,
             commands::schema::create_view,
+            commands::schema::preview_new_schema,
+            commands::schema::create_schema,
             commands::schema::apply_changes,
             commands::query::run_query,
             commands::query::check_sql,

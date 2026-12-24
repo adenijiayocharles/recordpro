@@ -95,6 +95,39 @@ pub fn plan_create_view(
     }])
 }
 
+/// `CREATE SCHEMA`, which MySQL calls a database. `existing` are the schemas listed now;
+/// `database_named` is whether the source names a database.
+pub fn plan_create_schema(
+    driver: Driver,
+    name: &str,
+    existing: &[String],
+    database_named: bool,
+) -> AppResult<Vec<Planned>> {
+    let (what, label) = match driver {
+        Driver::Postgres => ("SCHEMA", "CREATE SCHEMA"),
+        Driver::Mysql if !database_named => ("DATABASE", "CREATE DATABASE"),
+        Driver::Mysql => {
+            return invalid(
+                "This source names one database, so only that one is shown. Clear the database field to work with several.",
+            );
+        }
+        Driver::Sqlite => return invalid("SQLite has no schemas"),
+        Driver::Mongodb | Driver::Redis => return Err(crate::db::not_sql()),
+    };
+    check_name("Schema name", name)?;
+    check_length(driver, name)?;
+    if existing.iter().any(|e| same(driver, e, name)) {
+        return invalid(format!("There is already a schema named {name}"));
+    }
+    Ok(vec![Planned {
+        sql: format!("CREATE {what} {}", q(driver, name)),
+        label: label.into(),
+        change: 0,
+        no_transaction: false,
+        destructive: false,
+    }])
+}
+
 /// The statements that create `table.name` in `schema`. `existing` are the
 /// tables already there, so a clash is reported before the database does.
 pub fn plan_create_table(

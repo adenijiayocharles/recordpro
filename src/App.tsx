@@ -32,6 +32,7 @@ import type { TableActionName } from "@/components/layout/tableActionItems";
 import type { TableInfo } from "@/lib/api";
 
 const NewViewDialog = lazy(() => import("@/components/dialogs/NewViewDialog").then((m) => ({ default: m.NewViewDialog })));
+const NewSchemaDialog = lazy(() => import("@/components/dialogs/NewSchemaDialog").then((m) => ({ default: m.NewSchemaDialog })));
 const NewTableDialog = lazy(() => import("@/components/dialogs/NewTableDialog").then((m) => ({ default: m.NewTableDialog })));
 const TableActionDialog = lazy(() => import("@/components/dialogs/TableActionDialog").then((m) => ({ default: m.TableActionDialog })));
 const ImportDialog = lazy(() => import("@/components/dialogs/ImportDialog").then((m) => ({ default: m.ImportDialog })));
@@ -62,6 +63,7 @@ export default function App() {
   const [removing, setRemoving] = useState<ConnectionConfig | null>(null);
   const [importing, setImporting] = useState<{ conn: Conn; schema: string; table: string } | null>(null);
   const [creating, setCreating] = useState<{ conn: Conn; schema: string } | null>(null);
+  const [creatingSchema, setCreatingSchema] = useState<Conn | null>(null);
   const [creatingView, setCreatingView] = useState<{ conn: Conn; schema: string } | null>(null);
   const [importTick, setImportTick] = useState(0);
   const [acting, setActing] = useState<{ conn: Conn; schema: string; table: TableInfo; action: TableActionName } | null>(null);
@@ -411,6 +413,18 @@ export default function App() {
       />
     </Suspense>
   );
+  const newSchemaEl = creatingSchema && (
+    <Suspense fallback={null}>
+      <NewSchemaDialog
+        conn={creatingSchema}
+        onClose={() => setCreatingSchema(null)}
+        onCreated={() => {
+          setCreatingSchema(null);
+          void refresh(creatingSchema);
+        }}
+      />
+    </Suspense>
+  );
   const tableActionEl = acting && (
     <Suspense fallback={null}>
       <TableActionDialog
@@ -505,6 +519,7 @@ export default function App() {
           onImport={(conn, schema, table) => setImporting({ conn, schema, table })}
           onNewTable={(conn, schema) => setCreating({ conn, schema })}
           onNewView={(conn, schema) => setCreatingView({ conn, schema })}
+          onNewSchema={setCreatingSchema}
           onTableAction={(conn, schema, table, action) => setActing({ conn, schema, table, action })}
           onExport={(conn, schema, table) => setExporting({ conn, source: { kind: "table", schema, table, columns: conn.schema.schemas.find((s) => s.name === schema)?.tables.find((t) => t.name === table)?.columns.map((c) => c.name) ?? [] } })}
           onOpenConsole={openConsole}
@@ -573,6 +588,7 @@ export default function App() {
       {importEl}
       {newTableEl}
       {newViewEl}
+      {newSchemaEl}
       {tableActionEl}
       {/* Last, so it sits over whichever dialog asked to change a production source. */}
       {prodEl}

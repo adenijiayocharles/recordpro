@@ -204,6 +204,40 @@ pub async fn create_view(
     conn.db.apply_planned(&planned, true).await
 }
 
+async fn planned_schema(
+    conn: &crate::connection::state::OpenConn,
+    name: &str,
+) -> AppResult<Vec<Planned>> {
+    let existing: Vec<String> = conn.db.schema().await?.schemas.into_iter().map(|s| s.name).collect();
+    let named = !conn.config.database.trim().is_empty();
+    change::plan_create_schema(conn.config.driver, name, &existing, named)
+}
+
+/// The SQL that would create a schema, written and checked by the backend.
+#[tauri::command]
+pub async fn preview_new_schema(
+    id: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<Planned>> {
+    let conn = state.conns.get(&id).await?;
+    planned_schema(&conn, &name).await
+}
+
+#[tauri::command]
+pub async fn create_schema(
+    id: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> AppResult<ApplyReport> {
+    let conn = state.conns.get(&id).await?;
+    if conn.config.advanced.read_only {
+        return Err(AppError::Invalid("This data source is read-only".into()));
+    }
+    let planned = planned_schema(&conn, &name).await?;
+    conn.db.apply_planned(&planned, true).await
+}
+
 /// The SQL for pending row edits.
 #[tauri::command]
 pub async fn preview_edits(

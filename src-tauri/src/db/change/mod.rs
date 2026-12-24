@@ -342,5 +342,5 @@ mod run;
 #[path = "../../../tests/unit/db/change/change.rs"]
 mod tests;
 
-pub use create::{plan_create_table, plan_create_view, NewTable, NewView};
+pub use create::{plan_create_schema, plan_create_table, plan_create_view, NewTable, NewView};
 pub use plan::{check_rename_target, plan};

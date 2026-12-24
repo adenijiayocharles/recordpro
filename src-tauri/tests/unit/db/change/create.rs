@@ -245,3 +245,100 @@ async fn sqlite_creates_the_view() {
         .unwrap();
     assert_eq!(n, 1);
 }
+
+// ---- schemas ----
+
+#[test]
+fn writes_a_schema_per_driver() {
+    let sql = |d, name| plan_create_schema(d, name, &[], false).unwrap()[0].sql.clone();
+    assert_eq!(sql(Driver::Postgres, "audit"), "CREATE SCHEMA audit");
+    assert_eq!(sql(Driver::Mysql, "audit"), "CREATE DATABASE `audit`");
+    assert_eq!(
+        sql(Driver::Postgres, "a\"; DROP TABLE x"),
+        "CREATE SCHEMA \"a\"\"; DROP TABLE x\""
+    );
+}
+
+#[test]
+fn a_schema_needs_a_free_name_somewhere_it_will_show() {
+    let taken = vec!["public".to_string()];
+    assert!(plan_create_schema(Driver::Postgres, "public", &taken, false).is_err());
+    assert!(plan_create_schema(Driver::Postgres, "  ", &taken, false).is_err());
+    assert!(plan_create_schema(Driver::Postgres, &"s".repeat(64), &taken, false).is_err());
+    // PostgreSQL shows every schema of its database; MySQL only the database the source names.
+    assert!(plan_create_schema(Driver::Postgres, "audit", &taken, true).is_ok());
+    assert!(plan_create_schema(Driver::Mysql, "audit", &taken, true).is_err());
+    assert!(plan_create_schema(Driver::Sqlite, "audit", &taken, false).is_err());
+    assert!(plan_create_schema(Driver::Redis, "audit", &taken, false).is_err());
+}
+
+fn server(prefix: &str, driver: Driver) -> Option<(crate::connection::config::ConnectionConfig, String)> {
+    let var = |k: &str| std::env::var(format!("RECORDPRO_TEST_{prefix}_{k}")).ok();
+    let host = var("HOST")?;
+    let mut c = crate::connection::config::ConnectionConfig::sqlite(
+        "new".into(),
+        "new".into(),
+        String::new(),
+    );
+    c.driver = driver;
+    c.file = None;
+    c.host = host;
+    c.port = var("PORT")?.parse().unwrap();
+    c.user = var("USER")?;
+    c.database = var("DB")?;
+    Some((c, var("PASSWORD")?))
+}
+
+/// Creates a schema and a view in it, and expects the explorer's listing to show both.
+async fn creates_and_lists(db: crate::db::Db, driver: Driver, drop: &str) {
+    let run = async |sql: &str| {
+        let plan = vec![Planned {
+            sql: sql.into(),
+            label: "DDL".into(),
+            change: 0,
+            no_transaction: false,
+            destructive: false,
+        }];
+        assert!(db.apply_planned(&plan, false).await.unwrap().committed, "{sql}");
+    };
+    run(drop).await;
+    let planned = plan_create_schema(driver, "rp_new", &[], false).unwrap();
+    assert!(db.apply_planned(&planned, true).await.unwrap().committed);
+    let listed = async || db.schema().await.unwrap().schemas;
+    assert!(
+        listed().await.iter().any(|s| s.name == "rp_new"),
+        "an empty schema is not listed"
+    );
+    let planned = plan_create_view(driver, "rp_new", &view("one", "SELECT 1 AS a"), &[]).unwrap();
+    assert!(db.apply_planned(&planned, true).await.unwrap().committed);
+    let schemas = listed().await;
+    let new = schemas.iter().find(|s| s.name == "rp_new").unwrap();
+    assert_eq!(new.tables[0].kind, crate::db::TableKind::View);
+    run(drop).await;
+}
+
+#[tokio::test]
+async fn live_postgres_creates_a_schema_and_view() {
+    let Some((c, password)) = server("PG", Driver::Postgres) else {
+        return;
+    };
+    let pool = crate::db::drivers::postgres::connect(&c, Some(&password), None)
+        .await
+        .unwrap();
+    let db = crate::db::Db::Postgres(pool);
+    creates_and_lists(db, Driver::Postgres, "DROP SCHEMA IF EXISTS rp_new CASCADE").await;
+}
+
+#[tokio::test]
+async fn live_mysql_creates_a_database_and_view() {
+    let Some((mut c, password)) = server("MYSQL", Driver::Mysql) else {
+        return;
+    };
+    // Only a source that names no database lists more than one.
+    c.database = String::new();
+    let pool = crate::db::drivers::mysql::connect(&c, Some(&password), None)
+        .await
+        .unwrap();
+    let db = crate::db::Db::MySql(pool);
+    creates_and_lists(db, Driver::Mysql, "DROP DATABASE IF EXISTS rp_new").await;
+}
