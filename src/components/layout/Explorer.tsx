@@ -21,6 +21,7 @@ export interface ExplorerActions {
   onNewTable: (conn: Conn, schema: string) => void;
   onNewView: (conn: Conn, schema: string) => void;
   onNewSchema: (conn: Conn) => void;
+  onExportSchema: (conn: Conn, schema: string) => void;
   onTableAction: (conn: Conn, schema: string, table: TableInfo, action: TableActionName) => void;
   onColumnAction: (conn: Conn, schema: string, table: string, column: string, action: ColumnActionName) => void;
   onCompare: (conn: Conn, schema?: string, table?: string) => void;
@@ -48,8 +49,6 @@ type Target =
   | { kind: "table"; conn: Conn; schema: SchemaInfo; table: TableInfo }
   | { kind: "column"; conn: Conn; schema: SchemaInfo; table: TableInfo; column: ColumnInfo };
 
-const PHASE3 = "Not built yet";
-
 function Chevron({ open }: { open: boolean }) {
   return (
     <span className={"chev" + (open ? " open" : "")}>
@@ -59,7 +58,6 @@ function Chevron({ open }: { open: boolean }) {
 }
 
 const copy = (text: string) => void copyText(text);
-const later = (hint: string) => ({ disabled: true, hint });
 
 /** Show a schema level for server databases only: a SQLite file has just "main". */
 const hasSchemaLevel = (conn: Conn) => conn.config.driver !== "sqlite";
@@ -141,7 +139,7 @@ export function Explorer(props: Props) {
           { label: "Collapse all", disabled: !conn, onSelect: () => conn && collapse(conn) },
           { separator: true },
           // A SQLite file has no schema level, so what belongs to a schema sits here.
-          ...(conn && config.driver === "sqlite" ? [newView(conn, "main")] : []),
+          ...(conn && config.driver === "sqlite" ? [newView(conn, "main"), { label: "Export…", onSelect: () => props.onExportSchema(conn, "main") }] : []),
           // MongoDB and Redis have no schemas to make.
           ...(config.driver === "mongodb" || config.driver === "redis" ? [] : [newSchema(config, conn)]),
           { separator: true },
@@ -160,7 +158,7 @@ export function Explorer(props: Props) {
           { label: "New table…", onSelect: () => props.onNewTable(t.conn, t.schema.name) },
           newView(t.conn, t.schema.name),
           { label: "Schema diagram", onSelect: () => props.onOpenDiagram(t.conn, t.schema.name) },
-          { label: "Export…", ...later(PHASE3) },
+          { label: "Export…", onSelect: () => props.onExportSchema(t.conn, t.schema.name) },
         ];
       case "folder":
         return [

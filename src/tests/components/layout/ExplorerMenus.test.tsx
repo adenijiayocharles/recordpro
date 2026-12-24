@@ -80,3 +80,20 @@ describe("New schema in the Explorer", () => {
     expect(off("New schema…")).toBe(true);
   });
 });
+
+describe("Export schema in the Explorer", () => {
+  it("is offered on a schema, read-only or not", async () => {
+    const c = conn("postgres", { read_only: true });
+    const h = setup(c);
+    rightClick("public");
+    await userEvent.click(item("Export…")!);
+    expect(h.onExportSchema).toHaveBeenCalledWith(c, "public");
+  });
+  it("is offered on a SQLite source", async () => {
+    const c = conn("sqlite");
+    const h = setup(c);
+    rightClick("sqlite source");
+    await userEvent.click(item("Export…")!);
+    expect(h.onExportSchema).toHaveBeenCalledWith(c, "main");
+  });
+});
