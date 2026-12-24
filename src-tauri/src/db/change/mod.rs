@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use sqlx::{AssertSqlSafe, MySqlPool, PgPool, SqlitePool};
 
-use super::detail::TableDetail;
+use super::detail::{ObjectType, TableDetail};
 use super::quote::{literal, q, qualified};
 use crate::connection::config::Driver;
 use crate::error::{AppError, AppResult};

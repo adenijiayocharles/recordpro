@@ -61,11 +61,23 @@ pub struct TableStats {
     pub comment: Option<String>,
 }
 
+/// The kinds of PostgreSQL relation that are dropped with their own statement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ObjectType {
+    #[default]
+    Ordinary,
+    MaterializedView,
+    ForeignTable,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct TableDetail {
     pub schema: String,
     pub name: String,
     pub kind: TableKind,
+    /// What it really is, where `kind` is not enough to write SQL for it. PostgreSQL only.
+    #[serde(skip)]
+    pub object: ObjectType,
     pub columns: Vec<ColumnDetail>,
     pub indexes: Vec<IndexDetail>,
     pub foreign_keys: Vec<ForeignKey>,

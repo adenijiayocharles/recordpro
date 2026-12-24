@@ -17,6 +17,9 @@ fn outcomes(planned: &[Planned]) -> Vec<StatementOutcome> {
 /// transaction that touched the table, for ever on PostgreSQL, behind a dialog that
 /// cannot be closed while it runs.
 const PG_BEGIN: &str = "BEGIN; SET LOCAL lock_timeout = '10s'";
+/// The same limit when the statements run one by one; undone, as the connection is pooled.
+const PG_SHORT_WAIT: &str = "SET lock_timeout = '10s'";
+const PG_USUAL_WAIT: &str = "RESET lock_timeout";
 const MYSQL_SHORT_WAIT: &str = "SET SESSION lock_wait_timeout = 10";
 /// The connection goes back to the pool, so the short wait is undone.
 const MYSQL_USUAL_WAIT: &str = "SET SESSION lock_wait_timeout = DEFAULT";
@@ -91,14 +94,17 @@ pub async fn apply_pg(pool: &PgPool, planned: &[Planned], one_tx: bool) -> AppRe
             "CREATE INDEX CONCURRENTLY cannot run inside a transaction. Turn off \"Run as one transaction\" or drop CONCURRENTLY.",
         );
     }
+    // CREATE INDEX CONCURRENTLY waits for older transactions by design, and a
+    // timeout would leave an invalid index behind.
+    let limit = !one_tx && !planned.iter().any(|p| p.no_transaction);
     Ok(run_on!(
         pool,
         planned,
         one_tx,
         PG_BEGIN,
         false,
-        None::<&str>,
-        None::<&str>
+        limit.then_some(PG_SHORT_WAIT),
+        limit.then_some(PG_USUAL_WAIT)
     ))
 }
 
@@ -145,6 +151,16 @@ pub async fn apply_mysql(
 }
 
 impl crate::db::Db {
+    /// Whether table names that differ only in case are different tables.
+    pub async fn exact_table_names(&self) -> AppResult<bool> {
+        match self {
+            crate::db::Db::Postgres(_) => Ok(true),
+            crate::db::Db::MySql(p) => crate::db::drivers::mysql::exact_table_names(p).await,
+            crate::db::Db::Sqlite(_) => Ok(false),
+            crate::db::Db::Mongo(_) | crate::db::Db::Redis(_) => Err(crate::db::not_sql()),
+        }
+    }
+
     pub async fn apply_planned(&self, planned: &[Planned], one_tx: bool) -> AppResult<ApplyReport> {
         match self {
             crate::db::Db::Sqlite(p) => apply_sqlite(p, planned, one_tx).await,

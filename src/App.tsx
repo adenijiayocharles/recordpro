@@ -228,13 +228,15 @@ export default function App() {
     dropConn(conn.id);
   };
 
-  const refresh = async (conn: Conn) => {
+  /** `then` runs with the new schema in the same render, so tabs never show the two out of step. */
+  const refresh = async (conn: Conn, then?: () => void) => {
     try {
       const schema = await api.getSchema(conn.id);
       setConns((cs) => cs.map((c) => (c.id === conn.id ? { ...c, schema, version: schema.version } : c)));
     } catch (e) {
       setNotice(`Could not refresh ${conn.config.name}: ${errorMessage(e)}`);
     }
+    then?.();
   };
 
   const save = async (config: ConnectionConfig, secrets: Secrets): Promise<{ id: string; error: string | null }> => {
@@ -403,8 +405,7 @@ export default function App() {
         onDone={(change) => {
           const { conn, schema, table } = acting;
           setActing(null);
-          applyTableAction(conn.id, schema, table.name, change);
-          void refresh(conn);
+          void refresh(conn, () => applyTableAction(conn.id, schema, table.name, change));
         }}
       />
     </Suspense>

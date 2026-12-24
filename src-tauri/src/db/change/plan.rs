@@ -511,7 +511,7 @@ pub fn plan(
         let [change] = changes else {
             return invalid("Rename, truncate and drop are each done on their own");
         };
-        return plan_table_action(driver, schema, table, &existing.kind, change);
+        return plan_table_action(driver, schema, table, existing, change);
     }
     if existing.kind == crate::db::TableKind::View {
         return invalid("Views cannot be changed here");
@@ -571,15 +571,22 @@ fn plan_table_action(
     driver: Driver,
     schema: &str,
     table: &str,
-    kind: &crate::db::TableKind,
+    existing: &TableDetail,
     change: &Change,
 ) -> AppResult<Vec<Planned>> {
     if matches!(driver, Driver::Mongodb | Driver::Redis) {
         return Err(crate::db::not_sql());
     }
-    let view = *kind == crate::db::TableKind::View;
+    let view = existing.kind == crate::db::TableKind::View;
     let qt = qualified(driver, schema, table);
     let (label, sql) = match change {
+        Change::DropTable if existing.object == ObjectType::MaterializedView => (
+            "DROP MATERIALIZED VIEW",
+            format!("DROP MATERIALIZED VIEW {qt}"),
+        ),
+        Change::DropTable if existing.object == ObjectType::ForeignTable => {
+            ("DROP FOREIGN TABLE", format!("DROP FOREIGN TABLE {qt}"))
+        }
         Change::DropTable if view => ("DROP VIEW", format!("DROP VIEW {qt}")),
         _ if view => return invalid("A view can only be dropped here"),
         Change::DropTable => ("DROP TABLE", format!("DROP TABLE {qt}")),
@@ -612,12 +619,19 @@ pub fn check_rename_target(
     from: &str,
     to: &str,
     siblings: &[String],
+    exact_names: bool,
 ) -> AppResult<()> {
     check_name("New table name", to)?;
-    // SQLite and MySQL (on macOS) compare table names without case.
-    let same = |a: &str, b: &str| match driver {
-        Driver::Postgres => a == b,
-        _ => a.eq_ignore_ascii_case(b),
+    // PostgreSQL cuts a longer name short and only says so in a notice nobody sees.
+    if driver == Driver::Postgres && to.len() > 63 {
+        return invalid("PostgreSQL names can be at most 63 bytes long");
+    }
+    let same = |a: &str, b: &str| {
+        if exact_names {
+            a == b
+        } else {
+            a.eq_ignore_ascii_case(b)
+        }
     };
     if same(from, to) {
         return invalid("The new name is the same as the old one");

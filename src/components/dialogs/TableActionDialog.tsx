@@ -60,16 +60,30 @@ export function TableActionDialog({ conn, schema, table, isView, action, onClose
     // PostgreSQL and MySQL refuse to empty or drop a referenced table; only SQLite follows the cascade.
     if (action === "rename" || conn.config.driver !== "sqlite") return;
     let current = true;
-    api
-      .tableDetail(conn.id, schema, table)
-      .then((d) => {
-        if (!current) return;
-        const others = d.referenced_by.filter(
-          (f) => CHANGES_ROWS.includes(f.on_delete.toUpperCase()) && !(f.from_schema === schema && f.from_table === table),
-        );
-        setAffected([...new Set(others.map((f) => (f.from_schema === schema ? f.from_table : `${f.from_schema}.${f.from_table}`)))]);
-      })
-      .catch((e) => current && setFailure(errorMessage(e)));
+    // A row deleted by a cascade can set off more, so follow the chain as far as it goes.
+    const read = async () => {
+      const at = (s: string, t: string) => `${s}.${t}`;
+      const self = at(schema, table);
+      const listed = new Map<string, string>();
+      const followed = new Set([self]);
+      const queue = [{ schema, table }];
+      for (let i = 0; i < queue.length && current; i++) {
+        const d = await api.tableDetail(conn.id, queue[i].schema, queue[i].table);
+        for (const f of d.referenced_by) {
+          const rule = f.on_delete.toUpperCase();
+          const key = at(f.from_schema, f.from_table);
+          if (!CHANGES_ROWS.includes(rule)) continue;
+          if (key !== self) listed.set(key, f.from_schema === schema ? f.from_table : key);
+          // SET NULL and SET DEFAULT keep the row, so nothing follows from them.
+          if (rule === "CASCADE" && !followed.has(key)) {
+            followed.add(key);
+            queue.push({ schema: f.from_schema, table: f.from_table });
+          }
+        }
+      }
+      if (current) setAffected([...listed.values()]);
+    };
+    read().catch((e) => current && setFailure(errorMessage(e)));
     return () => {
       current = false;
     };
@@ -119,6 +133,9 @@ export function TableActionDialog({ conn, schema, table, isView, action, onClose
           </div>
         )}
         <div className="field-note">Unsaved row edits on this {noun} are discarded.</div>
+        {action === "truncate" && conn.config.driver === "sqlite" && (
+          <div className="field-note">SQLite deletes the rows rather than truncating: delete triggers run, and AUTOINCREMENT numbering carries on.</div>
+        )}
         {failure && (
           <div className="banner error" role="alert">
             {failure}

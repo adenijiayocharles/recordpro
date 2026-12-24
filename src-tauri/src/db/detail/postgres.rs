@@ -8,6 +8,7 @@ use super::{
     TableStats, grant_statements,
 };
 use crate::db::TableKind;
+use crate::db::detail::ObjectType;
 use crate::db::drivers::postgres::quote_ident;
 use crate::error::{AppError, AppResult};
 
@@ -325,6 +326,11 @@ pub async fn table_detail(pool: &PgPool, schema: &str, table: &str) -> AppResult
         schema: schema.into(),
         name: table.into(),
         kind: rel.kind,
+        object: match rel.relkind.as_str() {
+            "m" => ObjectType::MaterializedView,
+            "f" => ObjectType::ForeignTable,
+            _ => ObjectType::Ordinary,
+        },
         columns,
         indexes,
         foreign_keys,

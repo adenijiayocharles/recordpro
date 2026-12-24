@@ -102,4 +102,32 @@ describe("TableActionDialog", () => {
     setup("drop", true);
     expect(screen.getByRole("dialog", { name: "Drop view customers" })).toBeTruthy();
   });
+
+  it("warns about rows further down a chain of cascades", async () => {
+    mocks.tableDetail.mockImplementation((_id: string, _schema: string, table: string) =>
+      Promise.resolve({
+        referenced_by:
+          table === "customers"
+            ? [fk("orders", "CASCADE"), fk("notes", "SET NULL")]
+            : table === "orders"
+              ? [fk("items", "CASCADE"), fk("customers", "CASCADE")]
+              : table === "items"
+                ? [fk("parts", "SET NULL"), fk("orders", "CASCADE")]
+                : // Rows that are only blanked are not deleted, so nothing follows from them.
+                  [fk("never", "CASCADE")],
+      }),
+    );
+    setup("drop");
+    const warning = await screen.findByRole("alert");
+    expect(warning.textContent).toContain("orders, notes, items, parts.");
+  });
+
+  it("says what a SQLite truncate leaves behind", () => {
+    setup("truncate");
+    expect(screen.getByRole("dialog").textContent).toContain("delete triggers");
+    expect(screen.getByRole("dialog").textContent).toContain("AUTOINCREMENT");
+    cleanup();
+    render(<TableActionDialog conn={{ id: "c2", config: { driver: "postgres" } } as unknown as Conn} schema="main" table="customers" isView={false} action="truncate" onClose={() => undefined} onDone={() => undefined} />);
+    expect(screen.getByRole("dialog").textContent).not.toContain("AUTOINCREMENT");
+  });
 });

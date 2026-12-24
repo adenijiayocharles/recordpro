@@ -51,4 +51,15 @@ describe("useTabs", () => {
     act(() => result.current.dropConnTabs("c1"));
     expect(result.current.tabs.map((t) => t.key)).toEqual(["history"]);
   });
+  it("does not bring back a tab closed while a table action was running", () => {
+    const { result } = renderHook(() => useTabs(() => undefined));
+    act(() => result.current.openTable(conn, "main", "other"));
+    act(() => result.current.openTable(conn, "main", "orders"));
+    // What the dialog holds on to from before the action started.
+    const { applyTableAction } = result.current;
+    act(() => result.current.closeTabs(["c1/main/other"]));
+    act(() => applyTableAction("c1", "main", "orders", { kind: "rename_table", to: "sales" }));
+    expect(result.current.tabs.map((t) => t.key)).toEqual(["c1/main/sales"]);
+    expect(result.current.activeKey).toBe("c1/main/sales");
+  });
 });

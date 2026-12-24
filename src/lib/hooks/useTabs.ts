@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { api, type TableAction } from "@/lib/api";
 import { afterClose, afterDrop, afterTableAction, tabConnId } from "@/lib/app/tabs";
 import type { Conn, Tab, TableViewMode } from "@/lib/types";
@@ -21,6 +21,11 @@ export function useTabs(onActiveChanged: () => void) {
   const filters = useRef(0);
 
   const activeTab = tabs.find((t) => t.key === activeKey) ?? null;
+  /** For work that finishes later and must see the tabs as they are by then. */
+  const latest = useRef({ tabs, activeKey });
+  useLayoutEffect(() => {
+    latest.current = { tabs, activeKey };
+  }, [tabs, activeKey]);
 
   const openTab = useCallback((tab: Tab) => {
     setTabs((ts) => (ts.some((t) => t.key === tab.key) ? ts : [...ts, tab]));
@@ -124,7 +129,7 @@ export function useTabs(onActiveChanged: () => void) {
   };
 
   const applyTableAction = (connId: string, schema: string, table: string, action: TableAction) => {
-    const next = afterTableAction(tabs, activeKey, connId, schema, table, action);
+    const next = afterTableAction(latest.current.tabs, latest.current.activeKey, connId, schema, table, action);
     setTabs(next.rest);
     if (next.activeChanged) {
       setActiveKey(next.activeKey);

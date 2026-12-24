@@ -13,6 +13,7 @@ fn detail() -> TableDetail {
         schema: "public".into(),
         name: "customers".into(),
         kind: TableKind::Table,
+        object: Default::default(),
         columns: vec![col("id", &["PK"]), col("name", &[]), col("plan", &[])],
         indexes: vec![IndexDetail {
             name: "customers_pkey".into(),
@@ -1539,7 +1540,9 @@ fn views_can_only_be_dropped() {
 #[test]
 fn rename_target_is_checked() {
     let others = vec!["customers".to_string(), "Orders".to_string()];
-    let check = |d, to: &str| check_rename_target(d, "customers", to, &others);
+    let check = |d, to: &str| {
+        check_rename_target(d, "customers", to, &others, d == Driver::Postgres)
+    };
     assert!(check(Driver::Sqlite, "orders").is_err());
     assert!(check(Driver::Mysql, "ORDERS").is_err());
     assert!(check(Driver::Postgres, "orders").is_ok());
@@ -1687,4 +1690,117 @@ async fn live_mysql_gives_up_on_a_locked_table() {
         assert!(wait > 1000, "lock_wait_timeout left at {wait}");
     }
     sqlx::raw_sql("DROP TABLE rp_locked").execute(&pool).await.unwrap();
+}
+
+#[test]
+fn mysql_case_follows_the_server() {
+    let others = vec!["customers".to_string(), "Orders".to_string()];
+    let check = |to: &str| check_rename_target(Driver::Mysql, "customers", to, &others, true);
+    assert!(check("Customers").is_ok());
+    assert!(check("orders").is_ok());
+    assert!(check("Orders").is_err());
+}
+
+#[test]
+fn postgres_refuses_names_it_would_cut() {
+    let check = |d, to: String| check_rename_target(d, "customers", &to, &[], true);
+    assert!(check(Driver::Postgres, "a".repeat(63)).is_ok());
+    assert!(check(Driver::Postgres, "a".repeat(64)).is_err());
+    // Counted in bytes, as PostgreSQL does.
+    assert!(check(Driver::Postgres, "é".repeat(32)).is_err());
+    assert!(check(Driver::Mysql, "é".repeat(32)).is_ok());
+}
+
+#[tokio::test]
+async fn live_postgres_drops_materialized_views_and_foreign_tables() {
+    let Some((c, password)) = server("PG", Driver::Postgres) else {
+        return;
+    };
+    let pool = crate::db::drivers::postgres::connect(&c, password.as_deref(), None)
+        .await
+        .unwrap();
+    for s in [
+        "DROP MATERIALIZED VIEW IF EXISTS rp_mat",
+        "CREATE MATERIALIZED VIEW rp_mat AS SELECT 1 AS id",
+        "CREATE EXTENSION IF NOT EXISTS postgres_fdw",
+        "DROP SERVER IF EXISTS rp_far CASCADE",
+        "CREATE SERVER rp_far FOREIGN DATA WRAPPER postgres_fdw",
+        "CREATE FOREIGN TABLE rp_foreign (id int) SERVER rp_far",
+    ] {
+        sqlx::raw_sql(s).execute(&pool).await.unwrap();
+    }
+    let db = crate::db::Db::Postgres(pool.clone());
+    for (table, expected) in [
+        ("rp_mat", "DROP MATERIALIZED VIEW public.rp_mat"),
+        ("rp_foreign", "DROP FOREIGN TABLE public.rp_foreign"),
+    ] {
+        let existing = db.table_detail("public", table).await.unwrap();
+        let planned = plan(
+            Driver::Postgres,
+            "public",
+            table,
+            &existing,
+            &[Change::DropTable],
+            &RefColumns::new(),
+        )
+        .unwrap();
+        assert_eq!(planned[0].sql, expected);
+        assert!(db.apply_planned(&planned, true).await.unwrap().committed);
+    }
+    sqlx::raw_sql("DROP SERVER rp_far").execute(&pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn live_postgres_gives_up_on_a_locked_table_outside_a_transaction() {
+    let Some((c, password)) = server("PG", Driver::Postgres) else {
+        return;
+    };
+    let pool = crate::db::drivers::postgres::connect(&c, password.as_deref(), None)
+        .await
+        .unwrap();
+    for s in ["DROP TABLE IF EXISTS rp_locked2", "CREATE TABLE rp_locked2 (id int)"] {
+        sqlx::raw_sql(s).execute(&pool).await.unwrap();
+    }
+    let mut holder = pool.acquire().await.unwrap();
+    sqlx::raw_sql("BEGIN; SELECT * FROM rp_locked2")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let db = crate::db::Db::Postgres(pool.clone());
+    let plan = drop_of("rp_locked2");
+    let report = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        db.apply_planned(&plan, false),
+    )
+    .await
+    .expect("the drop waited on the lock")
+    .unwrap();
+    assert!(report.statements[0].error.as_deref().unwrap().contains("lock timeout"));
+    sqlx::raw_sql("ROLLBACK").execute(&mut *holder).await.unwrap();
+    drop(holder);
+    // The limit must not stay on the pooled connection.
+    for _ in 0..4 {
+        let (wait,): (String,) = sqlx::query_as("SELECT current_setting('lock_timeout')")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(wait, "0");
+    }
+    sqlx::raw_sql("DROP TABLE rp_locked2").execute(&pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn live_mysql_says_how_it_compares_names() {
+    let Some((c, password)) = server("MYSQL", Driver::Mysql) else {
+        return;
+    };
+    let pool = crate::db::drivers::mysql::connect(&c, password.as_deref(), None)
+        .await
+        .unwrap();
+    let (setting,): (i64,) = sqlx::query_as("SELECT CAST(@@lower_case_table_names AS SIGNED)")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let db = crate::db::Db::MySql(pool);
+    assert_eq!(db.exact_table_names().await.unwrap(), setting == 0);
 }

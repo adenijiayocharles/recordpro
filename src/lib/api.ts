@@ -462,6 +462,20 @@ const write = async <T>(id: string, what: string, call: () => Promise<T>): Promi
   return call();
 };
 
+/** What the production prompt says is about to happen. */
+const describeChanges = (table: string, changes: Change[]) => {
+  switch (changes[0]?.kind) {
+    case "rename_table":
+      return `rename ${table}`;
+    case "truncate_table":
+      return `delete every row of ${table}`;
+    case "drop_table":
+      return `drop ${table}`;
+    default:
+      return `change the structure of ${table}`;
+  }
+};
+
 export const api = {
   listConnections: () => invoke<ConnectionConfig[]>("list_connections"),
   importScan: () => invoke<ImportFound[]>("import_scan"),
@@ -493,7 +507,7 @@ export const api = {
   previewChanges: (id: string, schema: string, table: string, changes: Change[]) =>
     invoke<Planned[]>("preview_changes", { id, schema, table, changes }),
   applyChanges: (id: string, schema: string, table: string, changes: Change[], oneTransaction: boolean, confirmDestructive: boolean) =>
-    write(id, "change the structure of this table", () => invoke<ApplyReport>("apply_changes", { id, schema, table, changes, oneTransaction, confirmDestructive })),
+    write(id, describeChanges(table, changes), () => invoke<ApplyReport>("apply_changes", { id, schema, table, changes, oneTransaction, confirmDestructive })),
   previewNewTable: (id: string, schema: string, table: NewTable) => invoke<Planned[]>("preview_new_table", { id, schema, table }),
   createTable: (id: string, schema: string, table: NewTable) =>
     write(id, "create a table", () => invoke<ApplyReport>("create_table", { id, schema, table })),
