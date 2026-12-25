@@ -437,6 +437,18 @@ export interface NewColumn {
   comment: string | null;
 }
 
+export interface Charset {
+  name: string;
+  default_collation: string;
+  collations: string[];
+}
+
+/** A new MySQL database's encoding; null leaves it to the server. */
+export interface Encoding {
+  charset: string | null;
+  collation: string | null;
+}
+
 export interface NewView {
   name: string;
   query: string;
@@ -483,8 +495,11 @@ const describeChanges = (table: string, changes: Change[]) => {
 
 export const api = {
   schemaDdl: (id: string, schema: string) => invoke<string>("schema_ddl", { id, schema }),
-  previewNewSchema: (id: string, name: string) => invoke<Planned[]>("preview_new_schema", { id, name }),
-  createSchema: (id: string, name: string) => write(id, "create a schema", () => invoke<ApplyReport>("create_schema", { id, name })),
+  listCharsets: (id: string) => invoke<Charset[]>("list_charsets", { id }),
+  previewNewSchema: (id: string, name: string, encoding: Encoding) => invoke<Planned[]>("preview_new_schema", { id, name, encoding }),
+  createSchema: (id: string, name: string, encoding: Encoding) => write(id, `create ${name}`, () => invoke<ApplyReport>("create_schema", { id, name, encoding })),
+  previewDropSchema: (id: string, name: string, cascade: boolean) => invoke<Planned[]>("preview_drop_schema", { id, name, cascade }),
+  dropSchema: (id: string, name: string, cascade: boolean) => write(id, `drop ${name} and what is in it`, () => invoke<ApplyReport>("drop_schema", { id, name, cascade })),
   previewNewView: (id: string, schema: string, view: NewView) => invoke<Planned[]>("preview_new_view", { id, schema, view }),
   createView: (id: string, schema: string, view: NewView) => write(id, "create a view", () => invoke<ApplyReport>("create_view", { id, schema, view })),
   listConnections: () => invoke<ConnectionConfig[]>("list_connections"),

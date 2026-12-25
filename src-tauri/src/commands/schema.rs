@@ -207,10 +207,28 @@ pub async fn create_view(
 async fn planned_schema(
     conn: &crate::connection::state::OpenConn,
     name: &str,
+    encoding: &change::Encoding,
 ) -> AppResult<Vec<Planned>> {
     let existing: Vec<String> = conn.db.schema().await?.schemas.into_iter().map(|s| s.name).collect();
     let named = !conn.config.database.trim().is_empty();
-    change::plan_create_schema(conn.config.driver, name, &existing, named)
+    let known = conn.db.charsets().await?;
+    change::plan_create_schema(
+        conn.config.driver,
+        name,
+        &existing,
+        named,
+        encoding,
+        &known,
+    )
+}
+
+/// The character sets to choose from for a new MySQL database.
+#[tauri::command]
+pub async fn list_charsets(
+    id: String,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<change::Charset>> {
+    state.conns.get(&id).await?.db.charsets().await
 }
 
 /// The SQL that would create a schema, written and checked by the backend.
@@ -218,23 +236,69 @@ async fn planned_schema(
 pub async fn preview_new_schema(
     id: String,
     name: String,
+    encoding: change::Encoding,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<Planned>> {
     let conn = state.conns.get(&id).await?;
-    planned_schema(&conn, &name).await
+    planned_schema(&conn, &name, &encoding).await
 }
 
 #[tauri::command]
 pub async fn create_schema(
     id: String,
     name: String,
+    encoding: change::Encoding,
     state: State<'_, AppState>,
 ) -> AppResult<ApplyReport> {
     let conn = state.conns.get(&id).await?;
     if conn.config.advanced.read_only {
         return Err(AppError::Invalid("This data source is read-only".into()));
     }
-    let planned = planned_schema(&conn, &name).await?;
+    let planned = planned_schema(&conn, &name, &encoding).await?;
+    conn.db.apply_planned(&planned, true).await
+}
+
+async fn planned_drop(
+    conn: &crate::connection::state::OpenConn,
+    name: &str,
+    cascade: bool,
+) -> AppResult<Vec<Planned>> {
+    let existing: Vec<String> = conn
+        .db
+        .schema()
+        .await?
+        .schemas
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    let named = !conn.config.database.trim().is_empty();
+    change::plan_drop_schema(conn.config.driver, name, &existing, named, cascade)
+}
+
+/// The SQL that would drop a schema, written and checked by the backend.
+#[tauri::command]
+pub async fn preview_drop_schema(
+    id: String,
+    name: String,
+    cascade: bool,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<Planned>> {
+    let conn = state.conns.get(&id).await?;
+    planned_drop(&conn, &name, cascade).await
+}
+
+#[tauri::command]
+pub async fn drop_schema(
+    id: String,
+    name: String,
+    cascade: bool,
+    state: State<'_, AppState>,
+) -> AppResult<ApplyReport> {
+    let conn = state.conns.get(&id).await?;
+    if conn.config.advanced.read_only {
+        return Err(AppError::Invalid("This data source is read-only".into()));
+    }
+    let planned = planned_drop(&conn, &name, cascade).await?;
     conn.db.apply_planned(&planned, true).await
 }
 

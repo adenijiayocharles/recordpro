@@ -277,6 +277,15 @@ impl Db {
         }
     }
 
+    /// The character sets a MySQL server offers, for a new database.
+    pub async fn charsets(&self) -> AppResult<Vec<crate::db::change::Charset>> {
+        match self {
+            Db::MySql(p) => mysql::charsets(p).await,
+            Db::Sqlite(_) | Db::Postgres(_) => Ok(Vec::new()),
+            Db::Mongo(_) | Db::Redis(_) => Err(crate::db::not_sql()),
+        }
+    }
+
     pub async fn table_ddl(
         &self,
         schema: &str,

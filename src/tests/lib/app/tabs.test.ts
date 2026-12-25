@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { afterClose, afterDrop, afterTableAction, neighbours, tabConnId } from "@/lib/app/tabs";
+import { afterClose, afterDrop, afterSchemaDrop, afterTableAction, neighbours, tabConnId } from "@/lib/app/tabs";
 import type { Tab } from "@/lib/types";
 
 const table = (key: string, connId = "a"): Tab => ({ key, kind: "table", connId, schema: "main", table: key, title: key, view: "data" });
@@ -83,5 +83,23 @@ describe("table actions", () => {
     const r = afterTableAction(others, "b/main/y", "a", "main", "y", { kind: "drop_table" });
     expect(r.rest).toEqual(others);
     expect(r).toMatchObject({ activeKey: "b/main/y", activeChanged: false });
+  });
+});
+
+describe("dropping a schema", () => {
+  const open: Tab[] = [
+    table("t1"),
+    { key: "diagram:a/main", kind: "diagram", connId: "a", schema: "main", title: "main diagram" },
+    table("other", "b"),
+    { ...(table("t2") as Extract<Tab, { kind: "table" }>), schema: "keep" },
+    history,
+  ];
+  it("closes that schema's table and diagram tabs on that source only", () => {
+    const next = afterSchemaDrop(open, "t1", "a", "main");
+    expect(next.rest.map((t) => t.key)).toEqual(["other", "t2", history.key]);
+    expect(next).toMatchObject({ activeKey: "other", activeChanged: true });
+  });
+  it("leaves the open tab alone when it is elsewhere", () => {
+    expect(afterSchemaDrop(open, "t2", "a", "main")).toMatchObject({ activeKey: "t2", activeChanged: false });
   });
 });

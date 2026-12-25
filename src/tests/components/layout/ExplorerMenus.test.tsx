@@ -22,7 +22,7 @@ function setup(c: Conn) {
     get: (t, key: string) => (key in t ? t[key] : key.startsWith("on") ? (t[key] = vi.fn()) : undefined),
   });
   // Spread would drop the handlers made on demand, so each is named.
-  const handlers = Object.fromEntries(["onNewView", "onNewSchema", "onExportSchema"].map((n) => [n, props[n]]));
+  const handlers = Object.fromEntries(["onNewView", "onNewSchema", "onExportSchema", "onDropSchema"].map((n) => [n, props[n]]));
   render(<Explorer {...(props as never as Parameters<typeof Explorer>[0])} saved={[c.config]} conns={[c]} activeTable={null} connecting={new Set()} {...handlers} />);
   return handlers as Record<string, ReturnType<typeof vi.fn>>;
 }
@@ -64,11 +64,11 @@ describe("New schema in the Explorer", () => {
   it("needs a MySQL source that names no database", () => {
     setup(conn("mysql"));
     rightClick("mysql source");
-    expect(off("New schema…")).toBe(true);
+    expect(off("New database…")).toBe(true);
     cleanup();
     setup(conn("mysql", { database: "" }));
     rightClick("mysql source");
-    expect(off("New schema…")).toBe(false);
+    expect(off("New database…")).toBe(false);
   });
   it("is off on SQLite and read-only sources", () => {
     setup(conn("sqlite"));
@@ -95,5 +95,29 @@ describe("Export schema in the Explorer", () => {
     rightClick("sqlite source");
     await userEvent.click(item("Export…")!);
     expect(h.onExportSchema).toHaveBeenCalledWith(c, "main");
+  });
+});
+
+describe("Drop schema in the Explorer", () => {
+  it("is called a schema on PostgreSQL and a database on MySQL", async () => {
+    const c = conn("postgres");
+    const h = setup(c);
+    rightClick("public");
+    expect(item("Drop database…")).toBeNull();
+    await userEvent.click(item("Drop schema…")!);
+    expect(h.onDropSchema).toHaveBeenCalledWith(c, c.schema.schemas[0]);
+    cleanup();
+    setup(conn("mysql", { database: "" }));
+    rightClick("public");
+    expect(off("Drop database…")).toBe(false);
+  });
+  it("is off on read-only sources and a MySQL source that names a database", () => {
+    setup(conn("postgres", { read_only: true }));
+    rightClick("public");
+    expect(off("Drop schema…")).toBe(true);
+    cleanup();
+    setup(conn("mysql"));
+    rightClick("public");
+    expect(off("Drop database…")).toBe(true);
   });
 });
