@@ -183,3 +183,270 @@ async fn sqlite_runs_what_it_plans() {
         .unwrap();
     assert_eq!(n, 3);
 }
+
+// ---- views ----
+
+fn view(name: &str, query: &str) -> NewView {
+    NewView {
+        name: name.into(),
+        query: query.into(),
+    }
+}
+
+#[test]
+fn writes_a_view_per_driver() {
+    let v = view("paying", "  SELECT id FROM customers;  ");
+    let sql = |d, s| plan_create_view(d, s, &v, &[]).unwrap()[0].sql.clone();
+    assert_eq!(
+        sql(Driver::Postgres, "public"),
+        "CREATE VIEW public.paying AS\nSELECT id FROM customers"
+    );
+    assert_eq!(
+        sql(Driver::Mysql, "shop"),
+        "CREATE VIEW `shop`.`paying` AS\nSELECT id FROM customers"
+    );
+    assert_eq!(
+        sql(Driver::Sqlite, "main"),
+        "CREATE VIEW \"paying\" AS\nSELECT id FROM customers"
+    );
+}
+
+#[test]
+fn a_view_takes_one_select_and_a_free_name() {
+    let plan = |name: &str, query: &str| {
+        plan_create_view(Driver::Postgres, "public", &view(name, query), &["orders".into()])
+    };
+    assert!(plan("v", "with a as (select 1) select * from a").is_ok());
+    assert!(plan("v", "-- note\n(select 1) union (select 2)").is_ok());
+    for query in ["", "  ", "DELETE FROM t", "DROP TABLE t", "SELECT 1; DROP TABLE t"] {
+        assert!(plan("v", query).is_err(), "{query:?} was accepted");
+    }
+    assert!(plan("orders", "SELECT 1").is_err());
+    assert!(plan("", "SELECT 1").is_err());
+    assert!(plan(&"v".repeat(64), "SELECT 1").is_err());
+    assert!(
+        plan_create_view(Driver::Redis, "x", &view("v", "SELECT 1"), &[]).is_err()
+    );
+}
+
+#[tokio::test]
+async fn sqlite_creates_the_view() {
+    let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let v = view("one", "SELECT 1 AS a -- trailing note");
+    let p = plan_create_view(Driver::Sqlite, "main", &v, &[]).unwrap();
+    let report = crate::db::Db::Sqlite(pool.clone())
+        .apply_planned(&p, true)
+        .await
+        .unwrap();
+    assert!(report.committed, "{report:?}");
+    let n: i64 = sqlx::query_scalar("SELECT a FROM one")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+// ---- schemas ----
+
+#[test]
+fn writes_a_schema_per_driver() {
+    let sql = |d, name| plan_create_schema(d, name, &[], false, &Encoding::default(), &[]).unwrap()[0].sql.clone();
+    assert_eq!(sql(Driver::Postgres, "audit"), "CREATE SCHEMA audit");
+    assert_eq!(sql(Driver::Mysql, "audit"), "CREATE DATABASE `audit`");
+    assert_eq!(
+        sql(Driver::Postgres, "a\"; DROP TABLE x"),
+        "CREATE SCHEMA \"a\"\"; DROP TABLE x\""
+    );
+}
+
+#[test]
+fn a_schema_needs_a_free_name_somewhere_it_will_show() {
+    let taken = vec!["public".to_string()];
+    assert!(plan_create_schema(Driver::Postgres, "public", &taken, false, &Encoding::default(), &[]).is_err());
+    assert!(plan_create_schema(Driver::Postgres, "  ", &taken, false, &Encoding::default(), &[]).is_err());
+    assert!(plan_create_schema(Driver::Postgres, &"s".repeat(64), &taken, false, &Encoding::default(), &[]).is_err());
+    // PostgreSQL shows every schema of its database; MySQL only the database the source names.
+    assert!(plan_create_schema(Driver::Postgres, "audit", &taken, true, &Encoding::default(), &[]).is_ok());
+    assert!(plan_create_schema(Driver::Mysql, "audit", &taken, true, &Encoding::default(), &[]).is_err());
+    assert!(plan_create_schema(Driver::Sqlite, "audit", &taken, false, &Encoding::default(), &[]).is_err());
+    assert!(plan_create_schema(Driver::Redis, "audit", &taken, false, &Encoding::default(), &[]).is_err());
+}
+
+fn server(prefix: &str, driver: Driver) -> Option<(crate::connection::config::ConnectionConfig, String)> {
+    let var = |k: &str| std::env::var(format!("RECORDPRO_TEST_{prefix}_{k}")).ok();
+    let host = var("HOST")?;
+    let mut c = crate::connection::config::ConnectionConfig::sqlite(
+        "new".into(),
+        "new".into(),
+        String::new(),
+    );
+    c.driver = driver;
+    c.file = None;
+    c.host = host;
+    c.port = var("PORT")?.parse().unwrap();
+    c.user = var("USER")?;
+    c.database = var("DB")?;
+    Some((c, var("PASSWORD")?))
+}
+
+/// Creates a schema and a view in it, and expects the explorer's listing to show both.
+async fn creates_and_lists(db: crate::db::Db, driver: Driver, drop: &str) {
+    let run = async |sql: &str| {
+        let plan = vec![Planned {
+            sql: sql.into(),
+            label: "DDL".into(),
+            change: 0,
+            no_transaction: false,
+            destructive: false,
+        }];
+        assert!(db.apply_planned(&plan, false).await.unwrap().committed, "{sql}");
+    };
+    run(drop).await;
+    let planned = plan_create_schema(driver, "rp_new", &[], false, &Encoding::default(), &[]).unwrap();
+    assert!(db.apply_planned(&planned, true).await.unwrap().committed);
+    let listed = async || db.schema().await.unwrap().schemas;
+    assert!(
+        listed().await.iter().any(|s| s.name == "rp_new"),
+        "an empty schema is not listed"
+    );
+    let planned = plan_create_view(driver, "rp_new", &view("one", "SELECT 1 AS a"), &[]).unwrap();
+    assert!(db.apply_planned(&planned, true).await.unwrap().committed);
+    let schemas = listed().await;
+    let new = schemas.iter().find(|s| s.name == "rp_new").unwrap();
+    assert_eq!(new.tables[0].kind, crate::db::TableKind::View);
+
+    let have = ["rp_new".to_string()];
+    let apply = async |cascade| {
+        let planned = plan_drop_schema(driver, "rp_new", &have, false, cascade).unwrap();
+        db.apply_planned(&planned, true).await.unwrap().committed
+    };
+    if driver == Driver::Postgres {
+        assert!(!apply(false).await, "a schema with a view was dropped without CASCADE");
+    }
+    assert!(apply(true).await);
+    assert!(!listed().await.iter().any(|s| s.name == "rp_new"));
+}
+
+#[tokio::test]
+async fn live_postgres_creates_a_schema_and_view() {
+    let Some((c, password)) = server("PG", Driver::Postgres) else {
+        return;
+    };
+    let pool = crate::db::drivers::postgres::connect(&c, Some(&password), None)
+        .await
+        .unwrap();
+    let db = crate::db::Db::Postgres(pool);
+    creates_and_lists(db, Driver::Postgres, "DROP SCHEMA IF EXISTS rp_new CASCADE").await;
+}
+
+#[tokio::test]
+async fn live_mysql_creates_a_database_and_view() {
+    let Some((mut c, password)) = server("MYSQL", Driver::Mysql) else {
+        return;
+    };
+    // Only a source that names no database lists more than one.
+    c.database = String::new();
+    let pool = crate::db::drivers::mysql::connect(&c, Some(&password), None)
+        .await
+        .unwrap();
+    let db = crate::db::Db::MySql(pool);
+    creates_and_lists(db, Driver::Mysql, "DROP DATABASE IF EXISTS rp_new").await;
+}
+
+#[test]
+fn drops_a_schema_and_cascades_only_when_asked() {
+    let have = vec!["sales".to_string(), "we\"ird".to_string()];
+    let p = plan_drop_schema(Driver::Postgres, "sales", &have, false, false).unwrap();
+    assert_eq!(p[0].sql, "DROP SCHEMA sales");
+    assert!(p[0].destructive);
+    // A PostgreSQL source always names its database.
+    let p = plan_drop_schema(Driver::Postgres, "we\"ird", &have, true, true).unwrap();
+    assert_eq!(p[0].sql, "DROP SCHEMA \"we\"\"ird\" CASCADE");
+    // MySQL has no CASCADE: dropping a database takes everything with it.
+    let p = plan_drop_schema(Driver::Mysql, "sales", &have, false, true).unwrap();
+    assert_eq!(p[0].sql, "DROP DATABASE `sales`");
+}
+
+#[test]
+fn refuses_to_drop_what_is_not_listed_or_would_break_the_source() {
+    let have = vec!["sales".to_string()];
+    assert!(plan_drop_schema(Driver::Postgres, "SALES", &have, false, false).is_err());
+    assert!(plan_drop_schema(Driver::Mysql, "mysql", &have, false, false).is_err());
+    assert!(plan_drop_schema(Driver::Mysql, "sales", &have, true, false).is_err());
+    assert!(plan_drop_schema(Driver::Sqlite, "sales", &have, false, false).is_err());
+    assert!(plan_drop_schema(Driver::Redis, "sales", &have, false, false).is_err());
+}
+
+fn encoding(charset: Option<&str>, collation: Option<&str>) -> Encoding {
+    Encoding {
+        charset: charset.map(Into::into),
+        collation: collation.map(Into::into),
+    }
+}
+
+#[test]
+fn a_mysql_database_takes_an_encoding_the_server_has() {
+    let known = [Charset {
+        name: "latin1".into(),
+        default_collation: "latin1_swedish_ci".into(),
+        collations: vec!["latin1_bin".into(), "latin1_swedish_ci".into()],
+    }];
+    let sql = |e| {
+        plan_create_schema(Driver::Mysql, "audit", &[], false, &e, &known)
+            .map(|p| p[0].sql.clone())
+    };
+    assert_eq!(sql(encoding(None, None)).unwrap(), "CREATE DATABASE `audit`");
+    assert_eq!(
+        sql(encoding(Some("latin1"), None)).unwrap(),
+        "CREATE DATABASE `audit` CHARACTER SET latin1"
+    );
+    assert_eq!(
+        sql(encoding(Some("latin1"), Some("latin1_bin"))).unwrap(),
+        "CREATE DATABASE `audit` CHARACTER SET latin1 COLLATE latin1_bin"
+    );
+    assert!(sql(encoding(Some("latin1; DROP DATABASE x"), None)).is_err());
+    assert!(sql(encoding(Some("latin1"), Some("utf8mb4_bin"))).is_err());
+    assert!(sql(encoding(None, Some("latin1_bin"))).is_err());
+    assert!(
+        plan_create_schema(
+            Driver::Postgres,
+            "audit",
+            &[],
+            false,
+            &encoding(Some("latin1"), None),
+            &known
+        )
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn live_mysql_creates_a_database_with_the_chosen_encoding() {
+    let Some((mut c, password)) = server("MYSQL", Driver::Mysql) else {
+        return;
+    };
+    c.database = String::new();
+    let pool = crate::db::drivers::mysql::connect(&c, Some(&password), None)
+        .await
+        .unwrap();
+    let db = crate::db::Db::MySql(pool.clone());
+    let known = db.charsets().await.unwrap();
+    let latin1 = known.iter().find(|c| c.name == "latin1").unwrap();
+    assert_eq!(latin1.default_collation, "latin1_swedish_ci");
+    assert!(latin1.collations.iter().any(|c| c == "latin1_bin"));
+
+    let drop = "DROP DATABASE IF EXISTS rp_enc";
+    sqlx::raw_sql(drop).execute(&pool).await.unwrap();
+    let chosen = encoding(Some("latin1"), Some("latin1_bin"));
+    let planned = plan_create_schema(Driver::Mysql, "rp_enc", &[], false, &chosen, &known).unwrap();
+    assert!(db.apply_planned(&planned, true).await.unwrap().committed);
+    let made: (String, String) = sqlx::query_as(
+        "SELECT CAST(DEFAULT_CHARACTER_SET_NAME AS CHAR), CAST(DEFAULT_COLLATION_NAME AS CHAR) \
+         FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'rp_enc'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(made, ("latin1".into(), "latin1_bin".into()));
+    sqlx::raw_sql(drop).execute(&pool).await.unwrap();
+}

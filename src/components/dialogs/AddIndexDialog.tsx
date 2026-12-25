@@ -12,15 +12,17 @@ interface Props {
   table: string;
   existingColumns: string[];
   pending: Change[];
+  /** Ticked when the dialog opens. */
+  initialColumns?: string[];
   onCancel: () => void;
   onAdd: (change: AddIndex) => void;
 }
 
-export function AddIndexDialog({ conn, schema, table, existingColumns, pending, onCancel, onAdd }: Props) {
+export function AddIndexDialog({ conn, schema, table, existingColumns, pending, initialColumns = [], onCancel, onAdd }: Props) {
   const driver = conn.config.driver;
   const pg = driver === "postgres";
   const columns = columnsAfter(existingColumns, pending);
-  const [picked, setPicked] = useState<string[]>([]);
+  const [picked, setPicked] = useState<string[]>(initialColumns);
   const [name, setName] = useState("");
   const [nameEdited, setNameEdited] = useState(false);
   const [method, setMethod] = useState("btree");

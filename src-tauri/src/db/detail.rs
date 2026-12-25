@@ -61,11 +61,23 @@ pub struct TableStats {
     pub comment: Option<String>,
 }
 
+/// The kinds of PostgreSQL relation that are dropped with their own statement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ObjectType {
+    #[default]
+    Ordinary,
+    MaterializedView,
+    ForeignTable,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct TableDetail {
     pub schema: String,
     pub name: String,
     pub kind: TableKind,
+    /// What it really is, where `kind` is not enough to write SQL for it. PostgreSQL only.
+    #[serde(skip)]
+    pub object: ObjectType,
     pub columns: Vec<ColumnDetail>,
     pub indexes: Vec<IndexDetail>,
     pub foreign_keys: Vec<ForeignKey>,
@@ -261,6 +273,15 @@ impl Db {
         match self {
             Db::Postgres(p) => postgres::custom_types(p).await,
             Db::Sqlite(_) | Db::MySql(_) => Ok(Vec::new()),
+            Db::Mongo(_) | Db::Redis(_) => Err(crate::db::not_sql()),
+        }
+    }
+
+    /// The character sets a MySQL server offers, for a new database.
+    pub async fn charsets(&self) -> AppResult<Vec<crate::db::change::Charset>> {
+        match self {
+            Db::MySql(p) => mysql::charsets(p).await,
+            Db::Sqlite(_) | Db::Postgres(_) => Ok(Vec::new()),
             Db::Mongo(_) | Db::Redis(_) => Err(crate::db::not_sql()),
         }
     }

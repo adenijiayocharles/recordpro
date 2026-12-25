@@ -17,7 +17,7 @@ import { CHECK_EVERY_MS, FIRST_CHECK_MS, updater, useUpdate } from "@/lib/app/up
 import { ToolRail } from "@/components/layout/ToolRail";
 import { defaultSchema } from "@/lib/db/defaultSchema";
 import { Welcome } from "@/components/layout/Welcome";
-import { api, blankConfig, errorMessage, type ConnectionConfig, type HistoryEntry, type Opened, type Secrets } from "@/lib/api";
+import { api, blankConfig, errorMessage, type ConnectionConfig, type HistoryEntry, type Opened, type Secrets, type SchemaInfo } from "@/lib/api";
 import type { Conn, Status } from "@/lib/types";
 import { Button } from "@/components/common/ui";
 import { TabStrip } from "@/components/layout/TabStrip";
@@ -28,8 +28,15 @@ import { useGlobalErrors } from "@/lib/hooks/useGlobalErrors";
 import { useIconTooltips } from "@/lib/hooks/useIconTooltips";
 import { useNoBrowserMenu } from "@/lib/hooks/useNoBrowserMenu";
 import { useShortcuts } from "@/lib/hooks/useShortcuts";
+import type { TableActionName } from "@/components/layout/tableActionItems";
+import type { TableInfo } from "@/lib/api";
 
+const NewViewDialog = lazy(() => import("@/components/dialogs/NewViewDialog").then((m) => ({ default: m.NewViewDialog })));
+const DropSchemaDialog = lazy(() => import("@/components/dialogs/DropSchemaDialog").then((m) => ({ default: m.DropSchemaDialog })));
+const NewSchemaDialog = lazy(() => import("@/components/dialogs/NewSchemaDialog").then((m) => ({ default: m.NewSchemaDialog })));
+const ExportSchemaDialog = lazy(() => import("@/components/dialogs/ExportSchemaDialog").then((m) => ({ default: m.ExportSchemaDialog })));
 const NewTableDialog = lazy(() => import("@/components/dialogs/NewTableDialog").then((m) => ({ default: m.NewTableDialog })));
+const TableActionDialog = lazy(() => import("@/components/dialogs/TableActionDialog").then((m) => ({ default: m.TableActionDialog })));
 const ImportDialog = lazy(() => import("@/components/dialogs/ImportDialog").then((m) => ({ default: m.ImportDialog })));
 
 export default function App() {
@@ -58,7 +65,12 @@ export default function App() {
   const [removing, setRemoving] = useState<ConnectionConfig | null>(null);
   const [importing, setImporting] = useState<{ conn: Conn; schema: string; table: string } | null>(null);
   const [creating, setCreating] = useState<{ conn: Conn; schema: string } | null>(null);
+  const [creatingSchema, setCreatingSchema] = useState<Conn | null>(null);
+  const [droppingSchema, setDroppingSchema] = useState<{ conn: Conn; schema: SchemaInfo } | null>(null);
+  const [scripting, setScripting] = useState<{ conn: Conn; schema: string } | null>(null);
+  const [creatingView, setCreatingView] = useState<{ conn: Conn; schema: string } | null>(null);
   const [importTick, setImportTick] = useState(0);
+  const [acting, setActing] = useState<{ conn: Conn; schema: string; table: TableInfo; action: TableActionName } | null>(null);
   const [exporting, setExporting] = useState<{ conn: Conn; source: ExportSource } | null>(null);
   const [status, setStatus] = useState<Status>({});
   const {
@@ -69,6 +81,8 @@ export default function App() {
     setActiveKey,
     setTableView,
     openTable,
+    openColumnAction,
+    clearColumnRequest,
     openDiagram,
     openCollection,
     openRedis,
@@ -76,6 +90,8 @@ export default function App() {
     openConsole,
     openHistory,
     closeTabs,
+    applyTableAction,
+    applySchemaDrop,
     pendingClose,
     cancelClose,
     confirmClose,
@@ -223,13 +239,15 @@ export default function App() {
     dropConn(conn.id);
   };
 
-  const refresh = async (conn: Conn) => {
+  /** `then` runs with the new schema in the same render, so tabs never show the two out of step. */
+  const refresh = async (conn: Conn, then?: () => void) => {
     try {
       const schema = await api.getSchema(conn.id);
       setConns((cs) => cs.map((c) => (c.id === conn.id ? { ...c, schema, version: schema.version } : c)));
     } catch (e) {
       setNotice(`Could not refresh ${conn.config.name}: ${errorMessage(e)}`);
     }
+    then?.();
   };
 
   const save = async (config: ConnectionConfig, secrets: Secrets): Promise<{ id: string; error: string | null }> => {
@@ -386,6 +404,68 @@ export default function App() {
       />
     </Suspense>
   );
+  const newViewEl = creatingView && (
+    <Suspense fallback={null}>
+      <NewViewDialog
+        conn={creatingView.conn}
+        schema={creatingView.schema}
+        onClose={() => setCreatingView(null)}
+        onCreated={(view) => {
+          const { conn, schema } = creatingView;
+          setCreatingView(null);
+          void refresh(conn, () => openTable(conn, schema, view, "data"));
+        }}
+      />
+    </Suspense>
+  );
+  const newSchemaEl = creatingSchema && (
+    <Suspense fallback={null}>
+      <NewSchemaDialog
+        conn={creatingSchema}
+        onClose={() => setCreatingSchema(null)}
+        onCreated={() => {
+          setCreatingSchema(null);
+          void refresh(creatingSchema);
+        }}
+      />
+    </Suspense>
+  );
+  const dropSchemaEl = droppingSchema && (
+    <Suspense fallback={null}>
+      <DropSchemaDialog
+        conn={droppingSchema.conn}
+        schema={droppingSchema.schema}
+        onClose={() => setDroppingSchema(null)}
+        onDone={() => {
+          const { conn, schema } = droppingSchema;
+          setDroppingSchema(null);
+          void refresh(conn, () => applySchemaDrop(conn.id, schema.name));
+        }}
+      />
+    </Suspense>
+  );
+  const exportSchemaEl = scripting && (
+    <Suspense fallback={null}>
+      <ExportSchemaDialog conn={scripting.conn} schema={scripting.schema} onClose={() => setScripting(null)} />
+    </Suspense>
+  );
+  const tableActionEl = acting && (
+    <Suspense fallback={null}>
+      <TableActionDialog
+        conn={acting.conn}
+        schema={acting.schema}
+        table={acting.table.name}
+        isView={acting.table.kind === "view"}
+        action={acting.action}
+        onClose={() => setActing(null)}
+        onDone={(change) => {
+          const { conn, schema, table } = acting;
+          setActing(null);
+          void refresh(conn, () => applyTableAction(conn.id, schema, table.name, change));
+        }}
+      />
+    </Suspense>
+  );
   const importEl = importing && (
     <Suspense fallback={null}>
     <ImportDialog
@@ -457,10 +537,16 @@ export default function App() {
           onOpenCollection={openCollection}
           onOpenRedis={openRedis}
           onOpenTable={openTable}
+          onColumnAction={openColumnAction}
           onOpenDiagram={openDiagram}
           onCompare={openCompare}
           onImport={(conn, schema, table) => setImporting({ conn, schema, table })}
           onNewTable={(conn, schema) => setCreating({ conn, schema })}
+          onNewView={(conn, schema) => setCreatingView({ conn, schema })}
+          onNewSchema={setCreatingSchema}
+          onDropSchema={(conn, schema) => setDroppingSchema({ conn, schema })}
+          onExportSchema={(conn, schema) => setScripting({ conn, schema })}
+          onTableAction={(conn, schema, table, action) => setActing({ conn, schema, table, action })}
           onExport={(conn, schema, table) => setExporting({ conn, source: { kind: "table", schema, table, columns: conn.schema.schemas.find((s) => s.name === schema)?.tables.find((t) => t.name === table)?.columns.map((c) => c.name) ?? [] } })}
           onOpenConsole={openConsole}
           onConnect={(c) => void connectConfig(c)}
@@ -488,6 +574,7 @@ export default function App() {
             importTick={importTick}
             onStatus={setStatus}
             onTableView={setTableView}
+            onColumnRequestDone={clearColumnRequest}
             onOpenTable={openTable}
             onOpenConsole={openConsole}
             onOpenHistory={openHistory}
@@ -523,10 +610,16 @@ export default function App() {
       {updateEl}
       {dialogEl}
       {confirmEl}
+      {exportEl}
+      {importEl}
+      {newTableEl}
+      {newViewEl}
+      {newSchemaEl}
+      {exportSchemaEl}
+      {tableActionEl}
+      {dropSchemaEl}
+      {/* Last, so it sits over whichever dialog asked to change a production source. */}
       {prodEl}
-{exportEl}
-{importEl}
-{newTableEl}
     </div>
   );
 }

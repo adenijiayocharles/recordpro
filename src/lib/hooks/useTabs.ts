@@ -1,7 +1,7 @@
-import { useCallback, useRef, useState } from "react";
-import { api } from "@/lib/api";
-import { afterClose, afterDrop, tabConnId } from "@/lib/app/tabs";
-import type { Conn, Tab, TableViewMode } from "@/lib/types";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { api, type TableAction } from "@/lib/api";
+import { afterClose, afterDrop, afterSchemaDrop, afterTableAction, tabConnId } from "@/lib/app/tabs";
+import type { ColumnActionName, Conn, Tab, TableViewMode } from "@/lib/types";
 
 const HISTORY_TAB: Tab = { key: "history", kind: "history", title: "History" };
 
@@ -19,8 +19,14 @@ export function useTabs(onActiveChanged: () => void) {
   const consoles = useRef(0);
   const compares = useRef(0);
   const filters = useRef(0);
+  const columnAsks = useRef(0);
 
   const activeTab = tabs.find((t) => t.key === activeKey) ?? null;
+  /** For work that finishes later and must see the tabs as they are by then. */
+  const latest = useRef({ tabs, activeKey });
+  useLayoutEffect(() => {
+    latest.current = { tabs, activeKey };
+  }, [tabs, activeKey]);
 
   const openTab = useCallback((tab: Tab) => {
     setTabs((ts) => (ts.some((t) => t.key === tab.key) ? ts : [...ts, tab]));
@@ -37,6 +43,16 @@ export function useTabs(onActiveChanged: () => void) {
     setTabs((ts) => ts.map((t) => (t.kind === "table" && t.key === key ? { ...t, view, ...(asked ? { filter: asked } : {}) } : t)));
     openTab({ key, kind: "table", connId: conn.id, schema, table, title: table, view, filter: asked });
   };
+
+  /** The Structure view carries the action out, then calls `clearColumnRequest` so it cannot replay. */
+  const openColumnAction = (conn: Conn, schema: string, table: string, column: string, action: ColumnActionName) => {
+    const key = `${conn.id}/${schema}/${table}`;
+    const columnRequest = { action, column, seq: ++columnAsks.current };
+    openTable(conn, schema, table, "structure");
+    setTabs((ts) => ts.map((t) => (t.kind === "table" && t.key === key ? { ...t, columnRequest } : t)));
+  };
+
+  const clearColumnRequest = (key: string) => setTabs((ts) => ts.map((t) => (t.kind === "table" && t.key === key ? { ...t, columnRequest: undefined } : t)));
 
   const openDiagram = (conn: Conn, schema: string, focus?: string) => {
     const key = `diagram:${conn.id}/${schema}`;
@@ -123,7 +139,27 @@ export function useTabs(onActiveChanged: () => void) {
     }
   };
 
+  const applyTableAction = (connId: string, schema: string, table: string, action: TableAction) => {
+    const next = afterTableAction(latest.current.tabs, latest.current.activeKey, connId, schema, table, action);
+    setTabs(next.rest);
+    if (next.activeChanged) {
+      setActiveKey(next.activeKey);
+      onActiveChanged();
+    }
+  };
+
+  const applySchemaDrop = (connId: string, schema: string) => {
+    const next = afterSchemaDrop(latest.current.tabs, latest.current.activeKey, connId, schema);
+    setTabs(next.rest);
+    if (next.activeChanged) {
+      setActiveKey(next.activeKey);
+      onActiveChanged();
+    }
+  };
+
   return {
+    applySchemaDrop,
+    applyTableAction,
     tabs,
     activeKey,
     activeTab,
@@ -131,6 +167,8 @@ export function useTabs(onActiveChanged: () => void) {
     setActiveKey,
     setTableView,
     openTable,
+    openColumnAction,
+    clearColumnRequest,
     openDiagram,
     openCollection,
     openRedis,

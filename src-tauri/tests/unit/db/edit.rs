@@ -17,6 +17,7 @@ fn detail(pk: &[&str]) -> TableDetail {
         schema: "public".into(),
         name: "customers".into(),
         kind: TableKind::Table,
+        object: Default::default(),
         columns: vec![col("id"), col("name"), col("tenant")],
         indexes: vec![],
         foreign_keys: vec![],

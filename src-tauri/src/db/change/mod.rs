@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use sqlx::{AssertSqlSafe, MySqlPool, PgPool, SqlitePool};
 
-use super::detail::TableDetail;
+use super::detail::{ObjectType, TableDetail};
 use super::quote::{literal, q, qualified};
 use crate::connection::config::Driver;
 use crate::error::{AppError, AppResult};
@@ -89,6 +89,14 @@ pub struct AddIndex {
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Change {
+    /// Destructive: everything that uses the old name stops working.
+    RenameTable {
+        to: String,
+    },
+    /// Destructive: every row is gone.
+    TruncateTable,
+    /// Destructive: the table (or view) is gone.
+    DropTable,
     AddColumn(AddColumn),
     AddIndex(AddIndex),
     /// Destructive: the column and its data are gone.
@@ -153,6 +161,14 @@ pub(super) fn check_name(what: &str, name: &str) -> AppResult<()> {
     }
     if name.chars().any(|c| c.is_control()) {
         return invalid(format!("{what} cannot contain control characters"));
+    }
+    Ok(())
+}
+
+/// PostgreSQL cuts a longer name short and only says so in a notice nobody sees.
+pub(super) fn check_length(driver: Driver, name: &str) -> AppResult<()> {
+    if driver == Driver::Postgres && name.len() > 63 {
+        return invalid("PostgreSQL names can be at most 63 bytes long");
     }
     Ok(())
 }
@@ -326,5 +342,8 @@ mod run;
 #[path = "../../../tests/unit/db/change/change.rs"]
 mod tests;
 
-pub use create::{plan_create_table, NewTable};
-pub use plan::plan;
+pub use create::{
+    Charset, Encoding, NewTable, NewView, plan_create_schema, plan_create_table, plan_create_view,
+    plan_drop_schema,
+};
+pub use plan::{check_rename_target, plan};

@@ -7,6 +7,7 @@ use super::{
     TableStats, grant_statements, is_plain_grantee,
 };
 use crate::db::TableKind;
+use crate::db::change::Charset;
 use crate::db::drivers::mysql::quote_ident;
 use crate::error::{AppError, AppResult};
 
@@ -246,6 +247,7 @@ pub async fn table_detail(pool: &MySqlPool, schema: &str, table: &str) -> AppRes
         } else {
             TableKind::Table
         },
+        object: Default::default(),
         columns,
         indexes,
         foreign_keys,
@@ -392,3 +394,33 @@ pub async fn explain(pool: &MySqlPool, sql: &str, analyze: bool) -> AppResult<Pl
 #[cfg(test)]
 #[path = "../../../tests/unit/db/detail/mysql.rs"]
 mod tests;
+
+/// Every character set the server has, with its collations. MariaDB lists some
+/// collations that belong to no one set; those are left out.
+pub async fn charsets(pool: &MySqlPool) -> AppResult<Vec<Charset>> {
+    let rows = sqlx::query(
+        "SELECT CHARACTER_SET_NAME, COLLATION_NAME, IS_DEFAULT FROM information_schema.COLLATIONS \
+         WHERE CHARACTER_SET_NAME IS NOT NULL ORDER BY 1, 2",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut sets: Vec<Charset> = Vec::new();
+    for r in &rows {
+        let (Some(name), Some(collation)) = (text(r, 0)?, text(r, 1)?) else {
+            continue;
+        };
+        if sets.last().is_none_or(|s| s.name != name) {
+            sets.push(Charset {
+                name,
+                default_collation: String::new(),
+                collations: Vec::new(),
+            });
+        }
+        let set = sets.last_mut().expect("just pushed");
+        if text(r, 2)?.is_some_and(|d| d.eq_ignore_ascii_case("yes")) {
+            set.default_collation = collation.clone();
+        }
+        set.collations.push(collation);
+    }
+    Ok(sets)
+}

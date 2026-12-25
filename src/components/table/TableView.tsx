@@ -4,7 +4,7 @@ import { DataGrid, type GridEdit } from "@/components/table/DataGrid";
 import { Icon, PATHS } from "@/components/common/Icon";
 import { api, errorMessage, type Cell, type ColumnInfo, type Change, type ForeignKey, type RowEdit, type TableInfo, type Value } from "@/lib/api";
 import { addInsert, addInsertValues, cellText, editCell, editInsertCell, insertsOf, keyOf, removeInsert, setDeleted, summarizeEdit } from "@/lib/db/edits";
-import { badge as changeBadge, summarize as summarizeChange } from "@/lib/db/changes";
+import { badge as changeBadge, columnsAfter, summarize as summarizeChange } from "@/lib/db/changes";
 import { describeColumn } from "@/lib/grid/columnKind";
 import { DdlView } from "@/components/table/DdlView";
 import { StructureView } from "@/components/table/StructureView";
@@ -14,14 +14,14 @@ import { ReviewChangesDialog, type ReviewSource } from "@/components/dialogs/Rev
 import { ColumnEditDialog } from "@/components/dialogs/ColumnEditDialog";
 import type { RowAction } from "@/components/table/StructureView";
 import { save } from "@tauri-apps/plugin-dialog";
-import type { Conn, Status, TableViewMode } from "@/lib/types";
+import type { ColumnRequest, Conn, Status, TableViewMode } from "@/lib/types";
 import { Button } from "@/components/common/ui";
 import { DataFilterBar } from "@/components/table/DataFilterBar";
 import { formatOrderBy } from "@/lib/db/orderBy";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { getSettings } from "@/lib/app/settings";
 import { joinFilter } from "@/lib/db/quickFilter";
-import { referenceFilter } from "@/lib/db/followRef";
+import { referenceFilter, referencingRows } from "@/lib/db/followRef";
 import { qualifiedName } from "@/lib/db/sql";
 import { copyText } from "@/lib/app/clipboard";
 import { useFlash } from "@/lib/hooks/useFlash";
@@ -48,9 +48,12 @@ interface Props {
   onOpenReference: (schema: string, table: string, filter: string) => void;
   /** A condition another screen asks for (a followed foreign key); applied each time `seq` changes. */
   openFilter?: { text: string; seq: number };
+  /** A column action picked in the Explorer; `onColumnRequestDone` once it has been carried out. */
+  columnRequest?: ColumnRequest;
+  onColumnRequestDone?: () => void;
 }
 
-export function TableView({ conn, schema, table, active, onStatus, view, onView, onOpenInEditor, onSchemaChanged, externalReload, onOpenReference, openFilter }: Props) {
+export function TableView({ conn, schema, table, active, onStatus, view, onView, onOpenInEditor, onSchemaChanged, externalReload, onOpenReference, openFilter, columnRequest, onColumnRequestDone }: Props) {
   const [picked, setPicked] = useState<{ from: number; to: number } | null>(null);
   const {
     sort, setSort, pageIndex, setPageIndex, page, error, setError, loading, filter, filterDraft, setFilterDraft, filterError,
@@ -83,6 +86,8 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
     else if (a.kind === "drop_column") queue({ kind: "drop_column", name: a.column });
     else if (a.kind === "drop_index") queue({ kind: "drop_index", name: a.name });
   };
+  /** The column ticked when Add index is opened from a column. */
+  const [indexColumns, setIndexColumns] = useState<string[]>([]);
   const [pendingSql, setPendingSql] = useState<string[]>([]);
   const [pendingProblem, setPendingProblem] = useState<string | null>(null);
 
@@ -117,6 +122,27 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
 
   const pkColumns = useMemo(() => detail?.columns.filter((c) => c.keys.includes("PK")).map((c) => c.name) ?? [], [detail]);
   const readOnly = conn.config.advanced.read_only;
+
+  // Carry out a column action from the Explorer once the table's columns are known.
+  const doneRequest = useRef(0);
+  useEffect(() => {
+    if (!columnRequest || columnRequest.seq === doneRequest.current || (!detail && !detailError)) return;
+    doneRequest.current = columnRequest.seq;
+    onColumnRequestDone?.();
+    const { action, column } = columnRequest;
+    if (!detail || detail.kind === "view" || readOnly || !detail.columns.some((c) => c.name === column)) return;
+    const dropped = pending.some((p) => p.kind === "drop_column" && p.name === column);
+    if (action === "index") {
+      const renamed = pending.find((p) => p.kind === "rename_column" && p.from === column);
+      const name = renamed?.kind === "rename_column" ? renamed.to : column;
+      setIndexColumns(columnsAfter(detail.columns.map((c) => c.name), pending).includes(name) ? [name] : []);
+      setDialog("index");
+    } else if (!dropped) {
+      onRowAction({ kind: action === "drop" ? "drop_column" : "rename", column });
+    }
+    // Only a new request, or the columns arriving, should run this.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [columnRequest?.seq, detail, detailError]);
   const whyNotEditable = !detail
     ? detailError
       ? `Could not read the table's keys: ${detailError}`
@@ -195,6 +221,18 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
     // deleteRows is defined below and only reads state through its own closure.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canEditRows, rowEdits, loaded, inserts, keyAt, picked, table.columns, pkColumns, detail]);
+
+  // What the database holds is what other rows point at, so pending edits are ignored here.
+  const referencing = useMemo(() => {
+    const keys = detail?.referenced_by ?? [];
+    if (keys.length === 0) return undefined;
+    return (row: number) => {
+      const saved = loaded[row];
+      if (!saved) return [];
+      const valueOf = (column: string) => saved[table.columns.findIndex((c) => c.name === column)];
+      return referencingRows(conn.config.driver, keys, conn.schema.schemas, schema, valueOf).map((r) => ({ label: r.label, run: () => onOpenReference(r.schema, r.table, r.filter) }));
+    };
+  }, [detail, loaded, table.columns, conn.schema, conn.config.driver, schema, onOpenReference]);
 
   // Foreign keys of this table whose target is in the explorer, by the columns they start from.
   const follow = useMemo(() => {
@@ -369,7 +407,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
             <Button type="button" disabled={!detail || detail.kind === "view"} title={detail?.kind === "view" ? "Views cannot be changed here" : undefined} onClick={() => setDialog("column")}>
               <Icon d={PATHS.plus} size={13} width={2.5} /> Add column
             </Button>
-            <Button type="button" disabled={!detail || detail.kind === "view"} title={detail?.kind === "view" ? "Views cannot be changed here" : undefined} onClick={() => setDialog("index")}>
+            <Button type="button" disabled={!detail || detail.kind === "view"} title={detail?.kind === "view" ? "Views cannot be changed here" : undefined} onClick={() => (setIndexColumns([]), setDialog("index"))}>
               Add index
             </Button>
             <Button type="button" className="primary-lite" disabled={pending.length === 0} title={pending.length === 0 ? "Add a column or an index first" : undefined} onClick={() => setDialog("review")}>
@@ -430,6 +468,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
               sqlTable={qualifiedName(conn.config.driver, schema, table.name)}
               onQuickFilter={(_, condition) => applyFilter(joinFilter(filter, condition))}
               follow={follow}
+              referencing={referencing}
               resetKey={`${conn.id}/${schema}/${table.name}/${offset}/${sort?.column}/${sort?.dir}`}
             />
           )}
@@ -455,6 +494,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
           table={table.name}
           existingColumns={detail.columns.map((c) => c.name)}
           pending={pending}
+          initialColumns={indexColumns}
           onCancel={() => setDialog(null)}
           onAdd={(c) => (setPending((p) => [...p, c]), setDialog(null))}
         />

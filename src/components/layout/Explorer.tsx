@@ -5,9 +5,11 @@ import { Icon, PATHS } from "@/components/common/Icon";
 import { KINDS, kindOf } from "@/lib/grid/columnKind";
 import type { ColumnInfo, ConnectionConfig, SchemaInfo, TableInfo } from "@/lib/api";
 import { qualifiedName, quoteIdent, selectDistinct, selectTop } from "@/lib/db/sql";
-import { DRIVER_LABEL, connDetail, type Conn, type TableViewMode } from "@/lib/types";
+import { DRIVER_LABEL, connDetail, type ColumnActionName, type Conn, type TableViewMode } from "@/lib/types";
 import { TextInput } from "@/components/common/ui";
 import { copyText } from "@/lib/app/clipboard";
+import { tableActionItems, type TableActionName } from "@/components/layout/tableActionItems";
+import { columnActionItems } from "@/components/layout/columnActionItems";
 
 export interface ExplorerActions {
   onOpenTable: (conn: Conn, schema: string, table: string, view?: TableViewMode) => void;
@@ -17,6 +19,12 @@ export interface ExplorerActions {
   onExport: (conn: Conn, schema: string, table: string) => void;
   onImport: (conn: Conn, schema: string, table: string) => void;
   onNewTable: (conn: Conn, schema: string) => void;
+  onNewView: (conn: Conn, schema: string) => void;
+  onNewSchema: (conn: Conn) => void;
+  onDropSchema: (conn: Conn, schema: SchemaInfo) => void;
+  onExportSchema: (conn: Conn, schema: string) => void;
+  onTableAction: (conn: Conn, schema: string, table: TableInfo, action: TableActionName) => void;
+  onColumnAction: (conn: Conn, schema: string, table: string, column: string, action: ColumnActionName) => void;
   onCompare: (conn: Conn, schema?: string, table?: string) => void;
   onOpenConsole: (conn: Conn, sql: string, run: boolean) => void;
   onConnect: (config: ConnectionConfig) => void;
@@ -42,8 +50,6 @@ type Target =
   | { kind: "table"; conn: Conn; schema: SchemaInfo; table: TableInfo }
   | { kind: "column"; conn: Conn; schema: SchemaInfo; table: TableInfo; column: ColumnInfo };
 
-const PHASE3 = "Not built yet";
-
 function Chevron({ open }: { open: boolean }) {
   return (
     <span className={"chev" + (open ? " open" : "")}>
@@ -53,7 +59,6 @@ function Chevron({ open }: { open: boolean }) {
 }
 
 const copy = (text: string) => void copyText(text);
-const later = (hint: string) => ({ disabled: true, hint });
 
 /** Show a schema level for server databases only: a SQLite file has just "main". */
 const hasSchemaLevel = (conn: Conn) => conn.config.driver !== "sqlite";
@@ -134,7 +139,10 @@ export function Explorer(props: Props) {
           { label: "Edit data source…", disabled: !!conn?.sample, onSelect: () => props.onEdit(config) },
           { label: "Collapse all", disabled: !conn, onSelect: () => conn && collapse(conn) },
           { separator: true },
-          { label: "New schema…", ...later(PHASE3) },
+          // A SQLite file has no schema level, so what belongs to a schema sits here.
+          ...(conn && config.driver === "sqlite" ? [newView(conn, "main"), { label: "Export…", onSelect: () => props.onExportSchema(conn, "main") }] : []),
+          // MongoDB and Redis have no schemas to make.
+          ...(config.driver === "mongodb" || config.driver === "redis" ? [] : [newSchema(config, conn)]),
           { separator: true },
           { label: "Disconnect", disabled: !conn, hint: conn ? undefined : "Not connected", onSelect: () => conn && props.onDisconnect(conn) },
           { label: "Remove data source…", danger: true, disabled: !!conn?.sample, hint: conn?.sample ? "The sample is not saved" : undefined, onSelect: () => props.onRemove(config) },
@@ -149,8 +157,11 @@ export function Explorer(props: Props) {
           { label: "Collapse all", onSelect: () => collapse(t.conn, t.schema.name) },
           { separator: true },
           { label: "New table…", onSelect: () => props.onNewTable(t.conn, t.schema.name) },
+          newView(t.conn, t.schema.name),
           { label: "Schema diagram", onSelect: () => props.onOpenDiagram(t.conn, t.schema.name) },
-          { label: "Export…", ...later(PHASE3) },
+          { label: "Export…", onSelect: () => props.onExportSchema(t.conn, t.schema.name) },
+          // A SQLite database is its file, so there is nothing to drop there.
+          ...(t.conn.config.driver === "sqlite" ? [] : [{ separator: true as const }, dropSchema(t.conn, t.schema)]),
         ];
       case "folder":
         return [
@@ -159,7 +170,7 @@ export function Explorer(props: Props) {
           { separator: true },
           t.folder === "tables"
             ? { label: "New table…", onSelect: () => props.onNewTable(t.conn, t.schema.name) }
-            : { label: "New view…", ...later(PHASE3) },
+            : newView(t.conn, t.schema.name),
         ];
       case "table": {
         const d = t.conn.config.driver;
@@ -177,9 +188,9 @@ export function Explorer(props: Props) {
           { label: "Import data…", onSelect: () => props.onImport(t.conn, t.schema.name, t.table.name) },
           { label: "Compare…", onSelect: () => props.onCompare(t.conn, t.schema.name, t.table.name) },
           { separator: true },
-          { label: "Rename…", ...later(PHASE3) },
-          { label: "Truncate…", ...later(PHASE3) },
-          { label: "Drop…", danger: true, ...later(PHASE3) },
+          ...tableActionItems(t.table.kind === "view", t.conn.config.advanced.read_only, (action) =>
+            props.onTableAction(t.conn, t.schema.name, t.table, action),
+          ),
         ];
       }
       case "column": {
@@ -190,13 +201,40 @@ export function Explorer(props: Props) {
           { separator: true },
           { label: "Copy name", onSelect: () => copy(t.column.name) },
           { label: "Copy qualified name", onSelect: () => copy(q) },
-          { separator: true },
-          { label: "Add index…", ...later(PHASE3) },
-          { label: "Rename…", ...later(PHASE3) },
-          { label: "Drop column…", danger: true, ...later(PHASE3) },
+          ...(t.table.kind === "view" ? [] : [{ separator: true as const }]),
+          ...columnActionItems(t.table.kind === "view", t.conn.config.advanced.read_only, (action) => props.onColumnAction(t.conn, t.schema.name, t.table.name, t.column.name, action)),
         ];
       }
     }
+  };
+
+  const newView = (conn: Conn, schema: string): MenuItem => ({
+    label: "New view…",
+    ...(conn.config.advanced.read_only ? { disabled: true, hint: "This data source is read-only" } : {}),
+    onSelect: () => props.onNewView(conn, schema),
+  });
+
+  const newSchema = (config: ConnectionConfig, conn: Conn | null): MenuItem => {
+    const why = !conn
+      ? "Connect first"
+      : config.driver === "sqlite"
+        ? "SQLite has no schemas"
+        : config.driver === "mysql" && config.database
+          ? "This source names one database, so only that one is shown"
+          : config.advanced.read_only
+            ? "This data source is read-only"
+            : undefined;
+    return { label: config.driver === "mysql" ? "New database…" : "New schema…", disabled: !!why, hint: why, onSelect: () => conn && props.onNewSchema(conn) };
+  };
+
+  const dropSchema = (conn: Conn, schema: SchemaInfo): MenuItem => {
+    const mysql = conn.config.driver === "mysql";
+    const why = conn.config.advanced.read_only
+      ? "This data source is read-only"
+      : mysql && conn.config.database
+        ? "This source names this database, so it would stop working"
+        : undefined;
+    return { label: mysql ? "Drop database…" : "Drop schema…", danger: true, disabled: !!why, hint: why, onSelect: () => props.onDropSchema(conn, schema) };
   };
 
   const onMenu = (e: React.MouseEvent, target: Target) => {

@@ -35,6 +35,7 @@ interface Props {
   importTick: number;
   onStatus: (s: Status) => void;
   onTableView: (key: string, view: TableViewMode) => void;
+  onColumnRequestDone: (key: string) => void;
   onOpenTable: (conn: Conn, schema: string, table: string, view: TableViewMode, filter?: string) => void;
   onOpenConsole: (conn: Conn, sql: string, run: boolean) => void;
   onOpenHistory: () => void;
@@ -46,13 +47,13 @@ interface Props {
 }
 
 /** Every open tab's page, shown or hidden. */
-export function TabPages({ tabs, activeKey, conns, sqlConns, importTick, onStatus, onTableView, onOpenTable, onOpenConsole, onOpenHistory, onOpenFromHistory, onRefresh, onTxn, registerRun }: Props) {
+export function TabPages({ tabs, activeKey, conns, sqlConns, importTick, onStatus, onTableView, onColumnRequestDone, onOpenTable, onOpenConsole, onOpenHistory, onOpenFromHistory, onRefresh, onTxn, registerRun }: Props) {
   return (
     <>
       {tabs.map((t) => {
         const active = t.key === activeKey;
         const pane = (children: ReactNode) => (
-          <Pane key={t.key} hidden={!active} title={t.title}>
+          <Pane key={t.kind === "table" ? `${t.key}:${t.epoch ?? 0}` : t.key} hidden={!active} title={t.title}>
             {children}
           </Pane>
         );
@@ -101,6 +102,8 @@ export function TabPages({ tabs, activeKey, conns, sqlConns, importTick, onStatu
                   onSchemaChanged={() => onRefresh(conn)}
                   externalReload={importTick}
                   openFilter={t.filter}
+                  columnRequest={t.columnRequest}
+                  onColumnRequestDone={() => onColumnRequestDone(t.key)}
                   onOpenReference={(schema, tbl, filter) => onOpenTable(conn, schema, tbl, "data", filter)}
                 />
               ) : (

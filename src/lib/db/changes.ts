@@ -37,6 +37,12 @@ export function summarize(change: Change): string {
       return `Rename column ${change.from} to ${change.to}`;
     case "change_type":
       return `Change ${change.name} to ${change.data_type}`;
+    case "rename_table":
+      return `Rename table to ${change.to}`;
+    case "truncate_table":
+      return "Truncate table";
+    case "drop_table":
+      return "Drop table";
   }
 }
 
@@ -55,6 +61,12 @@ export function badge(change: Change): { text: string; tone: "green" | "blue" | 
       return { text: "RENAME", tone: "amber" };
     case "change_type":
       return { text: "CHANGE TYPE", tone: "amber" };
+    case "rename_table":
+      return { text: "RENAME TABLE", tone: "amber" };
+    case "truncate_table":
+      return { text: "TRUNCATE", tone: "red" };
+    case "drop_table":
+      return { text: "DROP TABLE", tone: "red" };
   }
 }
 

@@ -309,7 +309,9 @@ export interface ChangeType {
   using: string | null;
 }
 
-export type Change = AddColumn | AddIndex | DropColumn | DropIndex | RenameColumn | ChangeType;
+export type TableAction = { kind: "rename_table"; to: string } | { kind: "truncate_table" } | { kind: "drop_table" };
+
+export type Change = AddColumn | AddIndex | DropColumn | DropIndex | RenameColumn | ChangeType | TableAction;
 
 export interface Value {
   column: string;
@@ -435,6 +437,23 @@ export interface NewColumn {
   comment: string | null;
 }
 
+export interface Charset {
+  name: string;
+  default_collation: string;
+  collations: string[];
+}
+
+/** A new MySQL database's encoding; null leaves it to the server. */
+export interface Encoding {
+  charset: string | null;
+  collation: string | null;
+}
+
+export interface NewView {
+  name: string;
+  query: string;
+}
+
 export interface NewTable {
   name: string;
   columns: NewColumn[];
@@ -460,7 +479,29 @@ const write = async <T>(id: string, what: string, call: () => Promise<T>): Promi
   return call();
 };
 
+/** What the production prompt says is about to happen. */
+const describeChanges = (table: string, changes: Change[]) => {
+  switch (changes[0]?.kind) {
+    case "rename_table":
+      return `rename ${table}`;
+    case "truncate_table":
+      return `delete every row of ${table}`;
+    case "drop_table":
+      return `drop ${table}`;
+    default:
+      return `change the structure of ${table}`;
+  }
+};
+
 export const api = {
+  schemaDdl: (id: string, schema: string) => invoke<string>("schema_ddl", { id, schema }),
+  listCharsets: (id: string) => invoke<Charset[]>("list_charsets", { id }),
+  previewNewSchema: (id: string, name: string, encoding: Encoding) => invoke<Planned[]>("preview_new_schema", { id, name, encoding }),
+  createSchema: (id: string, name: string, encoding: Encoding) => write(id, `create ${name}`, () => invoke<ApplyReport>("create_schema", { id, name, encoding })),
+  previewDropSchema: (id: string, name: string, cascade: boolean) => invoke<Planned[]>("preview_drop_schema", { id, name, cascade }),
+  dropSchema: (id: string, name: string, cascade: boolean) => write(id, `drop ${name} and what is in it`, () => invoke<ApplyReport>("drop_schema", { id, name, cascade })),
+  previewNewView: (id: string, schema: string, view: NewView) => invoke<Planned[]>("preview_new_view", { id, schema, view }),
+  createView: (id: string, schema: string, view: NewView) => write(id, "create a view", () => invoke<ApplyReport>("create_view", { id, schema, view })),
   listConnections: () => invoke<ConnectionConfig[]>("list_connections"),
   importScan: () => invoke<ImportFound[]>("import_scan"),
   importReadFile: (path: string) => invoke<ImportFound>("import_read_file", { path }),
@@ -491,7 +532,7 @@ export const api = {
   previewChanges: (id: string, schema: string, table: string, changes: Change[]) =>
     invoke<Planned[]>("preview_changes", { id, schema, table, changes }),
   applyChanges: (id: string, schema: string, table: string, changes: Change[], oneTransaction: boolean, confirmDestructive: boolean) =>
-    write(id, "change the structure of this table", () => invoke<ApplyReport>("apply_changes", { id, schema, table, changes, oneTransaction, confirmDestructive })),
+    write(id, describeChanges(table, changes), () => invoke<ApplyReport>("apply_changes", { id, schema, table, changes, oneTransaction, confirmDestructive })),
   previewNewTable: (id: string, schema: string, table: NewTable) => invoke<Planned[]>("preview_new_table", { id, schema, table }),
   createTable: (id: string, schema: string, table: NewTable) =>
     write(id, "create a table", () => invoke<ApplyReport>("create_table", { id, schema, table })),

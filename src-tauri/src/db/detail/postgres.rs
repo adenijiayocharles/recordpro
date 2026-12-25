@@ -8,6 +8,7 @@ use super::{
     TableStats, grant_statements,
 };
 use crate::db::TableKind;
+use crate::db::detail::ObjectType;
 use crate::db::drivers::postgres::quote_ident;
 use crate::error::{AppError, AppResult};
 
@@ -325,6 +326,11 @@ pub async fn table_detail(pool: &PgPool, schema: &str, table: &str) -> AppResult
         schema: schema.into(),
         name: table.into(),
         kind: rel.kind,
+        object: match rel.relkind.as_str() {
+            "m" => ObjectType::MaterializedView,
+            "f" => ObjectType::ForeignTable,
+            _ => ObjectType::Ordinary,
+        },
         columns,
         indexes,
         foreign_keys,
@@ -348,6 +354,26 @@ pub async fn table_ddl(
     table: &str,
     options: DdlOptions,
 ) -> AppResult<String> {
+    let parts = table_ddl_parts(pool, schema, table, options).await?;
+    Ok([parts.create, parts.foreign_keys, parts.rest].concat())
+}
+
+/// A table's DDL in pieces, so a whole schema can put every foreign key after every table.
+pub struct DdlParts {
+    /// The table or view, and its indexes.
+    pub create: String,
+    /// Only with `fk_last`.
+    pub foreign_keys: String,
+    /// Comments and grants.
+    pub rest: String,
+}
+
+pub async fn table_ddl_parts(
+    pool: &PgPool,
+    schema: &str,
+    table: &str,
+    options: DdlOptions,
+) -> AppResult<DdlParts> {
     let rel = find(pool, schema, table).await?;
     let name = if options.qualify {
         format!("{}.{}", qi(schema), qi(table))
@@ -376,7 +402,11 @@ pub async fn table_ddl(
         if options.grants {
             access(pool, &rel, &name, &mut out).await?;
         }
-        return Ok(out);
+        return Ok(DdlParts {
+            create: out,
+            foreign_keys: String::new(),
+            rest: String::new(),
+        });
     }
 
     let detail = table_detail(pool, schema, table).await?;
@@ -470,22 +500,28 @@ pub async fn table_ddl(
             out.push_str(";\n");
         }
     }
+    let mut foreign_keys = String::new();
     if !later.is_empty() {
-        out.push('\n');
+        foreign_keys.push('\n');
         for (n, def) in &later {
-            out.push_str(&format!(
+            foreign_keys.push_str(&format!(
                 "ALTER TABLE ONLY {name}\n    ADD CONSTRAINT {} {def};\n",
                 qi(n)
             ));
         }
     }
+    let mut rest = String::new();
     if options.comments {
-        comments(pool, &rel, &name, &mut out).await?;
+        comments(pool, &rel, &name, &mut rest).await?;
     }
     if options.grants {
-        access(pool, &rel, &name, &mut out).await?;
+        access(pool, &rel, &name, &mut rest).await?;
     }
-    Ok(out)
+    Ok(DdlParts {
+        create: out,
+        foreign_keys,
+        rest,
+    })
 }
 
 /// The owner and the privileges other roles hold. What the owner holds on its own object is implied, so it is not

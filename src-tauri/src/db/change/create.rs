@@ -50,6 +50,160 @@ fn comment_of(what: &str, c: &Option<String>) -> AppResult<Option<String>> {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct NewView {
+    pub name: String,
+    /// The `SELECT` behind the view, as typed.
+    pub query: String,
+}
+
+/// `CREATE VIEW` around a query the person wrote. It must be one statement that reads.
+pub fn plan_create_view(
+    driver: Driver,
+    schema: &str,
+    v: &NewView,
+    existing: &[String],
+) -> AppResult<Vec<Planned>> {
+    if matches!(driver, Driver::Mongodb | Driver::Redis) {
+        return Err(crate::db::not_sql());
+    }
+    check_name("View name", &v.name)?;
+    check_length(driver, &v.name)?;
+    if existing.iter().any(|e| same(driver, e, &v.name)) {
+        return invalid(format!("There is already a table or view named {}", v.name));
+    }
+    if !crate::db::detail::is_single_statement(&v.query) {
+        return invalid("The query must be one statement, with no ';' inside it, even in quotes");
+    }
+    let query = v.query.trim();
+    let query = query.strip_suffix(';').unwrap_or(query).trim_end();
+    if !matches!(
+        crate::db::detail::leading_keyword(query).as_str(),
+        "SELECT" | "WITH"
+    ) {
+        return invalid("A view is made from a SELECT query");
+    }
+    Ok(vec![Planned {
+        sql: format!(
+            "CREATE VIEW {} AS\n{query}",
+            qualified(driver, schema, &v.name)
+        ),
+        label: "CREATE VIEW".into(),
+        change: 0,
+        no_transaction: false,
+        destructive: false,
+    }])
+}
+
+/// A new MySQL database's encoding. Neither set leaves it to the server.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct Encoding {
+    pub charset: Option<String>,
+    pub collation: Option<String>,
+}
+
+/// A character set the server has, with the collations that go with it.
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct Charset {
+    pub name: String,
+    pub default_collation: String,
+    pub collations: Vec<String>,
+}
+
+/// The `CHARACTER SET … COLLATE …` tail. Only names the server listed are written.
+fn encoding_clause(driver: Driver, e: &Encoding, known: &[Charset]) -> AppResult<String> {
+    if e.charset.is_none() && e.collation.is_none() {
+        return Ok(String::new());
+    }
+    if driver != Driver::Mysql {
+        return invalid("Only a MySQL database takes a character set");
+    }
+    let Some(name) = &e.charset else {
+        return invalid("Choose a character set for the collation");
+    };
+    let Some(charset) = known.iter().find(|c| c.name == *name) else {
+        return invalid(format!("The server has no character set named {name}"));
+    };
+    let mut clause = format!(" CHARACTER SET {name}");
+    if let Some(collation) = &e.collation {
+        if !charset.collations.contains(collation) {
+            return invalid(format!("{collation} is not a collation of {name}"));
+        }
+        clause.push_str(&format!(" COLLATE {collation}"));
+    }
+    Ok(clause)
+}
+
+/// `CREATE SCHEMA`, which MySQL calls a database. `existing` are the schemas listed now;
+/// `database_named` is whether the source names a database.
+pub fn plan_create_schema(
+    driver: Driver,
+    name: &str,
+    existing: &[String],
+    database_named: bool,
+    encoding: &Encoding,
+    known: &[Charset],
+) -> AppResult<Vec<Planned>> {
+    let (what, label) = match driver {
+        Driver::Postgres => ("SCHEMA", "CREATE SCHEMA"),
+        Driver::Mysql if !database_named => ("DATABASE", "CREATE DATABASE"),
+        Driver::Mysql => {
+            return invalid(
+                "This source names one database, so only that one is shown. Clear the database field to work with several.",
+            );
+        }
+        Driver::Sqlite => return invalid("SQLite has no schemas"),
+        Driver::Mongodb | Driver::Redis => return Err(crate::db::not_sql()),
+    };
+    check_name("Schema name", name)?;
+    check_length(driver, name)?;
+    if existing.iter().any(|e| same(driver, e, name)) {
+        return invalid(format!("There is already a schema named {name}"));
+    }
+    Ok(vec![Planned {
+        sql: format!(
+            "CREATE {what} {}{}",
+            q(driver, name),
+            encoding_clause(driver, encoding, known)?
+        ),
+        label: label.into(),
+        change: 0,
+        no_transaction: false,
+        destructive: false,
+    }])
+}
+
+/// `DROP SCHEMA`, or MySQL's `DROP DATABASE`. Only a listed schema can be dropped.
+/// `cascade` is PostgreSQL's; MySQL always takes everything in the database.
+pub fn plan_drop_schema(
+    driver: Driver,
+    name: &str,
+    existing: &[String],
+    database_named: bool,
+    cascade: bool,
+) -> AppResult<Vec<Planned>> {
+    let (label, tail) = match driver {
+        Driver::Postgres if cascade => ("DROP SCHEMA", " CASCADE"),
+        Driver::Postgres => ("DROP SCHEMA", ""),
+        Driver::Mysql if !database_named => ("DROP DATABASE", ""),
+        Driver::Mysql => {
+            return invalid("This source names this database and would stop working without it");
+        }
+        Driver::Sqlite => return invalid("SQLite has no schemas"),
+        Driver::Mongodb | Driver::Redis => return Err(crate::db::not_sql()),
+    };
+    if !existing.iter().any(|e| e == name) {
+        return invalid(format!("There is no schema named {name}"));
+    }
+    Ok(vec![Planned {
+        sql: format!("{label} {}{tail}", q(driver, name)),
+        label: label.into(),
+        change: 0,
+        no_transaction: false,
+        destructive: true,
+    }])
+}
+
 /// The statements that create `table.name` in `schema`. `existing` are the
 /// tables already there, so a clash is reported before the database does.
 pub fn plan_create_table(

@@ -10,10 +10,18 @@ export interface Conn {
   schema: Schema;
 }
 
+export type ColumnActionName = "index" | "rename" | "drop";
+/** A column action picked in the Explorer, waiting for the table's Structure view. `seq` tells two asks apart. */
+export interface ColumnRequest {
+  action: ColumnActionName;
+  column: string;
+  seq: number;
+}
+
 export type TableViewMode = "data" | "structure" | "ddl";
 
 export type Tab =
-  | { key: string; kind: "table"; connId: string; schema: string; table: string; title: string; view: TableViewMode; filter?: { text: string; seq: number } }
+  | { key: string; kind: "table"; connId: string; schema: string; table: string; title: string; view: TableViewMode; filter?: { text: string; seq: number }; columnRequest?: ColumnRequest; epoch?: number }
   | { key: string; kind: "diagram"; connId: string; schema: string; focus?: string; title: string }
   | { key: string; kind: "console"; connId: string; title: string; initialSql: string; autoRun?: boolean }
   | { key: string; kind: "compare"; title: string; left?: { connId: string; schema: string; table: string } }

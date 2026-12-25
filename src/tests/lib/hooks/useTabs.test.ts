@@ -51,4 +51,27 @@ describe("useTabs", () => {
     act(() => result.current.dropConnTabs("c1"));
     expect(result.current.tabs.map((t) => t.key)).toEqual(["history"]);
   });
+  it("does not bring back a tab closed while a table action was running", () => {
+    const { result } = renderHook(() => useTabs(() => undefined));
+    act(() => result.current.openTable(conn, "main", "other"));
+    act(() => result.current.openTable(conn, "main", "orders"));
+    // What the dialog holds on to from before the action started.
+    const { applyTableAction } = result.current;
+    act(() => result.current.closeTabs(["c1/main/other"]));
+    act(() => applyTableAction("c1", "main", "orders", { kind: "rename_table", to: "sales" }));
+    expect(result.current.tabs.map((t) => t.key)).toEqual(["c1/main/sales"]);
+    expect(result.current.activeKey).toBe("c1/main/sales");
+  });
+  it("opens a table's structure with a column action, asks anew each time, and forgets it once used", () => {
+    const { result } = renderHook(() => useTabs(() => undefined));
+    act(() => result.current.openColumnAction(conn, "main", "users", "email", "drop"));
+    const first = result.current.activeTab;
+    expect(first).toMatchObject({ view: "structure", columnRequest: { action: "drop", column: "email" } });
+    act(() => result.current.clearColumnRequest("c1/main/users"));
+    expect(result.current.activeTab).toMatchObject({ columnRequest: undefined });
+    act(() => result.current.openColumnAction(conn, "main", "users", "email", "drop"));
+    expect(result.current.tabs).toHaveLength(1);
+    const seq = (t: unknown) => (t as { columnRequest: { seq: number } }).columnRequest.seq;
+    expect(seq(result.current.activeTab)).toBeGreaterThan(seq(first));
+  });
 });
