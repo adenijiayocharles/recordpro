@@ -6,7 +6,14 @@ fn a_long_value_keeps_only_its_length() {
         cell(&[1, 171], Some(2)),
         json!({"$binary": 2, "$hex": "01AB"})
     );
-    assert_eq!(cell(&[1, 171], Some(1)), json!({"$binary": 2}));
+    let cut = cell(&[1, 171], Some(1));
+    assert_eq!(parts(&cut), Some((2, None)));
+    assert_eq!(cut, cell(&[1, 171], Some(1)));
+    assert_ne!(
+        cut,
+        cell(&[1, 172], Some(1)),
+        "other bytes of the same length"
+    );
     assert_eq!(parts(&json!({"$binary": 2})), Some((2, None)));
     assert_eq!(parts(&json!("<binary 2 bytes>")), None);
 }

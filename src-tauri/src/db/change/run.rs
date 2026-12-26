@@ -42,6 +42,12 @@ macro_rules! run_on {
         }
         let mut failed = false;
         for (i, p) in planned.iter().enumerate() {
+            // Without one transaction for all, a checked statement still needs
+            // its own, or the lock is let go between the check and the change.
+            let own = p.guard.is_some() && !$one_tx;
+            if own {
+                sqlx::raw_sql($begin).execute(&mut *conn).await?;
+            }
             if let Some(guard) = &p.guard {
                 let problem = match $read(&mut conn, &guard.sql).await {
                     Ok(Some(now)) => crate::db::edit::stale(&guard.expected, &now),
@@ -61,9 +67,14 @@ macro_rules! run_on {
             {
                 Ok(done) => {
                     match crate::db::edit::row_count_problem(&p.label, done.rows_affected()) {
-                        None => report.statements[i].ran = true,
+                        None => {
+                            if own {
+                                sqlx::raw_sql("COMMIT").execute(&mut *conn).await?;
+                            }
+                            report.statements[i].ran = true;
+                        }
                         Some(problem) => {
-                            let outcome = match (done.rows_affected(), $one_tx) {
+                            let outcome = match (done.rows_affected(), $one_tx || own) {
                                 (0, _) => "",
                                 (_, true) => " Nothing was changed by it.",
                                 (_, false) => {
@@ -107,6 +118,10 @@ macro_rules! run_on {
                 report.committed = true;
             }
         } else {
+            // Ends the failed statement's own transaction, if it had one.
+            if failed && planned.iter().any(|p| p.guard.is_some()) {
+                let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
+            }
             report.committed = !failed;
         }
         if let Some(sql) = $after {

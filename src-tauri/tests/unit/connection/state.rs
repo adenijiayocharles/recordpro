@@ -556,11 +556,11 @@ async fn a_long_binary_value_is_cut_for_the_window_and_whole_in_an_export() {
     ran(db, "CREATE TABLE a (b BLOB)").await;
     ran(db, "INSERT INTO a VALUES (zeroblob(20000))").await;
     let page = db.page("main", "a", None, 0, 1, None, None).await.unwrap();
-    assert_eq!(page.rows[0][0], serde_json::json!({"$binary": 20000}));
     assert_eq!(
-        ran(db, "SELECT b FROM a").await[0][0],
-        serde_json::json!({"$binary": 20000})
+        crate::db::binary::parts(&page.rows[0][0]),
+        Some((20000, None))
     );
+    assert_eq!(ran(db, "SELECT b FROM a").await[0][0], page.rows[0][0]);
     let script = insert_script(db, Driver::Sqlite, "main", "a").await;
     assert!(script.contains(&format!("X'{}'", "0".repeat(40000))));
 }
@@ -1174,4 +1174,81 @@ async fn a_dead_tunnel_closes_the_pool_so_nothing_reconnects() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("the pool can still open connections");
+}
+
+#[tokio::test]
+async fn without_one_transaction_the_check_and_the_update_still_share_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(conn) = live(Driver::Postgres, "PG", "5432", dir.path()).await else {
+        return;
+    };
+    let db = &conn.db;
+    for sql in [
+        "DROP SCHEMA IF EXISTS rp_guard CASCADE",
+        "CREATE SCHEMA rp_guard",
+        "CREATE TABLE rp_guard.t (id int PRIMARY KEY, n text)",
+        "INSERT INTO rp_guard.t VALUES (1, 'a')",
+        // Before the update touches anything, the row must still be locked by
+        // this transaction, which is what a check in it leaves behind.
+        "CREATE FUNCTION rp_guard.locked() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         IF (SELECT xmax::text::bigint FROM rp_guard.t WHERE id = 1) <> pg_catalog.txid_current() % 4294967296 THEN RAISE EXCEPTION 'the lock was let go'; END IF; \
+         RETURN NULL; END $$",
+        "CREATE TRIGGER locked BEFORE UPDATE ON rp_guard.t FOR EACH STATEMENT EXECUTE FUNCTION rp_guard.locked()",
+    ] {
+        ran(db, sql).await;
+    }
+    let edit: crate::db::edit::RowEdit = serde_json::from_value(serde_json::json!({
+        "kind": "update", "key": [{"column": "id", "value": "1"}], "set": [{"column": "n", "value": "b"}],
+        "expect": [{"column": "n", "cell": "a"}],
+    }))
+    .unwrap();
+    let detail = db.table_detail("rp_guard", "t").await.unwrap();
+    let planned =
+        crate::db::edit::plan_edits(Driver::Postgres, "rp_guard", "t", &detail, &[edit]).unwrap();
+    let report = db.apply_planned(&planned, false).await.unwrap();
+    assert!(report.committed, "{:?}", report.statements[0].error);
+    assert_eq!(
+        serde_json::json!(ran(db, "SELECT n FROM rp_guard.t").await),
+        serde_json::json!([["b"]])
+    );
+    ran(db, "DROP SCHEMA rp_guard CASCADE").await;
+}
+
+#[tokio::test]
+async fn a_long_binary_value_changed_elsewhere_is_noticed() {
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = &conns.get("s").await.unwrap().db;
+    ran(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, b BLOB)").await;
+    ran(db, "INSERT INTO t VALUES (1, zeroblob(20000))").await;
+    let load = db
+        .page("main", "t", None, 0, 1, None, None)
+        .await
+        .unwrap()
+        .rows
+        .remove(0);
+    let detail = db.table_detail("main", "t").await.unwrap();
+    let edit: crate::db::edit::RowEdit = serde_json::from_value(serde_json::json!({
+        "kind": "update", "key": [{"column": "id", "value": "1"}], "set": [{"column": "b", "value": null}],
+        "expect": [{"column": "b", "cell": load[1]}],
+    }))
+    .unwrap();
+    let planned =
+        crate::db::edit::plan_edits(Driver::Sqlite, "main", "t", &detail, &[edit]).unwrap();
+    // Another value of the same length.
+    ran(
+        db,
+        "UPDATE t SET b = CAST(replace(hex(zeroblob(10000)), '0', 'x') AS BLOB)",
+    )
+    .await;
+    assert_eq!(
+        serde_json::json!(ran(db, "SELECT length(b) FROM t").await),
+        serde_json::json!([[20000]])
+    );
+    assert!(
+        !db.apply_planned(&planned, true).await.unwrap().committed,
+        "it overwrote the other value"
+    );
+    ran(db, "UPDATE t SET b = zeroblob(20000)").await;
+    assert!(db.apply_planned(&planned, true).await.unwrap().committed);
 }

@@ -72,6 +72,8 @@ export interface Opened {
 export interface Binary {
   $binary: number;
   $hex?: string;
+  /** Sent in place of `$hex`, to tell whether the bytes have changed. */
+  $check?: string;
 }
 
 /** An infinite number, which JSON cannot hold. */
