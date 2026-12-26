@@ -1,18 +1,19 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 
 use crate::connection::config::{ConnectionConfig, Driver};
+use crate::connection::tunnel::{self, Tunnel};
 use crate::db::{self, Db};
 use crate::error::{AppError, AppResult};
 use crate::storage::history::History;
 use crate::storage::secrets::SecretStore;
 use crate::storage::store::ConnectionStore;
-use crate::connection::tunnel::{self, Tunnel};
 
 /// Everything the commands share.
 pub struct AppState {
@@ -21,6 +22,60 @@ pub struct AppState {
     pub secrets: Arc<dyn SecretStore>,
     pub history: History,
     pub conns: Connections,
+    pub exports: Exports,
+}
+
+/// The exports that are running, so one can be told to stop.
+#[derive(Default)]
+pub struct Exports(
+    std::sync::Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// Cancels that came before their run was registered.
+    std::sync::Mutex<Vec<String>>,
+);
+
+impl Exports {
+    /// Register a run. It is removed when the returned guard is dropped, however the run ends.
+    pub fn start(&self, job: String, cancel: Arc<AtomicBool>) -> Running<'_> {
+        let mut early = self.1.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = early.iter().position(|j| *j == job) {
+            early.remove(at);
+            cancel.store(true, Ordering::SeqCst);
+        }
+        drop(early);
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(job.clone(), cancel);
+        Running { exports: self, job }
+    }
+
+    pub fn cancel(&self, job: &str) {
+        if let Some(flag) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(job) {
+            flag.store(true, Ordering::SeqCst);
+        } else {
+            let mut early = self.1.lock().unwrap_or_else(|e| e.into_inner());
+            // A cancel after a run has ended lands here too, so only a few are kept.
+            if early.len() >= 16 {
+                early.remove(0);
+            }
+            early.push(job.to_string());
+        }
+    }
+}
+
+pub struct Running<'a> {
+    exports: &'a Exports,
+    job: String,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.exports
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.job);
+    }
 }
 
 /// A connected data source: the pool, and the things that must live as long as
@@ -33,6 +88,11 @@ pub struct OpenConn {
 }
 
 impl OpenConn {
+    /// The local end of the SSH tunnel, when there is one.
+    pub fn tunnel_port(&self) -> Option<u16> {
+        self._tunnel.as_ref().map(|t| t.local_port)
+    }
+
     /// A connection with no tunnel and no keep-alive, for built-in data.
     pub fn new(db: Db, config: ConnectionConfig) -> Self {
         Self {
@@ -112,7 +172,9 @@ pub async fn open(
                 .await?,
             )
         }
-        Driver::Postgres => Db::Postgres(db::drivers::postgres::connect(config, password, port).await?),
+        Driver::Postgres => {
+            Db::Postgres(db::drivers::postgres::connect(config, password, port).await?)
+        }
         Driver::Mysql => Db::MySql(db::drivers::mysql::connect(config, password, port).await?),
         Driver::Mongodb => Db::Mongo(db::drivers::mongo::connect(config, password, port).await?),
         Driver::Redis => Db::Redis(std::sync::Arc::new(
@@ -162,26 +224,35 @@ pub async fn test(
     Ok(TestOutcome { version, millis })
 }
 
-/// Open connections by id.
-type SessionMap = HashMap<(String, String), Arc<tokio::sync::Mutex<db::Session>>>;
+/// A console's connection, with what is needed to stop it kept apart from the
+/// session itself, which a running query holds.
+struct Pinned {
+    session: Arc<tokio::sync::Mutex<db::Session>>,
+    /// The server's id for the connection.
+    backend: Option<i64>,
+    /// The same for SQLite, which is stopped from inside the process.
+    stop: Option<Arc<AtomicBool>>,
+}
 
+/// Empty while the connection is being opened.
+type Slot = Arc<tokio::sync::OnceCell<Pinned>>;
+
+/// Open connections by id.
 #[derive(Default)]
 pub struct Connections {
     map: RwLock<HashMap<String, Arc<OpenConn>>>,
     /// Pinned console sessions by (connection id, console id). One query runs
-    /// per session at a time.
-    sessions: tokio::sync::Mutex<SessionMap>,
-    /// The server's id for each session's connection, kept apart from the
-    /// session itself so a running query (which holds the session) can be stopped.
-    backends: tokio::sync::Mutex<HashMap<(String, String), i64>>,
+    /// per session at a time. The lock is never held while connecting, so one
+    /// slow server does not hold up the others.
+    sessions: tokio::sync::Mutex<HashMap<(String, String), Slot>>,
 }
 
 impl Connections {
     /// Register a connection, replacing (and closing) any earlier one with the same id.
     pub async fn insert(&self, id: String, conn: OpenConn) {
+        // The map first: a session being opened then sees it is out of date.
+        let previous = self.map.write().await.insert(id.clone(), Arc::new(conn));
         self.sessions.lock().await.retain(|(c, _), _| c != &id);
-        self.backends.lock().await.retain(|(c, _), _| c != &id);
-        let previous = self.map.write().await.insert(id, Arc::new(conn));
         if let Some(old) = previous {
             old.db.close().await;
         }
@@ -194,33 +265,56 @@ impl Connections {
         console: &str,
     ) -> AppResult<Arc<tokio::sync::Mutex<db::Session>>> {
         let conn = self.get(id).await?;
-        let mut sessions = self.sessions.lock().await;
         let key = (id.to_string(), console.to_string());
-        if let Some(s) = sessions.get(&key) {
-            return Ok(s.clone());
+        let slot = self
+            .sessions
+            .lock()
+            .await
+            .entry(key.clone())
+            .or_default()
+            .clone();
+        let pinned = slot
+            .get_or_try_init(|| async {
+                let mut session = conn.db.open_session().await?;
+                Ok::<_, AppError>(Pinned {
+                    backend: session.backend_id().await,
+                    stop: session.stopper(),
+                    session: Arc::new(tokio::sync::Mutex::new(session)),
+                })
+            })
+            .await?;
+        // The console may have been closed, or the source removed or reopened,
+        // while this was connecting.
+        let sessions = self.sessions.lock().await;
+        let wanted = sessions.get(&key).is_some_and(|s| Arc::ptr_eq(s, &slot))
+            && Arc::ptr_eq(&self.get(id).await?, &conn);
+        if !wanted {
+            return Err(AppError::Invalid(
+                "The console was closed while it was connecting".into(),
+            ));
         }
-        let mut session = conn.db.open_session().await?;
-        if let Some(backend) = session.backend_id().await {
-            self.backends.lock().await.insert(key.clone(), backend);
-        }
-        let s = Arc::new(tokio::sync::Mutex::new(session));
-        sessions.insert(key, s.clone());
-        Ok(s)
+        Ok(pinned.session.clone())
     }
 
     /// Drop a console's session (closing its connection and so any open transaction).
     pub async fn end_session(&self, id: &str, console: &str) {
         let key = (id.to_string(), console.to_string());
         self.sessions.lock().await.remove(&key);
-        self.backends.lock().await.remove(&key);
     }
 
     /// Stop the statement a console is running, if the server can. The session
     /// stays open. Returns whether a stop was asked for.
     pub async fn cancel(&self, id: &str, console: &str) -> AppResult<bool> {
         let key = (id.to_string(), console.to_string());
-        let backend = self.backends.lock().await.get(&key).copied();
-        match backend {
+        let slot = self.sessions.lock().await.get(&key).cloned();
+        let Some(pinned) = slot.as_ref().and_then(|s| s.get()) else {
+            return Ok(false);
+        };
+        if let Some(stop) = &pinned.stop {
+            stop.store(true, Ordering::SeqCst);
+            return Ok(true);
+        }
+        match pinned.backend {
             Some(b) => {
                 self.get(id).await?.db.cancel(b).await?;
                 Ok(true)
@@ -239,9 +333,8 @@ impl Connections {
     }
 
     pub async fn remove(&self, id: &str) {
-        self.sessions.lock().await.retain(|(conn, _), _| conn != id);
-        self.backends.lock().await.retain(|(conn, _), _| conn != id);
         let conn = self.map.write().await.remove(id);
+        self.sessions.lock().await.retain(|(conn, _), _| conn != id);
         if let Some(conn) = conn {
             conn.db.close().await;
         }

@@ -30,6 +30,7 @@ fn v(c: &str, x: Option<&str>) -> Value {
     Value {
         column: c.into(),
         value: x.map(str::to_string),
+        kind: Default::default(),
     }
 }
 fn sql(driver: Driver, d: &TableDetail, e: Vec<RowEdit>) -> Vec<String> {
@@ -245,25 +246,12 @@ fn values_are_escaped_for_each_dialect() {
 
 #[test]
 fn row_count_rules() {
-    assert!(row_count_problem("UPDATE", 1, false).is_none());
-    assert!(
-        row_count_problem("UPDATE", 2, false)
-            .unwrap()
-            .contains("2 rows")
-    );
-    assert!(
-        row_count_problem("DELETE", 0, false)
-            .unwrap()
-            .contains("no row")
-    );
-    assert!(row_count_problem("UPDATE", 0, false).is_some());
-    assert!(
-        row_count_problem("UPDATE", 0, true).is_none(),
-        "MySQL counts changed rows"
-    );
-    assert!(row_count_problem("DELETE", 0, true).is_some());
-    assert!(row_count_problem("INSERT", 1, false).is_none());
-    assert!(row_count_problem("ALTER TABLE", 0, false).is_none());
+    assert!(row_count_problem("UPDATE", 1).is_none());
+    assert!(row_count_problem("UPDATE", 2).unwrap().contains("2 rows"));
+    assert!(row_count_problem("DELETE", 0).unwrap().contains("no row"));
+    assert!(row_count_problem("UPDATE", 0).is_some());
+    assert!(row_count_problem("INSERT", 1).is_none());
+    assert!(row_count_problem("ALTER TABLE", 0).is_none());
 }
 
 #[test]

@@ -1,4 +1,5 @@
 import type { Cell, ColumnInfo, Driver } from "@/lib/api";
+import { binaryText, isBinary, isInfinite } from "@/lib/grid/binary";
 import { KINDS, kindOf } from "@/lib/grid/columnKind";
 import { quoteIdent, sqlString } from "@/lib/db/sql";
 
@@ -14,6 +15,10 @@ export function isNumericColumn(c: Pick<ColumnInfo, "name" | "data_type">): bool
 /** A value as an SQL literal for this column: bare for a plain number in a number column, quoted otherwise. */
 export function literalFor(driver: Driver, column: Pick<ColumnInfo, "name" | "data_type">, value: Cell): string {
   if (value === null) return "NULL";
+  // Without its bytes a value has no literal; the unquoted size stops the statement from running.
+  if (isBinary(value)) return value.$hex === undefined ? binaryText(value) : `X'${value.$hex}'`;
+  // Only SQLite returns one, and this is how it writes it.
+  if (isInfinite(value)) return value.$real === "Infinity" ? "9e999" : "-9e999";
   const text = String(value);
   return isNumericColumn(column) && PLAIN_NUMBER.test(text) ? text : sqlString(driver, text);
 }

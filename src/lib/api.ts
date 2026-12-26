@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { getSettings } from "@/lib/app/settings";
 import { guard } from "@/lib/app/production";
 
@@ -18,6 +18,40 @@ export interface TableInfo {
   documents?: number;
 }
 
+export type ExportContents = "structure_and_data" | "structure" | "data";
+export type ExportKind = "tables" | "views" | "materialized_views" | "functions" | "triggers" | "events" | "types" | "sequences" | "grants";
+
+export interface ExportInfo {
+  kinds: { kind: ExportKind; count: number }[];
+  /** `[a, b]`: something of kind `a` uses something of kind `b`. */
+  needs: [ExportKind, ExportKind][];
+  not_included: string[];
+  /** The database's dump tool, where it has one. */
+  tool?: ToolStatus | null;
+  tool_not_included?: string[];
+}
+
+export type ToolStatus = { state: "ready"; label: string } | { state: "unavailable"; reason: string };
+export type ExportEngine = "tool" | "built_in";
+
+export interface SchemaExportRequest {
+  schema: string;
+  contents: ExportContents;
+  kinds: ExportKind[];
+  engine: ExportEngine;
+}
+
+export interface ExportProgress {
+  bytes: number;
+  object: string;
+}
+
+export interface ExportReport {
+  path: string;
+  bytes: number;
+  exporter: string;
+}
+
 export interface SchemaInfo {
   name: string;
   tables: TableInfo[];
@@ -34,7 +68,18 @@ export interface Opened {
   schema: Schema;
 }
 
-export type Cell = string | number | boolean | null;
+/** Bytes. `$hex` is left out when the value is too long to send. */
+export interface Binary {
+  $binary: number;
+  $hex?: string;
+}
+
+/** An infinite number, which JSON cannot hold. */
+export interface Infinite {
+  $real: "Infinity" | "-Infinity";
+}
+
+export type Cell = string | number | boolean | Binary | Infinite | null;
 
 export interface Page {
   rows: Cell[][];
@@ -316,7 +361,7 @@ export type Change = AddColumn | AddIndex | DropColumn | DropIndex | RenameColum
 export interface Value {
   column: string;
   /** `null` is NULL. */
-  value: string | null;
+  value: string | Binary | Infinite | null;
 }
 
 export type RowEdit =
@@ -494,7 +539,14 @@ const describeChanges = (table: string, changes: Change[]) => {
 };
 
 export const api = {
-  schemaDdl: (id: string, schema: string) => invoke<string>("schema_ddl", { id, schema }),
+  schemaExportInfo: (id: string, schema: string) => invoke<ExportInfo>("schema_export_info", { id, schema, toolsDir: getSettings().toolsDir }),
+  schemaPreview: (id: string, request: SchemaExportRequest) => invoke<string>("schema_preview", { id, request }),
+  schemaExport: (id: string, job: string, request: SchemaExportRequest, path: string, overwrite: boolean, onProgress: (p: ExportProgress) => void) => {
+    const channel = new Channel<ExportProgress>();
+    channel.onmessage = onProgress;
+    return invoke<ExportReport>("schema_export", { id, job, request, path, overwrite, toolsDir: getSettings().toolsDir, onProgress: channel });
+  },
+  cancelExport: (job: string) => invoke<void>("cancel_export", { job }),
   listCharsets: (id: string) => invoke<Charset[]>("list_charsets", { id }),
   previewNewSchema: (id: string, name: string, encoding: Encoding) => invoke<Planned[]>("preview_new_schema", { id, name, encoding }),
   createSchema: (id: string, name: string, encoding: Encoding) => write(id, `create ${name}`, () => invoke<ApplyReport>("create_schema", { id, name, encoding })),

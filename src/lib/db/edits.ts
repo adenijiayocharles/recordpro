@@ -1,4 +1,5 @@
 import type { Cell, RowEdit, Value } from "@/lib/api";
+import { isBinary, isInfinite } from "@/lib/grid/binary";
 
 type Update = Extract<RowEdit, { kind: "update" }>;
 type Insert = Extract<RowEdit, { kind: "insert" }>;
@@ -6,7 +7,14 @@ type Insert = Extract<RowEdit, { kind: "insert" }>;
 /** A row's identity, from its primary key values. */
 export const keyOf = (key: Value[]): string => JSON.stringify(key.map((v) => [v.column, v.value]));
 
-export const cellText = (c: Cell): string | null => (c === null ? null : String(c));
+/** A cell as it goes back in a key or an edit: text, or the bytes themselves. */
+export const cellText = (c: Cell): Value["value"] => (c === null || isBinary(c) || isInfinite(c) ? c : String(c));
+
+const sameValue = (a: Value["value"], b: Value["value"]) => {
+  if (isBinary(a) && isBinary(b)) return a.$hex !== undefined && a.$hex === b.$hex;
+  if (isInfinite(a) && isInfinite(b)) return a.$real === b.$real;
+  return a === b;
+};
 
 const sameKey = (e: RowEdit, k: string) => e.kind !== "insert" && keyOf(e.key) === k;
 
@@ -15,12 +23,12 @@ const sameKey = (e: RowEdit, k: string) => e.kind !== "insert" && keyOf(e.key) =
  * from the edit, and an edit with nothing left disappears. Edits to other rows
  * keep their identity.
  */
-export function editCell(edits: RowEdit[], key: Value[], column: string, original: string | null, next: string | null): RowEdit[] {
+export function editCell(edits: RowEdit[], key: Value[], column: string, original: Value["value"], next: Value["value"]): RowEdit[] {
   const k = keyOf(key);
   const at = edits.findIndex((e) => e.kind === "update" && sameKey(e, k));
   const current = at >= 0 ? (edits[at] as Update) : null;
   const others = (current?.set ?? []).filter((v) => v.column !== column);
-  const set = next === original ? others : [...others, { column, value: next }];
+  const set = sameValue(next, original) ? others : [...others, { column, value: next }];
   const rest = edits.filter((_, i) => i !== at);
   if (set.length === 0) return rest;
   const updated: Update = { kind: "update", key, set };
@@ -55,7 +63,7 @@ export const addInsert = (edits: RowEdit[]): RowEdit[] => [...edits, { kind: "in
 export const addInsertValues = (edits: RowEdit[], values: Value[]): RowEdit[] => [...edits, { kind: "insert", values }];
 
 /** Set a cell of the `ordinal`-th new row. `undefined` puts the column back to its default. */
-export function editInsertCell(edits: RowEdit[], ordinal: number, column: string, next: string | null | undefined): RowEdit[] {
+export function editInsertCell(edits: RowEdit[], ordinal: number, column: string, next: Value["value"] | undefined): RowEdit[] {
   let n = -1;
   return edits.map((e) => {
     if (e.kind !== "insert") return e;

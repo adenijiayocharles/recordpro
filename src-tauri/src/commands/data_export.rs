@@ -75,6 +75,7 @@ pub async fn export_table(
         driver,
         crate::db::quote::qualified(driver, &schema, &table),
     )?;
+    exporter.match_table(&detail);
     const CHUNK: usize = 1000;
     match &to {
         Destination::File { path, overwrite } => {
@@ -137,6 +138,7 @@ pub async fn export_rows(
     to: Destination,
     state: State<'_, AppState>,
 ) -> AppResult<ExportOutcome> {
+    export::check_complete(&rows)?;
     let driver = state.conns.get(&id).await?.config.driver;
     let mut exporter = Exporter::new(
         options.clone(),
@@ -166,17 +168,6 @@ pub async fn export_preview(
     text.push_str(&exporter.rows(&rows));
     text.push_str(&exporter.end());
     Ok(text)
-}
-
-/// One schema's structure as a script.
-#[tauri::command]
-pub async fn schema_ddl(
-    id: String,
-    schema: String,
-    state: tauri::State<'_, crate::connection::state::AppState>,
-) -> AppResult<String> {
-    let conn = state.conns.get(&id).await?;
-    crate::transfer::schema_ddl::schema_ddl(&conn.db, &schema).await
 }
 
 /// Save text the user asked to save (a table's DDL, for one), to a path they chose.

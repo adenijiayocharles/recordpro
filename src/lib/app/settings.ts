@@ -71,6 +71,8 @@ export interface Settings {
   newReadOnly: boolean;
   newTimeout: number;
   newFetch: number;
+  /** A folder searched first for pg_dump and mysqldump; empty for the usual places. */
+  toolsDir: string;
   /** Days of query history to keep. */
   historyDays: 7 | 30 | 90 | 365;
   /** Look for a new version at startup and every few hours. */
@@ -128,6 +130,7 @@ export const DEFAULTS: Settings = {
   newReadOnly: false,
   newTimeout: 300,
   newFetch: 500,
+  toolsDir: "",
   historyDays: 90,
   autoUpdate: true,
   keys: {},
@@ -142,7 +145,7 @@ interface Range {
 }
 const range = (lo: number, hi: number): Range => ({ lo, hi });
 
-const RULES: { [K in Exclude<keyof Settings, "keys">]: readonly Settings[K][] | Range | "bool" } = {
+const RULES: { [K in Exclude<keyof Settings, "keys">]: readonly Settings[K][] | Range | "bool" | "text" } = {
   theme: ["dark", "black", "light", "system"],
   density: ["compact", "comfortable", "roomy"],
   accent: ACCENTS,
@@ -189,6 +192,7 @@ const RULES: { [K in Exclude<keyof Settings, "keys">]: readonly Settings[K][] | 
   newReadOnly: "bool",
   newTimeout: range(5, 3600),
   newFetch: range(100, 10000),
+  toolsDir: "text",
   historyDays: [7, 30, 90, 365],
   autoUpdate: "bool",
 };
@@ -202,6 +206,7 @@ export function sanitize(raw: unknown): Settings {
     const v = r[key];
     const d = DEFAULTS[key];
     if (rule === "bool") out[key] = typeof v === "boolean" ? v : d;
+    else if (rule === "text") out[key] = typeof v === "string" && v.length <= 1024 ? v.trim() : d;
     else if (Array.isArray(rule)) out[key] = (rule as readonly unknown[]).includes(v) ? v : d;
     else {
       const { lo, hi } = rule as Range;

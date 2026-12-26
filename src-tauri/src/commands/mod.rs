@@ -35,6 +35,7 @@ pub mod mongo;
 pub mod query;
 pub mod redis;
 pub mod schema;
+pub mod schema_export;
 
 /// Run work that waits on the disk, the Keychain or a lot of CPU off the async
 /// threads, so a slow Keychain prompt or a large file cannot stall other commands.

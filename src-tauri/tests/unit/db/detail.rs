@@ -1,4 +1,5 @@
 use super::*;
+use crate::connection::config::Driver;
 
 #[test]
 fn only_a_final_semicolon_is_allowed() {
@@ -35,7 +36,7 @@ fn destructive_statements_are_noticed() {
         "SELECT 1; DELETE FROM t",
         "-- tidy\nDROP INDEX i",
     ] {
-        assert!(destructive_reason(sql).is_some(), "{sql}");
+        assert!(destructive_reason(Driver::Postgres, sql).is_some(), "{sql}");
     }
     for sql in [
         "SELECT * FROM t",
@@ -46,7 +47,61 @@ fn destructive_statements_are_noticed() {
         "ALTER TABLE t ADD COLUMN b int",
         "",
     ] {
-        assert_eq!(destructive_reason(sql), None, "{sql}");
+        assert_eq!(destructive_reason(Driver::Postgres, sql), None, "{sql}");
+    }
+}
+
+/// Which of the three dialects would ask about this.
+fn asks(sql: &str) -> [bool; 3] {
+    [Driver::Postgres, Driver::Mysql, Driver::Sqlite].map(|d| destructive_reason(d, sql).is_some())
+}
+
+#[test]
+fn a_where_that_the_server_never_reads_does_not_count() {
+    for sql in [
+        "DELETE FROM t -- where id = 1",
+        "DELETE FROM t /* where id = 1 */",
+        "UPDATE t SET note = 'where'",
+        "UPDATE t SET note = 'it''s where'",
+        "UPDATE \"where\" SET a = 1",
+        "UPDATE t SET a = (SELECT b FROM u WHERE u.id = 1)",
+        "WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone WHERE id = 1",
+        "WITH k AS (SELECT 1 FROM u WHERE x) DELETE FROM t",
+        "EXPLAIN ANALYZE DELETE FROM t",
+        "EXPLAIN (ANALYZE, BUFFERS) UPDATE t SET a = 1",
+        "/* tidy */ (DELETE FROM t)",
+    ] {
+        assert_eq!(asks(sql), [true; 3], "{sql}");
+    }
+    // Each database's own quoting and comments.
+    assert!(asks("UPDATE t SET note = $$ where $$")[0]);
+    assert!(asks("UPDATE t SET note = E'\\' where '")[0]);
+    assert!(asks("DELETE FROM t /* a /* b */ where */")[0]);
+    assert!(asks("DELETE FROM t # where id = 1")[1]);
+    assert!(asks("UPDATE t SET note = 'a\\' where '")[1]);
+    assert!(asks("/*! DELETE FROM t */")[1]);
+    assert!(asks("DELETE FROM `t` -- where")[1]);
+    assert!(asks("DELETE FROM [where]")[2]);
+    assert!(asks("DO $$ BEGIN DELETE FROM t; END $$")[0]);
+}
+
+#[test]
+fn words_that_are_not_a_bare_delete_or_update_do_not_ask() {
+    for sql in [
+        "SELECT * FROM t FOR UPDATE",
+        "SELECT * FROM t FOR NO KEY UPDATE",
+        "INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET a = 2",
+        "INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a = 2",
+        "CREATE TABLE t (a int REFERENCES u ON DELETE CASCADE ON UPDATE SET NULL)",
+        "GRANT SELECT, UPDATE, DELETE ON t TO r",
+        "SELECT 'x; DROP TABLE t'",
+        "SELECT 1 -- ; DELETE FROM t",
+        "EXPLAIN DELETE FROM t",
+        "WITH gone AS (DELETE FROM t WHERE id = 1 RETURNING *) SELECT * FROM gone",
+        "UPDATE t SET a = (SELECT max(b) FROM u) WHERE id = 1",
+        "DELETE FROM t\n-- the old one\nWHERE id = 1",
+    ] {
+        assert_eq!(asks(sql), [false; 3], "{sql}");
     }
 }
 
@@ -224,4 +279,61 @@ fn only_plain_user_at_host_grantees_are_written() {
     assert!(!is_plain_grantee("'a'@'h\n'"));
     assert!(!is_plain_grantee("app@localhost"));
     assert!(!is_plain_grantee(""));
+}
+
+#[test]
+fn every_do_block_asks_because_its_body_is_not_read() {
+    for sql in [
+        "DO 'BEGIN NULL; DROP TABLE t; END'",
+        "DO $$ BEGIN EXECUTE 'DELETE FROM t'; END $$",
+        "DO $$ BEGIN EXECUTE 'DR' || 'OP TABLE t'; END $$",
+        "DO LANGUAGE plpgsql $$ BEGIN NULL; END $$",
+    ] {
+        assert!(asks(sql)[0], "{sql}");
+    }
+}
+
+#[test]
+fn a_mysql_conditional_comment_that_the_server_may_skip_is_not_trusted() {
+    for sql in [
+        "DELETE FROM t /*!99999 WHERE id = 1 */",
+        "DELETE FROM t /*M! WHERE id = 1 */",
+        "/*!99999 SELECT */ DELETE FROM t",
+        "/*!99999 SELECT 1 */ DROP TABLE t",
+        "/*!99999 ; SELECT */ DROP TABLE t",
+        "/*!00000 DELETE FROM t */ /*!99999 WHERE id = 1 */",
+    ] {
+        assert!(asks(sql)[1], "{sql}");
+    }
+    assert!(!asks("/*!40101 SET NAMES utf8mb4 */")[1]);
+    assert!(!asks("SELECT /*+ MAX_EXECUTION_TIME(1) */ * FROM t")[1]);
+}
+
+#[test]
+fn nothing_inside_a_conditional_comment_can_hide_what_follows_it() {
+    for sql in [
+        "/*!99999 # */ DROP TABLE t",
+        "/*!99999 -- */ DELETE FROM t",
+        "/*!99999 ' */ DROP TABLE t -- '",
+        "/*!99999 /* */ UPDATE t SET a = 1",
+    ] {
+        assert!(asks(sql)[1], "{sql}");
+    }
+}
+
+#[test]
+fn a_carriage_return_ends_a_postgres_line_comment() {
+    assert!(asks("SELECT 1; -- note\rDELETE FROM t")[0]);
+}
+
+#[test]
+fn a_version_number_stuck_to_a_word_does_not_hide_it() {
+    for sql in [
+        "/*!50000DROP TABLE t */",
+        "/*!50000DELETE FROM t */",
+        "/*M!100000TRUNCATE t */",
+        "/*!UPDATE t SET a = 1 */",
+    ] {
+        assert!(asks(sql)[1], "{sql}");
+    }
 }

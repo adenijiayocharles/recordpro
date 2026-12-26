@@ -1,0 +1,109 @@
+# Checks every pull request into development and main. Releases are built by
+# release.yml, which does not wait for this.
+name: CI
+
+on:
+  pull_request:
+    branches: [development, main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  front-end:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm test
+      - run: pnpm build
+
+  # Linux, so the database servers can run as service containers.
+  live-databases:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: recordpro
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 5s --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: recordpro
+          MYSQL_DATABASE: rp_test
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -precordpro" --health-interval 5s --health-retries 30
+      mongo:
+        image: mongo:7
+        ports: ["27017:27017"]
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+    env:
+      RECORDPRO_TEST_REQUIRE_LIVE: "1"
+      RECORDPRO_TEST_PG_HOST: 127.0.0.1
+      RECORDPRO_TEST_PG_PORT: "5432"
+      RECORDPRO_TEST_PG_USER: postgres
+      RECORDPRO_TEST_PG_PASSWORD: recordpro
+      RECORDPRO_TEST_PG_DB: postgres
+      RECORDPRO_TEST_MYSQL_HOST: 127.0.0.1
+      RECORDPRO_TEST_MYSQL_PORT: "3306"
+      RECORDPRO_TEST_MYSQL_USER: root
+      RECORDPRO_TEST_MYSQL_PASSWORD: recordpro
+      RECORDPRO_TEST_MONGO_HOST: 127.0.0.1
+      RECORDPRO_TEST_MONGO_PORT: "27017"
+      RECORDPRO_TEST_REDIS_HOST: 127.0.0.1
+      RECORDPRO_TEST_REDIS_PORT: "6379"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the libraries Tauri builds against, and pg_dump to match the server
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-18 libwebkit2gtk-4.1-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+          # The runner has its own older PostgreSQL, which /usr/bin/pg_dump would pick.
+          echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri
+      - run: cargo clippy --all-targets -- -D warnings
+        working-directory: src-tauri
+      # One thread: the live tests share their scratch schemas.
+      - run: cargo test -- --test-threads=1
+        working-directory: src-tauri
+
+  # The app ships for macOS, which compiles code Linux does not.
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri
+      - run: cargo test
+        working-directory: src-tauri

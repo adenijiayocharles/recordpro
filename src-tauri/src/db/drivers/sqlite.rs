@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde_json::{Value, json};
+use std::str::FromStr;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions, SqliteRow};
 use sqlx::{
     AssertSqlSafe, Column, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo, ValueRef,
@@ -10,7 +11,7 @@ use sqlx::{
 
 use crate::db::{
     ColumnInfo, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
-    all_columns_tie_break, clamp_paging, order_clause, query_error, where_clause,
+    all_columns_tie_break, binary, clamp_paging, order_clause, query_error, where_clause,
 };
 use crate::error::{AppError, AppResult};
 
@@ -49,10 +50,11 @@ pub async fn open_file(
     Ok(pool)
 }
 
-/// An in-memory database. It lives on one connection that is never recycled,
-/// because every new connection would see its own empty database.
+/// An in-memory database, shared by the connections of this one pool. It lasts
+/// as long as one of them is open, so one is never recycled.
 pub async fn open_memory() -> AppResult<SqlitePool> {
-    let options = SqliteConnectOptions::new().in_memory(true);
+    // This form gives each call a database of its own, shared by name.
+    let options = SqliteConnectOptions::from_str("sqlite::memory:")?;
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .min_connections(1)
@@ -106,7 +108,8 @@ pub async fn schema(pool: &SqlitePool) -> AppResult<Schema> {
 
 async fn columns(pool: &SqlitePool, table: &str) -> AppResult<Vec<ColumnInfo>> {
     let info = sqlx::query(AssertSqlSafe(format!(
-        "PRAGMA table_info({})",
+        // table_info leaves out generated columns, which SELECT * returns.
+        "PRAGMA table_xinfo({})",
         quote_ident(table)
     )))
     .fetch_all(pool)
@@ -123,6 +126,8 @@ async fn columns(pool: &SqlitePool, table: &str) -> AppResult<Vec<ColumnInfo>> {
         .collect();
 
     info.iter()
+        // 1 marks a hidden column of a virtual table.
+        .filter(|r| r.try_get::<i64, _>("hidden").ok() != Some(1))
         .map(|r| {
             let name: String = r.try_get("name")?;
             Ok(ColumnInfo {
@@ -192,7 +197,7 @@ pub async fn stream_table(
     let mut stream = sqlx::query(AssertSqlSafe(sql)).fetch(pool);
     let (mut buf, mut total) = (Vec::with_capacity(chunk.min(1000)), 0u64);
     while let Some(row) = stream.next().await {
-        buf.push(row_values(&row?));
+        buf.push(row_values(&row?, None));
         if buf.len() >= chunk {
             total += buf.len() as u64;
             sink(&buf)?;
@@ -247,7 +252,7 @@ pub async fn page(
     .fetch_all(pool)
     .await?;
     Ok(Page {
-        rows: rows.iter().map(row_values).collect(),
+        rows: rows.iter().map(|r| row_values(r, SHOWN)).collect(),
         total,
     })
 }
@@ -335,10 +340,11 @@ pub async fn run_from(
                     skipped += 1;
                     continue;
                 }
-                let values = row_values(&row);
+                let values = row_values(&row, SHOWN);
                 bytes += crate::db::row_bytes(&values);
                 // Stop at the row count, or at the byte cap (always keeping one row).
-                if rows.len() >= fetch_size || (bytes > crate::db::MAX_RESULT_BYTES && !rows.is_empty())
+                if rows.len() >= fetch_size
+                    || (bytes > crate::db::MAX_RESULT_BYTES && !rows.is_empty())
                 {
                     truncated = true;
                     break;
@@ -398,13 +404,16 @@ fn to_query_error(e: sqlx::Error, sql: &str) -> QueryError {
     }
 }
 
-fn row_values(row: &SqliteRow) -> Vec<Value> {
-    (0..row.len()).map(|i| cell(row, i)).collect()
+/// What the window shows: long binary values carry only their length.
+const SHOWN: Option<usize> = Some(binary::SHOWN_LIMIT);
+
+fn row_values(row: &SqliteRow, limit: Option<usize>) -> Vec<Value> {
+    (0..row.len()).map(|i| cell(row, i, limit)).collect()
 }
 
 /// SQLite is dynamically typed: a column's declared type says little about
 /// what a cell holds, so decode by what is actually stored.
-fn cell(row: &SqliteRow, i: usize) -> Value {
+fn cell(row: &SqliteRow, i: usize, limit: Option<usize>) -> Value {
     match row.try_get_raw(i) {
         Ok(raw) if raw.is_null() => return Value::Null,
         Err(_) => return Value::Null,
@@ -418,13 +427,17 @@ fn cell(row: &SqliteRow, i: usize) -> Value {
         };
     }
     if let Ok(v) = row.try_get::<f64, _>(i) {
-        return json!(v);
+        return if v.is_infinite() {
+            binary::infinite(v)
+        } else {
+            json!(v)
+        };
     }
     if let Ok(v) = row.try_get::<String, _>(i) {
         return Value::String(v);
     }
     if let Ok(v) = row.try_get::<Vec<u8>, _>(i) {
-        return Value::String(format!("<blob {} bytes>", v.len()));
+        return binary::cell(&v, limit);
     }
     Value::Null
 }

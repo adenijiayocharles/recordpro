@@ -279,3 +279,669 @@ async fn a_console_session_keeps_its_connection_between_runs() {
     assert!(conns.sessions.lock().await.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_cancel_that_arrives_before_the_run_is_registered_still_counts() {
+    let exports = Exports::default();
+    exports.cancel("early");
+    let flag = Arc::new(AtomicBool::new(false));
+    let _running = exports.start("early".into(), flag.clone());
+    assert!(flag.load(Ordering::SeqCst));
+    let other = Arc::new(AtomicBool::new(false));
+    let _other = exports.start("other".into(), other.clone());
+    assert!(!other.load(Ordering::SeqCst));
+}
+
+// ---- binary values, and stopping SQLite ----
+
+async fn sqlite_file(dir: &std::path::Path) -> Connections {
+    let file = dir.join("a.db");
+    std::fs::write(&file, b"").unwrap();
+    let cfg = ConnectionConfig::sqlite("s".into(), "s".into(), file.display().to_string());
+    let conns = Connections::default();
+    conns
+        .insert("s".into(), open(&cfg, None, None, dir).await.unwrap())
+        .await;
+    conns
+}
+
+async fn ran(db: &Db, sql: &str) -> Vec<Vec<serde_json::Value>> {
+    match db.run(sql, 100).await {
+        crate::db::QueryRun::Ok { result } => result.rows,
+        crate::db::QueryRun::Error { error } => panic!("{sql}: {}", error.message),
+    }
+}
+
+async fn insert_script(db: &Db, driver: Driver, schema: &str, table: &str) -> String {
+    use crate::transfer::export::{ExportOptions, Exporter};
+    let detail = db.table_detail(schema, table).await.unwrap();
+    let options: ExportOptions =
+        serde_json::from_value(serde_json::json!({"format": "sql_insert"})).unwrap();
+    let columns = detail.columns.iter().map(|c| c.name.clone()).collect();
+    let mut exporter = Exporter::new(
+        options,
+        columns,
+        driver,
+        crate::db::quote::qualified(driver, schema, table),
+    )
+    .unwrap();
+    exporter.match_table(&detail);
+    let mut out = String::new();
+    db.stream_table(schema, table, 100, &mut |rows| {
+        out.push_str(&exporter.rows(rows));
+        Ok(())
+    })
+    .await
+    .unwrap();
+    out
+}
+
+async fn compared(db: &Db, schema: &str, left: &str, right: &str) -> (usize, usize) {
+    use crate::transfer::compare::{Table, compare};
+    let columns: Vec<String> = vec!["id".into(), "b".into()];
+    let mut sides = Vec::new();
+    for t in [left, right] {
+        let mut rows = Vec::new();
+        db.stream_table(schema, t, 100, &mut |chunk| {
+            rows.extend_from_slice(chunk);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        sides.push(rows);
+    }
+    let diff = compare(
+        Table {
+            columns: &columns,
+            rows: &sides[0],
+        },
+        Table {
+            columns: &columns,
+            rows: &sides[1],
+        },
+        &["id".into()],
+    )
+    .unwrap();
+    (diff.identical, diff.rows.len())
+}
+
+/// Change `n` in the row whose key is what a page of the table shows.
+async fn edit_first_row(
+    db: &Db,
+    driver: Driver,
+    schema: &str,
+    table: &str,
+) -> crate::db::change::ApplyReport {
+    let page = db
+        .page(schema, table, None, 0, 1, None, None)
+        .await
+        .unwrap();
+    let edit: crate::db::edit::RowEdit = serde_json::from_value(serde_json::json!({
+        "kind": "update",
+        "key": [{"column": "id", "value": page.rows[0][0]}],
+        "set": [{"column": "n", "value": "after"}],
+    }))
+    .unwrap();
+    let detail = db.table_detail(schema, table).await.unwrap();
+    let planned = crate::db::edit::plan_edits(driver, schema, table, &detail, &[edit]).unwrap();
+    db.apply_planned(&planned, true).await.unwrap()
+}
+
+#[tokio::test]
+async fn binary_values_survive_export_compare_and_editing_on_sqlite() {
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = &conns.get("s").await.unwrap().db;
+    for t in ["a", "z", "copy"] {
+        ran(
+            db,
+            &format!("CREATE TABLE {t} (id INTEGER PRIMARY KEY, b BLOB)"),
+        )
+        .await;
+    }
+    ran(db, "INSERT INTO a VALUES (1, x'DEADBEEF'), (2, x'')").await;
+    ran(db, "INSERT INTO z VALUES (1, x'00000000'), (2, x'')").await;
+
+    let script = insert_script(db, Driver::Sqlite, "main", "a").await;
+    for line in script.lines() {
+        ran(db, &line.replacen("\"a\"", "copy", 1)).await;
+    }
+    let hex = ran(db, "SELECT hex(b), typeof(b) FROM copy ORDER BY id").await;
+    assert_eq!(
+        serde_json::json!(hex),
+        serde_json::json!([["DEADBEEF", "blob"], ["", "blob"]])
+    );
+
+    assert_eq!(compared(db, "main", "a", "z").await, (1, 1));
+
+    ran(db, "CREATE TABLE k (id BLOB PRIMARY KEY, n TEXT)").await;
+    ran(db, "INSERT INTO k VALUES (x'01020304', 'before')").await;
+    let report = edit_first_row(db, Driver::Sqlite, "main", "k").await;
+    assert!(report.committed, "{:?}", report.statements[0].error);
+    assert_eq!(
+        serde_json::json!(ran(db, "SELECT n FROM k").await),
+        serde_json::json!([["after"]])
+    );
+}
+
+#[tokio::test]
+async fn stopping_a_sqlite_statement_leaves_nothing_written() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = conns.get("s").await.unwrap().db.clone();
+    ran(&db, "CREATE TABLE t (x INTEGER)").await;
+    let session = conns.session("s", "c").await.unwrap();
+    let long = "INSERT INTO t WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<6000000) SELECT x FROM c";
+    let timed = tokio::time::timeout(Duration::from_millis(200), async {
+        session.lock().await.run_from(long, 0, 1).await
+    })
+    .await;
+    assert!(
+        timed.is_err(),
+        "the statement was meant to outlast the limit"
+    );
+    assert!(conns.cancel("s", "c").await.unwrap());
+    // The session runs the next statement only once the stopped one is over.
+    let after = session
+        .lock()
+        .await
+        .run_from("SELECT count(*) FROM t", 0, 1)
+        .await;
+    let crate::db::QueryRun::Ok { result } = after else {
+        panic!("the session should still work")
+    };
+    assert_eq!(serde_json::json!(result.rows), serde_json::json!([[0]]));
+}
+
+#[tokio::test]
+async fn binary_values_and_missing_rows_on_mysql() {
+    let Ok(host) = std::env::var("RECORDPRO_TEST_MYSQL_HOST") else {
+        return;
+    };
+    let var = |k: &str, d: &str| {
+        std::env::var(format!("RECORDPRO_TEST_MYSQL_{k}")).unwrap_or_else(|_| d.into())
+    };
+    let mut cfg = ConnectionConfig::sqlite("m".into(), "m".into(), String::new());
+    cfg.driver = Driver::Mysql;
+    cfg.file = None;
+    cfg.host = host;
+    cfg.port = var("PORT", "3306").parse().unwrap();
+    cfg.user = var("USER", "root");
+    let password = std::env::var("RECORDPRO_TEST_MYSQL_PASSWORD").ok();
+    let dir = tempfile::tempdir().unwrap();
+    let admin = open(&cfg, password.as_deref(), None, dir.path())
+        .await
+        .unwrap();
+    ran(&admin.db, "DROP DATABASE IF EXISTS rp_bytes").await;
+    ran(&admin.db, "CREATE DATABASE rp_bytes").await;
+    cfg.database = "rp_bytes".into();
+    let conn = open(&cfg, password.as_deref(), None, dir.path())
+        .await
+        .unwrap();
+    let db = &conn.db;
+    for sql in [
+        "CREATE TABLE a (id INT PRIMARY KEY, b VARBINARY(8), name VARCHAR(20) COLLATE utf8mb4_bin, flag BIT(8))",
+        "INSERT INTO a VALUES (1, x'DEADBEEF', 'alice', b'101')",
+        "CREATE TABLE z LIKE a",
+        "INSERT INTO z VALUES (1, x'00000000', 'alice', b'101')",
+        "CREATE TABLE copy LIKE a",
+        "CREATE TABLE k (id BINARY(4) PRIMARY KEY, n VARCHAR(20))",
+        "INSERT INTO k VALUES (x'01020304', 'before')",
+        "CREATE TABLE g (id INT PRIMARY KEY, n VARCHAR(20))",
+    ] {
+        ran(db, sql).await;
+    }
+
+    let page = db
+        .page("rp_bytes", "a", None, 0, 10, None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        page.rows[0][2],
+        serde_json::json!("alice"),
+        "text with a _bin collation is text"
+    );
+
+    let script = insert_script(db, Driver::Mysql, "rp_bytes", "a").await;
+    ran(
+        db,
+        script
+            .trim()
+            .trim_end_matches(';')
+            .replace("`rp_bytes`.`a`", "`copy`")
+            .as_str(),
+    )
+    .await;
+    let got = ran(db, "SELECT HEX(b), name, HEX(flag) FROM copy").await;
+    assert_eq!(
+        serde_json::json!(got),
+        serde_json::json!([["DEADBEEF", "alice", "5"]])
+    );
+
+    assert_eq!(compared(db, "rp_bytes", "a", "z").await, (0, 1));
+
+    let report = edit_first_row(db, Driver::Mysql, "rp_bytes", "k").await;
+    assert!(report.committed, "{:?}", report.statements[0].error);
+    assert_eq!(
+        serde_json::json!(ran(db, "SELECT n FROM k").await),
+        serde_json::json!([["after"]])
+    );
+
+    // A row that someone else removed is not a successful edit.
+    let detail = db.table_detail("rp_bytes", "g").await.unwrap();
+    let edit: crate::db::edit::RowEdit = serde_json::from_value(serde_json::json!({
+        "kind": "update", "key": [{"column": "id", "value": "42"}], "set": [{"column": "n", "value": "x"}],
+    }))
+    .unwrap();
+    let planned =
+        crate::db::edit::plan_edits(Driver::Mysql, "rp_bytes", "g", &detail, &[edit]).unwrap();
+    let report = db.apply_planned(&planned, true).await.unwrap();
+    assert!(
+        !report.committed && report.rolled_back,
+        "a missing row was reported as saved"
+    );
+
+    // Saving the value a row already has still counts as matching it.
+    ran(db, "INSERT INTO g VALUES (42, 'x')").await;
+    assert!(db.apply_planned(&planned, true).await.unwrap().committed);
+    ran(&admin.db, "DROP DATABASE rp_bytes").await;
+}
+
+#[tokio::test]
+async fn a_long_binary_value_is_cut_for_the_window_and_whole_in_an_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = &conns.get("s").await.unwrap().db;
+    ran(db, "CREATE TABLE a (b BLOB)").await;
+    ran(db, "INSERT INTO a VALUES (zeroblob(20000))").await;
+    let page = db.page("main", "a", None, 0, 1, None, None).await.unwrap();
+    assert_eq!(page.rows[0][0], serde_json::json!({"$binary": 20000}));
+    assert_eq!(
+        ran(db, "SELECT b FROM a").await[0][0],
+        serde_json::json!({"$binary": 20000})
+    );
+    let script = insert_script(db, Driver::Sqlite, "main", "a").await;
+    assert!(script.contains(&format!("X'{}'", "0".repeat(40000))));
+}
+
+// ---- consoles and the connection pool ----
+
+use std::time::Duration;
+
+async fn soon<T>(what: &str, work: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(3), work)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not finish"))
+}
+
+/// Take every connection the SQLite pool has, as long queries would.
+async fn hold_pool(conns: &Connections, id: &str) -> Vec<sqlx::pool::PoolConnection<sqlx::Sqlite>> {
+    let conn = conns.get(id).await.unwrap();
+    let Db::Sqlite(pool) = &conn.db else {
+        panic!("sqlite")
+    };
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        held.push(pool.acquire().await.unwrap());
+    }
+    held
+}
+
+#[tokio::test]
+async fn open_consoles_do_not_use_up_the_pool() {
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = conns.get("s").await.unwrap().db.clone();
+    ran(&db, "CREATE TABLE t (x)").await;
+    for n in 0..6 {
+        let console = format!("c{n}");
+        let session = soon("opening a console", conns.session("s", &console))
+            .await
+            .unwrap();
+        soon("its query", async {
+            session.lock().await.run_from("SELECT 1", 0, 1).await
+        })
+        .await;
+    }
+    soon(
+        "reading a table",
+        db.page("main", "t", None, 0, 10, None, None),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn the_sample_stays_usable_with_consoles_open_and_after_they_close() {
+    let cfg = ConnectionConfig::sqlite("x".into(), "Sample".into(), "sample".into());
+    let conns = Connections::default();
+    let sample = crate::db::sample::open().await.unwrap();
+    conns
+        .insert("x".into(), OpenConn::new(Db::Sqlite(sample), cfg))
+        .await;
+    let db = conns.get("x").await.unwrap().db.clone();
+    let tables = "SELECT count(*) FROM sqlite_master WHERE type = 'table'";
+    let before = ran(&db, tables).await;
+    assert_ne!(before[0][0], serde_json::json!(0));
+
+    let session = soon("opening a console", conns.session("x", "c"))
+        .await
+        .unwrap();
+    let crate::db::QueryRun::Ok { result } = session.lock().await.run_from(tables, 0, 1).await
+    else {
+        panic!("console")
+    };
+    assert_eq!(result.rows, before, "a console sees the same sample");
+    assert_eq!(
+        soon("a table beside the console", ran(&db, tables)).await,
+        before
+    );
+
+    // Over a console's uncommitted write a read fails at once; it does not hang.
+    for sql in ["BEGIN", "CREATE TABLE made_in_console (x)"] {
+        session.lock().await.run_from(sql, 0, 1).await;
+    }
+    soon("a read over an open transaction", db.run(tables, 1)).await;
+    session.lock().await.run_from("ROLLBACK", 0, 1).await;
+    drop(session);
+    conns.end_session("x", "c").await;
+    assert_eq!(
+        soon("a table after it closed", ran(&db, tables)).await,
+        before
+    );
+}
+
+#[tokio::test]
+async fn a_source_that_is_slow_to_open_a_console_does_not_hold_up_another() {
+    let (slow, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let conns = std::sync::Arc::new(sqlite_file(slow.path()).await);
+    let file = other.path().join("b.db");
+    std::fs::write(&file, b"").unwrap();
+    let cfg = ConnectionConfig::sqlite("o".into(), "o".into(), file.display().to_string());
+    conns
+        .insert(
+            "o".into(),
+            open(&cfg, None, None, other.path()).await.unwrap(),
+        )
+        .await;
+
+    let held = hold_pool(&conns, "s").await;
+    let waiting = tokio::spawn({
+        let conns = conns.clone();
+        async move { conns.session("s", "c").await.map(|_| ()) }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    soon("the other source", conns.session("o", "c"))
+        .await
+        .unwrap();
+
+    // Closing a console that is still connecting leaves nothing behind.
+    conns.end_session("s", "c").await;
+    drop(held);
+    assert!(soon("the first console", waiting).await.unwrap().is_err());
+    assert_eq!(conns.sessions.lock().await.len(), 1);
+}
+
+/// Stop must get through while every pool connection is busy.
+async fn stops_with_a_full_pool(driver: Driver, prefix: &str, port: &str, sleep: &str) {
+    let Ok(host) = std::env::var(format!("RECORDPRO_TEST_{prefix}_HOST")) else {
+        return;
+    };
+    let var = |k: &str, d: &str| {
+        std::env::var(format!("RECORDPRO_TEST_{prefix}_{k}")).unwrap_or_else(|_| d.into())
+    };
+    let mut cfg = ConnectionConfig::sqlite("p".into(), "p".into(), String::new());
+    cfg.driver = driver;
+    cfg.file = None;
+    cfg.host = host;
+    cfg.port = var("PORT", port).parse().unwrap();
+    cfg.user = var("USER", "root");
+    cfg.database = var("DB", "");
+    let password = std::env::var(format!("RECORDPRO_TEST_{prefix}_PASSWORD")).ok();
+    let dir = tempfile::tempdir().unwrap();
+    let conns = std::sync::Arc::new(Connections::default());
+    conns
+        .insert(
+            "p".into(),
+            open(&cfg, password.as_deref(), None, dir.path())
+                .await
+                .unwrap(),
+        )
+        .await;
+
+    let session = conns.session("p", "c").await.unwrap();
+    let conn = conns.get("p").await.unwrap();
+    let busy: Vec<_> = (0..4)
+        .map(|_| {
+            let (db, sql) = (conn.db.clone(), sleep.to_string());
+            tokio::spawn(async move { db.run(&sql.replace("20", "8"), 1).await })
+        })
+        .collect();
+    let running = tokio::spawn({
+        let sql = sleep.to_string();
+        async move { session.lock().await.run_from(&sql, 0, 1).await }
+    });
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert!(
+        soon("asking to stop", conns.cancel("p", "c"))
+            .await
+            .unwrap()
+    );
+    soon("the stopped statement", running).await.unwrap();
+    for b in busy {
+        b.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn stop_works_with_a_full_pool_on_postgres() {
+    stops_with_a_full_pool(Driver::Postgres, "PG", "5432", "SELECT pg_sleep(20)").await;
+}
+
+#[tokio::test]
+async fn stop_works_with_a_full_pool_on_mysql() {
+    stops_with_a_full_pool(Driver::Mysql, "MYSQL", "3306", "SELECT SLEEP(20)").await;
+}
+
+/// The live tests pass by doing nothing when their server is not named, which
+/// is right on a laptop and wrong in CI.
+#[test]
+fn live_tests_are_not_skipped_where_they_are_required() {
+    if std::env::var_os("RECORDPRO_TEST_REQUIRE_LIVE").is_none() {
+        return;
+    }
+    for server in ["PG", "MYSQL", "MONGO", "REDIS"] {
+        let name = format!("RECORDPRO_TEST_{server}_HOST");
+        assert!(std::env::var_os(&name).is_some(), "{name} is not set");
+    }
+}
+
+// ---- columns the database fills in, infinity, and tables without transactions ----
+
+/// Export `a` as INSERTs and run them against an empty `copy` of it.
+async fn replay(db: &Db, driver: Driver, schema: &str) {
+    let script = insert_script(db, driver, schema, "a").await;
+    let from = crate::db::quote::qualified(driver, schema, "a");
+    let to = crate::db::quote::qualified(driver, schema, "copy");
+    for line in script.lines() {
+        ran(db, line.replacen(&from, &to, 1).trim_end_matches(';')).await;
+    }
+}
+
+#[tokio::test]
+async fn generated_columns_do_not_break_a_sqlite_table_or_its_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = &conns.get("s").await.unwrap().db;
+    let columns = "(id INTEGER PRIMARY KEY, twice INT GENERATED ALWAYS AS (id * 2), n TEXT, v INT AS (id + 1) STORED)";
+    for t in ["a", "copy"] {
+        ran(db, &format!("CREATE TABLE {t} {columns}")).await;
+    }
+    ran(db, "INSERT INTO a (id, n) VALUES (1, 'x')").await;
+
+    let detail = db.table_detail("main", "a").await.unwrap();
+    let page = db.page("main", "a", None, 0, 10, None, None).await.unwrap();
+    let Db::Sqlite(pool) = db else {
+        panic!("sqlite")
+    };
+    let schema = crate::db::drivers::sqlite::schema(pool).await.unwrap();
+    let listed = schema.schemas[0]
+        .tables
+        .iter()
+        .find(|t| t.name == "a")
+        .unwrap()
+        .columns
+        .len();
+    assert_eq!(
+        (detail.columns.len(), listed),
+        (page.rows[0].len(), page.rows[0].len())
+    );
+
+    replay(db, Driver::Sqlite, "main").await;
+    assert_eq!(
+        serde_json::json!(ran(db, "SELECT id, twice, n, v FROM copy").await),
+        serde_json::json!([[1, 2, "x", 2]])
+    );
+}
+
+#[tokio::test]
+async fn infinity_is_not_turned_into_null_on_sqlite() {
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = &conns.get("s").await.unwrap().db;
+    for t in ["a", "copy", "z"] {
+        ran(
+            db,
+            &format!("CREATE TABLE {t} (id INTEGER PRIMARY KEY, b REAL)"),
+        )
+        .await;
+    }
+    ran(db, "INSERT INTO a VALUES (1, 9e999), (2, -9e999)").await;
+    ran(db, "INSERT INTO z VALUES (1, NULL), (2, -9e999)").await;
+
+    let page = db.page("main", "a", None, 0, 10, None, None).await.unwrap();
+    assert_eq!(page.rows[0][1], serde_json::json!({"$real": "Infinity"}));
+    assert_eq!(page.rows[1][1], serde_json::json!({"$real": "-Infinity"}));
+    replay(db, Driver::Sqlite, "main").await;
+    let got = ran(
+        db,
+        "SELECT typeof(b), b > 1e308, b < -1e308 FROM copy ORDER BY id",
+    )
+    .await;
+    assert_eq!(
+        serde_json::json!(got),
+        serde_json::json!([["real", 1, 0], ["real", 0, 1]])
+    );
+    assert_eq!(compared(db, "main", "a", "z").await, (1, 1));
+
+    // As the window sends it back in an edit.
+    let edit: crate::db::edit::RowEdit = serde_json::from_value(serde_json::json!({
+        "kind": "update",
+        "key": [{"column": "id", "value": "1"}],
+        "set": [{"column": "b", "value": {"$real": "-Infinity"}}],
+    }))
+    .unwrap();
+    let detail = db.table_detail("main", "a").await.unwrap();
+    let planned =
+        crate::db::edit::plan_edits(Driver::Sqlite, "main", "a", &detail, &[edit]).unwrap();
+    assert!(db.apply_planned(&planned, true).await.unwrap().committed);
+    assert_eq!(
+        serde_json::json!(ran(db, "SELECT b < -1e308 FROM a WHERE id = 1").await),
+        serde_json::json!([[1]])
+    );
+}
+
+/// A scratch database on a live server, or `None` when none is named.
+async fn live(driver: Driver, prefix: &str, port: &str, dir: &std::path::Path) -> Option<OpenConn> {
+    let host = std::env::var(format!("RECORDPRO_TEST_{prefix}_HOST")).ok()?;
+    let var = |k: &str, d: &str| {
+        std::env::var(format!("RECORDPRO_TEST_{prefix}_{k}")).unwrap_or_else(|_| d.into())
+    };
+    let mut cfg = ConnectionConfig::sqlite("l".into(), "l".into(), String::new());
+    cfg.driver = driver;
+    cfg.file = None;
+    cfg.host = host;
+    cfg.port = var("PORT", port).parse().unwrap();
+    cfg.user = var("USER", "root");
+    cfg.database = var("DB", "");
+    let password = std::env::var(format!("RECORDPRO_TEST_{prefix}_PASSWORD")).ok();
+    Some(open(&cfg, password.as_deref(), None, dir).await.unwrap())
+}
+
+#[tokio::test]
+async fn an_exported_postgres_table_with_identity_and_generated_columns_loads_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(conn) = live(Driver::Postgres, "PG", "5432", dir.path()).await else {
+        return;
+    };
+    let db = &conn.db;
+    for sql in [
+        "DROP SCHEMA IF EXISTS rp_replay CASCADE",
+        "CREATE SCHEMA rp_replay",
+        "CREATE TABLE rp_replay.a (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, n text, twice int GENERATED ALWAYS AS (id * 2) STORED)",
+        "CREATE TABLE rp_replay.copy (LIKE rp_replay.a INCLUDING ALL)",
+        "INSERT INTO rp_replay.a (n) VALUES ('x')",
+    ] {
+        ran(db, sql).await;
+    }
+    replay(db, Driver::Postgres, "rp_replay").await;
+    let got = ran(db, "SELECT id, n, twice FROM rp_replay.copy").await;
+    assert_eq!(serde_json::json!(got), serde_json::json!([["1", "x", "2"]]));
+    ran(db, "DROP SCHEMA rp_replay CASCADE").await;
+}
+
+#[tokio::test]
+async fn generated_columns_and_myisam_on_mysql() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(admin) = live(Driver::Mysql, "MYSQL", "3306", dir.path()).await else {
+        return;
+    };
+    ran(&admin.db, "DROP DATABASE IF EXISTS rp_replay").await;
+    ran(&admin.db, "CREATE DATABASE rp_replay").await;
+    let db = &admin.db;
+    for sql in [
+        "CREATE TABLE rp_replay.a (id int PRIMARY KEY, n varchar(8), twice int AS (id * 2))",
+        "CREATE TABLE rp_replay.copy LIKE rp_replay.a",
+        "INSERT INTO rp_replay.a (id, n) VALUES (1, 'x')",
+        "CREATE TABLE rp_replay.m (id int PRIMARY KEY) ENGINE = MyISAM",
+    ] {
+        ran(db, sql).await;
+    }
+    replay(db, Driver::Mysql, "rp_replay").await;
+    assert_eq!(
+        serde_json::json!(ran(db, "SELECT * FROM rp_replay.copy").await),
+        serde_json::json!([["1", "x", "2"]])
+    );
+
+    // The second insert fails, and MyISAM cannot take the first one back.
+    let edit: crate::db::edit::RowEdit = serde_json::from_value(
+        serde_json::json!({"kind": "insert", "values": [{"column": "id", "value": "1"}]}),
+    )
+    .unwrap();
+    let detail = db.table_detail("rp_replay", "m").await.unwrap();
+    let planned = crate::db::edit::plan_edits(
+        Driver::Mysql,
+        "rp_replay",
+        "m",
+        &detail,
+        &[edit.clone(), edit],
+    )
+    .unwrap();
+    let report = db.apply_planned(&planned, true).await.unwrap();
+    assert!(
+        !report.committed && !report.rolled_back,
+        "it cannot claim to have rolled back"
+    );
+    assert!(
+        report
+            .note
+            .as_deref()
+            .unwrap_or("")
+            .contains("cannot be undone"),
+        "{:?}",
+        report.note
+    );
+    assert!(report.statements[0].ran);
+    ran(db, "DROP DATABASE rp_replay").await;
+}
