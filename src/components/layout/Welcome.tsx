@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { appVersion } from "@/lib/app/updater";
 import { Icon, PATHS } from "@/components/common/Icon";
 import { Logo } from "@/components/layout/Header";
-import { WelcomeArt } from "@/components/layout/WelcomeArt";
 import type { ConnectionConfig } from "@/lib/api";
 import { DRIVER_LABEL, connDetail } from "@/lib/types";
 
@@ -34,8 +33,6 @@ export function Welcome({ saved, error, busy, onNewSource, onOpenFile, onOpenSam
           <Icon d={PATHS.gear} size={18} />
         </button>
       </header>
-
-      <WelcomeArt />
 
       <main className="welcome-main">
         <div className="welcome-intro">
