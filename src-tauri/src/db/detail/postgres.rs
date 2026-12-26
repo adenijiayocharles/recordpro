@@ -485,7 +485,7 @@ pub async fn table_ddl_parts(
             lines.push(format!("    CONSTRAINT {} {def}", qi(&n)));
         }
     }
-    let mut out = format!("CREATE TABLE {name} (\n{}\n);\n", lines.join(",\n"));
+    let out = format!("CREATE TABLE {name} (\n{}\n);\n", lines.join(",\n"));
 
     let mut indexes = String::new();
     if options.indexes {

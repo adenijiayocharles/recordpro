@@ -1,0 +1,176 @@
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use sqlx::mysql::MySqlPool;
+use sqlx::{AssertSqlSafe, Row};
+
+use super::*;
+use crate::connection::config::{ConnectionConfig, Driver};
+use crate::transfer::schema_export::Contents;
+
+struct Server {
+    host: String,
+    port: u16,
+    user: String,
+    password: String,
+}
+
+fn server() -> Option<Server> {
+    let var = |k: &str| std::env::var(format!("RECORDPRO_TEST_MYSQL_{k}")).ok();
+    Some(Server {
+        host: var("HOST")?,
+        port: var("PORT")?.parse().unwrap(),
+        user: var("USER")?,
+        password: var("PASSWORD")?,
+    })
+}
+
+async fn pool(s: &Server, user: &str, password: &str) -> MySqlPool {
+    let mut c = ConnectionConfig::sqlite("x".into(), "x".into(), String::new());
+    c.driver = Driver::Mysql;
+    c.file = None;
+    c.host = s.host.clone();
+    c.port = s.port;
+    c.user = user.into();
+    c.database = String::new();
+    crate::db::drivers::mysql::connect(&c, Some(password), None).await.unwrap()
+}
+
+/// Load a script the way a person would, with the `mysql` client.
+fn load(s: &Server, sql: &str) {
+    let client = std::env::var("RECORDPRO_TEST_MYSQL_CLIENT").unwrap_or_else(|_| "mysql".into());
+    let mut child = Command::new(client)
+        .args(["--no-defaults", "--default-character-set=utf8mb4", "--protocol=TCP"])
+        .args([format!("-h{}", s.host), format!("-P{}", s.port), format!("-u{}", s.user)])
+        .env("MYSQL_PWD", &s.password)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(sql.as_bytes()).unwrap();
+    let done = child.wait_with_output().unwrap();
+    assert!(done.status.success(), "{}\n{sql}", String::from_utf8_lossy(&done.stderr));
+}
+
+async fn run(pool: &MySqlPool, sql: &str) {
+    sqlx::raw_sql(AssertSqlSafe(sql.to_string())).execute(pool).await.unwrap_or_else(|e| panic!("{e}\n{sql}"));
+}
+
+async fn lines(pool: &MySqlPool, sql: &str) -> Vec<String> {
+    sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
+        .fetch_all(pool)
+        .await
+        .unwrap_or_else(|e| panic!("{e}\n{sql}"))
+        .iter()
+        .map(|r| {
+            (0..r.len())
+                .map(|i| String::from_utf8_lossy(&r.try_get_unchecked::<Option<Vec<u8>>, _>(i).unwrap().unwrap_or_else(|| b"NULL".to_vec())).into_owned())
+                .collect::<Vec<_>>()
+                .join("|")
+        })
+        .collect()
+}
+
+async fn try_script(pool: &MySqlPool, contents: Contents, kinds: &[ObjectKind]) -> crate::error::AppResult<String> {
+    let dir = tempfile::Builder::new().prefix("rp-export-").tempdir().unwrap();
+    let path = dir.path().join("out.sql");
+    let mut out = Output::create(path.to_str().unwrap(), false, Default::default(), Box::new(|_| {})).unwrap();
+    let req = ExportRequest { schema: "Rp Exp".into(), contents, kinds: kinds.iter().copied().collect::<BTreeSet<_>>() };
+    export(pool, &req, &mut out).await?;
+    out.finish().unwrap();
+    Ok(std::fs::read_to_string(path).unwrap())
+}
+
+const ALL: [ObjectKind; 5] = [ObjectKind::Tables, ObjectKind::Views, ObjectKind::Functions, ObjectKind::Triggers, ObjectKind::Events];
+
+const SETUP: &str = r#"
+DROP DATABASE IF EXISTS `Rp Exp`;
+CREATE DATABASE `Rp Exp` CHARACTER SET utf8mb4;
+USE `Rp Exp`;
+CREATE TABLE z_parent (id int AUTO_INCREMENT PRIMARY KEY) AUTO_INCREMENT = 50;
+CREATE TABLE `a.Values` (
+  id int AUTO_INCREMENT PRIMARY KEY,
+  parent int, `select` text, b bit(10), vb varbinary(8), bl blob, f float, d double, big decimal(40,10),
+  j json, e enum('x','it''s'), s set('a','b'), g geometry, zero date, at timestamp(6) NULL, latin varchar(20) CHARACTER SET latin1,
+  twice int GENERATED ALWAYS AS (parent * 2) STORED,
+  FOREIGN KEY (parent) REFERENCES z_parent (id)
+);
+CREATE TABLE log (note text);
+SET sql_mode = 'NO_AUTO_VALUE_ON_ZERO', time_zone = '+00:00';
+INSERT INTO z_parent VALUES (0), (3);
+INSERT INTO `a.Values` (parent, `select`, b, vb, bl, f, d, big, j, e, s, g, zero, at, latin) VALUES
+  (3, 'a''b\\c\nd\0e ;; $$ 😀', b'1010000001', X'00FF', X'', 1.2345678, 0.1, 123456789012345678901234567890.0000000001,
+   '{"k": "v\\n"}', 'it''s', 'a,b', ST_GeomFromText('POINT(1 2)'), '0000-00-00', '2026-01-02 03:04:05.000006', 'café'),
+  (NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '');
+CREATE FUNCTION zfn() RETURNS int DETERMINISTIC RETURN 1;
+CREATE VIEW m_base AS SELECT id, zfn() AS one FROM `a.Values`;
+CREATE VIEW b_top AS SELECT * FROM m_base;
+CREATE PROCEDURE tidy() BEGIN DELETE FROM log WHERE note = ';;'; SELECT '$$'; END;
+CREATE TRIGGER noted AFTER INSERT ON `a.Values` FOR EACH ROW BEGIN INSERT INTO log VALUES ('added'); END;
+CREATE EVENT nightly ON SCHEDULE EVERY 1 DAY DO DELETE FROM `Rp Exp`.log;
+"#;
+
+const SAME: [&str; 6] = [
+    "CHECKSUM TABLE `Rp Exp`.`a.Values`, `Rp Exp`.z_parent, `Rp Exp`.log",
+    "SELECT id, parent, HEX(`select`), HEX(b), HEX(vb), HEX(bl), f * 1e0, d, big, j, e, s, HEX(g), zero, UNIX_TIMESTAMP(at), HEX(latin), twice FROM `Rp Exp`.`a.Values` ORDER BY id",
+    "SELECT id FROM `Rp Exp`.z_parent ORDER BY id",
+    "SELECT TABLE_NAME, TABLE_TYPE, AUTO_INCREMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'Rp Exp' ORDER BY 1",
+    "SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION, SQL_MODE FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'Rp Exp' ORDER BY 1",
+    "SELECT TRIGGER_NAME, ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = 'Rp Exp' UNION ALL SELECT EVENT_NAME, EVENT_DEFINITION FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'Rp Exp' ORDER BY 1",
+];
+
+#[test]
+fn strip_definer_leaves_strings_alone() {
+    assert_eq!(strip_definer("CREATE DEFINER=`a`@`%` PROCEDURE p() SELECT 1"), "CREATE PROCEDURE p() SELECT 1");
+    assert_eq!(
+        strip_definer("CREATE ALGORITHM=UNDEFINED DEFINER=`a``b`@`localhost` SQL SECURITY DEFINER VIEW v AS select 1"),
+        "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW v AS select 1"
+    );
+    let kept = "CREATE PROCEDURE p() SELECT 'DEFINER=`a`@`%` '";
+    assert_eq!(strip_definer(kept), kept);
+}
+
+#[tokio::test]
+async fn live_mysql_round_trip() {
+    let Some(s) = server() else { return };
+    let pool = pool(&s, &s.user, &s.password).await;
+    load(&s, &format!("DELIMITER |\n{}", SETUP.trim().replace(";\n", "|\n").trim_end_matches(';')));
+    let script = try_script(&pool, Contents::StructureAndData, &ALL).await.unwrap();
+    assert!(!script.contains("DEFINER=`"), "{script}");
+    let mut before = Vec::new();
+    for sql in SAME {
+        before.push(lines(&pool, sql).await);
+    }
+    run(&pool, "DROP DATABASE `Rp Exp`").await;
+    load(&s, &script);
+    for (sql, expected) in SAME.iter().zip(before) {
+        assert_eq!(lines(&pool, sql).await, expected, "{sql}\n{script}");
+    }
+    let data = try_script(&pool, Contents::Data, &ALL).await.unwrap();
+    assert!(!data.contains("CREATE "), "{data}");
+    run(&pool, "DROP DATABASE `Rp Exp`").await;
+}
+
+#[tokio::test]
+async fn live_mysql_unreadable_routine_is_an_error() {
+    let Some(s) = server() else { return };
+    let admin = pool(&s, &s.user, &s.password).await;
+    run(&admin, "DROP DATABASE IF EXISTS `Rp Exp`").await;
+    run(&admin, "CREATE DATABASE `Rp Exp`").await;
+    run(&admin, "CREATE PROCEDURE `Rp Exp`.secret() SELECT 1").await;
+    run(&admin, "DROP USER IF EXISTS rp_low@'%'").await;
+    run(&admin, "CREATE USER rp_low@'%' IDENTIFIED BY 'low'").await;
+    // It may run the routine, so it is listed, but not read it.
+    run(&admin, "GRANT SELECT, EXECUTE ON `Rp Exp`.* TO rp_low@'%'").await;
+    let low = pool(&s, "rp_low", "low").await;
+    let err = try_script(&low, Contents::Structure, &ALL).await.unwrap_err().to_string();
+    assert!(err.contains("secret"), "{err}");
+    // With no right to it at all it is not even listed, so the script says so.
+    run(&admin, "REVOKE EXECUTE ON `Rp Exp`.* FROM rp_low@'%'").await;
+    let low = pool(&s, "rp_low", "low").await;
+    let script = try_script(&low, Contents::Structure, &ALL).await.unwrap();
+    assert!(script.contains("-- Not included: any stored routine this account cannot see"), "{script}");
+    run(&admin, "DROP USER rp_low@'%'").await;
+    run(&admin, "DROP DATABASE `Rp Exp`").await;
+}

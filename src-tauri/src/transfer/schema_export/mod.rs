@@ -2,6 +2,7 @@
 
 pub mod output;
 pub mod data;
+pub mod mysql;
 pub mod order;
 pub mod postgres;
 pub mod sqlite;

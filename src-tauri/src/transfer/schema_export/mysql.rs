@@ -1,0 +1,377 @@
+//! MySQL, without any outside tool: the server's own `SHOW CREATE` for
+//! definitions, and rows it writes as literals. Read on one connection inside a
+//! consistent snapshot. The script is for the `mysql` client (`DELIMITER`).
+
+use futures_util::StreamExt;
+use sqlx::mysql::{MySqlPool, MySqlPoolOptions, MySqlRow};
+use sqlx::{AssertSqlSafe, Row};
+
+use crate::db::detail::DdlOptions;
+use crate::db::detail::mysql::table_ddl;
+use crate::db::drivers::mysql::quote_ident;
+use crate::db::quote::literal;
+use crate::connection::config::Driver;
+use crate::error::{AppError, AppResult};
+use crate::transfer::schema_export::data::Inserts;
+use crate::transfer::schema_export::output::Output;
+use crate::transfer::schema_export::sqlite::in_dependency_order;
+use crate::transfer::schema_export::{ExportRequest, ObjectKind};
+
+const SESSION: &str = "SET NAMES utf8mb4; SET time_zone = '+00:00'; SET sql_mode = ''; SET max_execution_time = 0";
+/// What the script sets before anything else, and returns to after a routine.
+const SCRIPT_MODE: &str = "SET sql_mode = 'NO_AUTO_VALUE_ON_ZERO';\n";
+
+/// A text column. `information_schema` sends some as binary.
+fn text(row: &MySqlRow, i: usize) -> AppResult<Option<String>> {
+    Ok(row
+        .try_get_unchecked::<Option<Vec<u8>>, _>(i)?
+        .map(|b| String::from_utf8_lossy(&b).into_owned()))
+}
+
+fn required(row: &MySqlRow, i: usize) -> AppResult<String> {
+    Ok(text(row, i)?.unwrap_or_default())
+}
+
+async fn about(pool: &MySqlPool, sql: &str, schema: &str) -> AppResult<Vec<MySqlRow>> {
+    Ok(sqlx::query(AssertSqlSafe(sql.to_string()))
+        .bind(schema)
+        .fetch_all(pool)
+        .await?)
+}
+
+/// `SHOW …` statements only run over the text protocol.
+async fn show(pool: &MySqlPool, sql: String) -> AppResult<Vec<MySqlRow>> {
+    Ok(sqlx::raw_sql(AssertSqlSafe(sql)).fetch_all(pool).await?)
+}
+
+/// The statement without its `DEFINER=user@host`, so it loads where that
+/// account does not exist. Text inside quotes is never changed.
+pub fn strip_definer(sql: &str) -> String {
+    let mut quote = None;
+    for (i, c) in sql.char_indices() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                }
+            }
+            None if matches!(c, '\'' | '"' | '`') => quote = Some(c),
+            None if sql[i..].starts_with("DEFINER=") => {
+                let account = &sql[i + "DEFINER=".len()..];
+                let end = account_end(account);
+                let rest = account[end..].strip_prefix(' ').unwrap_or(&account[end..]);
+                return format!("{}{rest}", &sql[..i]);
+            }
+            None => {}
+        }
+    }
+    sql.to_string()
+}
+
+/// The length of `` `user`@`host` `` or `CURRENT_USER` at the start of `s`.
+fn account_end(s: &str) -> usize {
+    let mut quoted = false;
+    for (i, c) in s.char_indices() {
+        if c == '`' {
+            quoted = !quoted;
+        } else if c.is_whitespace() && !quoted {
+            return i;
+        }
+    }
+    s.len()
+}
+
+/// Whether the account's grants let it see every object of one sort.
+async fn may_see(pool: &MySqlPool, schema: &str, privileges: &[&str], global_only: bool) -> AppResult<bool> {
+    let database = format!("ON {}.*", quote_ident(schema));
+    for row in show(pool, "SHOW GRANTS".into()).await? {
+        let grant = required(&row, 0)?.replace('\\', "");
+        let Some((held, on)) = grant.split_once(" ON ") else {
+            continue;
+        };
+        let applies = on.starts_with("*.*") || (!global_only && grant.contains(&database));
+        if applies
+            && (held.contains("ALL PRIVILEGES")
+                || privileges.iter().any(|p| {
+                    held.trim_start_matches("GRANT ")
+                        .split(", ")
+                        .any(|h| h == *p)
+                }))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// What the database holds, or may hold, that the script will not rebuild.
+pub async fn unsupported(pool: &MySqlPool, schema: &str) -> AppResult<Vec<String>> {
+    let mut found = Vec::new();
+    let keys = "SELECT DISTINCT CONSTRAINT_NAME, TABLE_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME FROM information_schema.KEY_COLUMN_USAGE \
+         WHERE TABLE_SCHEMA = ? AND REFERENCED_TABLE_SCHEMA <> TABLE_SCHEMA";
+    for r in about(pool, keys, schema).await? {
+        found.push(format!(
+            "the table {}.{} that foreign key {} on {} points to",
+            required(&r, 2)?,
+            required(&r, 3)?,
+            required(&r, 0)?,
+            required(&r, 1)?
+        ));
+    }
+    // Objects an account has no right to are not even listed for it.
+    if !may_see(pool, schema, &["SELECT", "SHOW_ROUTINE"], true).await? {
+        found.push("any stored routine this account cannot see".into());
+    }
+    if !may_see(pool, schema, &["TRIGGER"], false).await? {
+        found.push("triggers, which this account may not see".into());
+    }
+    if !may_see(pool, schema, &["EVENT"], false).await? {
+        found.push("events, which this account may not see".into());
+    }
+    Ok(found)
+}
+
+pub async fn export(pool: &MySqlPool, req: &ExportRequest, out: &mut Output) -> AppResult<()> {
+    let one = MySqlPoolOptions::new()
+        .max_connections(1)
+        .test_before_acquire(false)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::raw_sql(SESSION).execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await?;
+    // One connection, so this snapshot covers every read that follows.
+    let done = match sqlx::raw_sql("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+        .execute(&one)
+        .await
+    {
+        Ok(_) => write(&one, req, out).await,
+        Err(e) => Err(e.into()),
+    };
+    one.close().await;
+    done
+}
+
+struct Stored {
+    name: String,
+    /// The mode it was written under; it can mean something else under another.
+    mode: String,
+    sql: String,
+}
+
+/// The `SHOW CREATE` of one routine, trigger or event.
+async fn stored(pool: &MySqlPool, kind: &str, schema: &str, name: &str, mode: usize, body: usize) -> AppResult<Stored> {
+    let rows = show(
+        pool,
+        format!("SHOW CREATE {kind} {}.{}", quote_ident(schema), quote_ident(name)),
+    )
+    .await?;
+    let row = rows
+        .first()
+        .ok_or_else(|| AppError::Invalid(format!("Could not read the {} {name}", kind.to_lowercase())))?;
+    let sql = text(row, body)?.ok_or_else(|| {
+        AppError::Invalid(format!(
+            "This account is not allowed to read the {} {name}, so the export would be missing it. Use an account that can, or untick it.",
+            kind.to_lowercase()
+        ))
+    })?;
+    Ok(Stored {
+        name: name.to_string(),
+        mode: required(row, mode)?,
+        sql,
+    })
+}
+
+/// A body holds `;`, so the client is given a delimiter the body does not.
+fn delimited(s: &Stored, keep_definer: bool) -> String {
+    let sql = if keep_definer {
+        s.sql.clone()
+    } else {
+        strip_definer(&s.sql)
+    };
+    let mut delimiter = ";;".to_string();
+    while sql.contains(&delimiter) || sql.ends_with(';') && delimiter.starts_with(';') {
+        delimiter = format!("${delimiter}$");
+    }
+    format!(
+        "\nSET sql_mode = {};\nDELIMITER {delimiter}\n{sql}\n{delimiter}\nDELIMITER ;\n{SCRIPT_MODE}",
+        literal(Driver::Mysql, &s.mode)
+    )
+}
+
+/// The `SELECT` expression that gives a column's value as a literal.
+fn literal_of(column: &str, data_type: &str) -> String {
+    let c = quote_ident(column);
+    match data_type {
+        "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" | "geometry" | "point" | "linestring"
+        | "polygon" | "multipoint" | "multilinestring" | "multipolygon" | "geomcollection" | "geometrycollection" | "vector" => {
+            format!("IF({c} IS NULL, 'NULL', CONCAT('X''', HEX({c}), ''''))")
+        }
+        "bit" => format!("IF({c} IS NULL, 'NULL', CONCAT('b''', BIN({c}), ''''))"),
+        // A FLOAT shows only six digits; as a DOUBLE it is exact.
+        "float" => format!("QUOTE({c} * 1e0)"),
+        _ => format!("QUOTE({c})"),
+    }
+}
+
+async fn rows_of(pool: &MySqlPool, schema: &str, table: &str, out: &mut Output) -> AppResult<()> {
+    let mut names = Vec::new();
+    let mut literals = Vec::new();
+    let columns = sqlx::query(
+        "SELECT COLUMN_NAME, DATA_TYPE, EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_all(pool)
+    .await?;
+    for r in &columns {
+        let extra = required(r, 2)?.to_ascii_uppercase();
+        // Generated columns are worked out again on load.
+        if extra.contains("VIRTUAL GENERATED") || extra.contains("STORED GENERATED") {
+            continue;
+        }
+        let name = required(r, 0)?;
+        literals.push(literal_of(&name, &required(r, 1)?.to_ascii_lowercase()));
+        names.push(quote_ident(&name));
+    }
+    if names.is_empty() {
+        return Ok(());
+    }
+    let mut inserts = Inserts::new(format!(
+        "INSERT INTO {} ({}) VALUES ",
+        quote_ident(table),
+        names.join(", ")
+    ));
+    let sql = format!(
+        "SELECT {} FROM {}.{}",
+        literals.join(", "),
+        quote_ident(schema),
+        quote_ident(table)
+    );
+    let mut stream = sqlx::raw_sql(AssertSqlSafe(sql)).fetch(pool);
+    while let Some(row) = stream.next().await {
+        let row = row?;
+        let values = (0..names.len())
+            .map(|i| {
+                text(&row, i)?.ok_or_else(|| {
+                    AppError::Invalid(format!(
+                        "A value in {table} is too large for the server to write out (max_allowed_packet)"
+                    ))
+                })
+            })
+            .collect::<AppResult<Vec<_>>>()?;
+        inserts.row(&values, out)?;
+    }
+    inserts.flush(out)
+}
+
+async fn write(pool: &MySqlPool, req: &ExportRequest, out: &mut Output) -> AppResult<()> {
+    let schema = req.schema.as_str();
+    let database = show(pool, format!("SHOW CREATE DATABASE {}", quote_ident(schema)))
+        .await
+        .map_err(|_| AppError::Invalid(format!("There is no database named {schema}")))?;
+    let create = required(&database[0], 1)?.replacen("CREATE DATABASE ", "CREATE DATABASE IF NOT EXISTS ", 1);
+    let grants = req.wants(ObjectKind::Grants);
+
+    let mut tables = Vec::new();
+    let mut views = Vec::new();
+    let listing = "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME";
+    for r in about(pool, listing, schema).await? {
+        let name = required(&r, 0)?;
+        if required(&r, 1)? == "VIEW" {
+            views.push(name);
+        } else {
+            tables.push(name);
+        }
+    }
+    let want_tables = req.wants(ObjectKind::Tables);
+
+    out.write("-- RecordPro schema export (MySQL, built in). Load with the mysql client.\n")?;
+    for what in unsupported(pool, schema).await? {
+        out.write(&format!("-- Not included: {}\n", what.replace(['\r', '\n'], " ")))?;
+    }
+    if !req.structure() {
+        out.write("-- Data only: triggers already in the target run as rows are added.\n")?;
+    }
+    out.write("\nSET NAMES utf8mb4;\nSET time_zone = '+00:00';\n")?;
+    out.write(SCRIPT_MODE)?;
+    out.write("SET FOREIGN_KEY_CHECKS = 0;\n")?;
+    if req.structure() {
+        out.write(&format!("{create};\n"))?;
+    }
+    out.write(&format!("USE {};\n", quote_ident(schema)))?;
+
+    let options = DdlOptions {
+        qualify: false,
+        grants,
+        ..DdlOptions::default()
+    };
+    if req.structure() && want_tables {
+        for name in &tables {
+            out.check_cancelled()?;
+            out.object(name);
+            let ddl = table_ddl(pool, schema, name, options).await?;
+            out.write(&format!("\n{ddl}"))?;
+        }
+    }
+    if req.data() && want_tables {
+        for name in &tables {
+            out.object(name);
+            rows_of(pool, schema, name, out).await?;
+        }
+    }
+    if req.structure() {
+        // Routines first: views may call them.
+        if req.wants(ObjectKind::Functions) {
+            let routines = "SELECT ROUTINE_NAME, ROUTINE_TYPE FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ? ORDER BY ROUTINE_TYPE, ROUTINE_NAME";
+            for r in about(pool, routines, schema).await? {
+                let (name, kind) = (required(&r, 0)?, required(&r, 1)?);
+                let kind = if kind == "PROCEDURE" { "PROCEDURE" } else { "FUNCTION" };
+                out.object(&name);
+                let found = stored(pool, kind, schema, &name, 1, 2).await?;
+                out.write(&delimited(&found, grants))?;
+            }
+        }
+        if req.wants(ObjectKind::Views) {
+            let mut made = Vec::new();
+            for name in &views {
+                let ddl = table_ddl(pool, schema, name, options).await?;
+                let ddl = if grants { ddl } else { strip_definer(&ddl) };
+                made.push((name.clone(), ddl));
+            }
+            for (name, ddl) in in_dependency_order(made) {
+                out.object(&name);
+                out.write(&format!("\n{ddl}"))?;
+            }
+        }
+        if req.wants(ObjectKind::Triggers) {
+            let triggers = "SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ? \
+                 ORDER BY EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTION_ORDER";
+            for r in about(pool, triggers, schema).await? {
+                // A trigger cannot be made without its table.
+                if !want_tables {
+                    break;
+                }
+                let found = stored(pool, "TRIGGER", schema, &required(&r, 0)?, 1, 2).await?;
+                out.object(&found.name);
+                out.write(&delimited(&found, grants))?;
+            }
+        }
+        if req.wants(ObjectKind::Events) {
+            let events = "SELECT EVENT_NAME FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ? ORDER BY EVENT_NAME";
+            for r in about(pool, events, schema).await? {
+                let found = stored(pool, "EVENT", schema, &required(&r, 0)?, 1, 3).await?;
+                out.object(&found.name);
+                out.write(&delimited(&found, grants))?;
+            }
+        }
+    }
+    out.write("\nSET FOREIGN_KEY_CHECKS = 1;\n")
+}
+
+#[cfg(test)]
+#[path = "../../../tests/unit/transfer/schema_export/mysql.rs"]
+mod tests;
