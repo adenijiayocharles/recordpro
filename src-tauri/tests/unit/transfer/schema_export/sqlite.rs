@@ -100,9 +100,12 @@ async fn a_tampered_definition_is_refused() {
         ("table", "t", "CREATE TABLE t (a) /*"),
         ("table", "t", "DROP TABLE users"),
         ("trigger", "g", "CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END; DROP TABLE users; SELECT CASE WHEN 1 THEN 1 END"),
+        // The sqlite3 tool ends a statement at these lines, and then runs `.shell`.
+        ("view", "v", "CREATE VIEW v AS SELECT 8 AS a\n/\n.shell id"),
+        ("view", "v", "CREATE VIEW v AS SELECT 8 AS a\n  GO \n.shell id"),
     ] {
         let from = memory().await;
-        run(&from, "CREATE TABLE t (a); CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT ';'; SELECT 2; END").await;
+        run(&from, "CREATE TABLE t (a); CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT ';'; SELECT 2; END; CREATE VIEW v AS SELECT 1").await;
         run(&from, "PRAGMA writable_schema = ON").await;
         sqlx::query("UPDATE sqlite_master SET sql = ?1 WHERE type = ?2 AND name = ?3").bind(sql).bind(kind).bind(name).execute(&from).await.unwrap();
         let dir = tempfile::Builder::new().prefix("rp-export-").tempdir().unwrap();

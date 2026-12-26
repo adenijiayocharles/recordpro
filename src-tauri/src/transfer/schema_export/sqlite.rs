@@ -158,7 +158,21 @@ fn check_definition(o: &Object) -> AppResult<()> {
     let ends_early = body
         .match_indices(';')
         .any(|(i, _)| is_complete(&body[..=i]));
-    if !expected.iter().any(|e| start.starts_with(e)) || ends_early || !is_complete(&format!("{body}\n;")) {
+    // The sqlite3 tool also ends a statement at a line holding only `/` or `go`,
+    // and would read the lines after it as its own commands.
+    let mut before = 0;
+    let shell_ends_early = body.split_inclusive('\n').any(|line| {
+        let word = line.trim();
+        let ends = (word == "/" || word.eq_ignore_ascii_case("go"))
+            && is_complete(&format!("{}\n;", &body[..before]));
+        before += line.len();
+        ends
+    });
+    if !expected.iter().any(|e| start.starts_with(e))
+        || ends_early
+        || shell_ends_early
+        || !is_complete(&format!("{body}\n;"))
+    {
         return Err(AppError::Invalid(format!(
             "The stored definition of {} {} is not a single CREATE statement, so it was not exported. The database file may have been altered.",
             o.kind, o.name
