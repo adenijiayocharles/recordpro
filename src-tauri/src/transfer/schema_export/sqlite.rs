@@ -144,6 +144,21 @@ fn is_complete(sql: &str) -> bool {
     unsafe { libsqlite3_sys::sqlite3_complete(text.as_ptr()) != 0 }
 }
 
+/// Whether the sqlite3 tool might take this line as the end of a statement:
+/// `/` or `go`, alone or followed by a comment. Wider than the tool's own rule
+/// on purpose.
+fn is_shell_terminator(line: &str) -> bool {
+    let line = line.trim_start();
+    let rest = line.strip_prefix('/').or_else(|| {
+        line.get(..2)
+            .filter(|w| w.eq_ignore_ascii_case("go"))
+            .map(|_| &line[2..])
+    });
+    rest.is_some_and(|r| {
+        r.is_empty() || r.starts_with(char::is_whitespace) || r.starts_with("/*") || r.starts_with("--")
+    })
+}
+
 /// A file's stored definitions can be edited by hand, and the script runs them
 /// on another server, so each must be exactly one statement of its own kind.
 fn check_definition(o: &Object) -> AppResult<()> {
@@ -162,8 +177,7 @@ fn check_definition(o: &Object) -> AppResult<()> {
     // and would read the lines after it as its own commands.
     let mut before = 0;
     let shell_ends_early = body.split_inclusive('\n').any(|line| {
-        let word = line.trim();
-        let ends = (word == "/" || word.eq_ignore_ascii_case("go"))
+        let ends = is_shell_terminator(line)
             && is_complete(&format!("{}\n;", &body[..before]));
         before += line.len();
         ends

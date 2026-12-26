@@ -103,6 +103,11 @@ async fn a_tampered_definition_is_refused() {
         // The sqlite3 tool ends a statement at these lines, and then runs `.shell`.
         ("view", "v", "CREATE VIEW v AS SELECT 8 AS a\n/\n.shell id"),
         ("view", "v", "CREATE VIEW v AS SELECT 8 AS a\n  GO \n.shell id"),
+        ("view", "v", "CREATE VIEW v AS SELECT 8 AS a\ngo -- x\n.shell id"),
+        ("view", "v", "CREATE VIEW v AS SELECT 8 AS a\nGo--\n.shell id"),
+        ("view", "v", "CREATE VIEW v AS SELECT 8 AS a\ngo /* x */\n.shell id"),
+        ("view", "v", "CREATE VIEW v AS SELECT 8 AS a\n/ -- x\n.shell id"),
+        ("view", "v", "CREATE VIEW v AS SELECT 8 AS a\n/ /* x */\n.shell id"),
     ] {
         let from = memory().await;
         run(&from, "CREATE TABLE t (a); CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT ';'; SELECT 2; END; CREATE VIEW v AS SELECT 1").await;
