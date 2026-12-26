@@ -15,6 +15,11 @@ describe("sanitize", () => {
     expect(sanitize({ appFont: "Georgia" })).toMatchObject({ appFont: "Georgia" });
     expect(sanitize({ appFont: "Comic Sans" })).toMatchObject({ appFont: "System" });
   });
+  it("keeps a database tools folder only as short, trimmed text", () => {
+    expect(sanitize({ toolsDir: "  /opt/pg/bin " })).toMatchObject({ toolsDir: "/opt/pg/bin" });
+    expect(sanitize({ toolsDir: 7 })).toMatchObject({ toolsDir: "" });
+    expect(sanitize({ toolsDir: "x".repeat(2000) })).toMatchObject({ toolsDir: "" });
+  });
   it("checks theme and history length", () => {
     expect(sanitize({ theme: "light", historyDays: 30 })).toMatchObject({ theme: "light", historyDays: 30 });
     expect(sanitize({ theme: "blue", historyDays: 0 })).toMatchObject({ theme: "dark", historyDays: 90 });

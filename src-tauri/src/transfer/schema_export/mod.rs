@@ -6,6 +6,7 @@ pub mod mysql;
 pub mod order;
 pub mod postgres;
 pub mod sqlite;
+pub mod tools;
 
 use std::collections::BTreeSet;
 

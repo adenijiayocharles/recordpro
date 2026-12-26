@@ -1,0 +1,48 @@
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use super::*;
+
+fn fake(dir: &Path, name: &str, version: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn versions_are_read_from_each_tools_own_wording() {
+    for (output, expected) in [
+        ("pg_dump (PostgreSQL) 18.1 (Postgres.app)", Some((18, false))),
+        ("mysqldump  Ver 8.4.13 for macos15 on arm64 (Homebrew)", Some((8, false))),
+        ("mysqldump  Ver 10.19 Distrib 11.4.2-MariaDB, for osx10.19 (arm64)", Some((11, true))),
+        ("mariadb-dump from 11.4.2-MariaDB, client 10.19 for osx10.19 (arm64)", Some((11, true))),
+        ("command not found", None),
+    ] {
+        assert_eq!(parse_version(output), expected, "{output}");
+    }
+}
+
+#[test]
+fn the_settings_folder_wins_and_otherwise_the_newest() {
+    let root = tempfile::tempdir().unwrap();
+    let (a, b, chosen) = (root.path().join("a"), root.path().join("b"), root.path().join("chosen"));
+    fake(&a, "pg_dump", "pg_dump (PostgreSQL) 15.4");
+    let newest = fake(&b, "pg_dump", "pg_dump (PostgreSQL) 17.2");
+    let picked = fake(&chosen, "pg_dump", "pg_dump (PostgreSQL) 16.0");
+    let dirs = [a, b];
+    assert_eq!(find("pg_dump", None, &dirs).unwrap().path, newest);
+    assert_eq!(find("pg_dump", Some(&chosen), &dirs).unwrap().path, picked);
+    // A folder without the tool does not hide the others.
+    assert_eq!(find("pg_dump", Some(root.path()), &dirs).unwrap().path, newest);
+    assert!(find("mysqldump", None, &dirs).is_none());
+}
+
+#[test]
+fn a_tool_older_than_the_server_is_not_used() {
+    let tool = |major| Some(Tool { path: "/x/pg_dump".into(), major, mariadb: false });
+    assert!(matches!(status("pg_dump", tool(15), Some(17)), ToolStatus::Unavailable { reason } if reason == "pg_dump 15 is older than the server (17)"));
+    assert!(matches!(status("pg_dump", tool(18), Some(17)), ToolStatus::Ready { label } if label == "pg_dump 18"));
+    assert!(matches!(status("mysqldump", None, None), ToolStatus::Unavailable { reason } if reason == "mysqldump was not found"));
+}
