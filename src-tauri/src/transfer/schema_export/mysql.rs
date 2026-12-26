@@ -247,12 +247,11 @@ pub fn client_would_obey(sql: &str, mode: &str) -> bool {
             continue;
         }
         let rest = &sql[i..];
-        if rest.get(..9).is_some_and(|w| w.eq_ignore_ascii_case("delimiter")) {
-            let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-            let alone = !sql[..i].chars().next_back().is_some_and(word);
-            if alone && !rest[9..].chars().next().is_some_and(word) {
-                return true;
-            }
+        // The client takes `delimiter` as its own command wherever it stands.
+        if rest.get(..9).is_some_and(|w| w.eq_ignore_ascii_case("delimiter"))
+            && rest[9..].chars().next().is_none_or(char::is_whitespace)
+        {
+            return true;
         }
         // The client's idea of a space after `--`.
         let spaced = |n: char| n.is_ascii_whitespace() || n == '\u{b}';

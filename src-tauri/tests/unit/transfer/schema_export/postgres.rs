@@ -258,6 +258,13 @@ fn what_psql_would_obey_is_found() {
         "SELECT /* /* */ \\! id",
         "SELECT a$b$ \\! id $b$",
         "SELECT E'x' || 'y\\' \\! id",
+        // A doubled quote, or a string carried to the next line, stays an E string.
+        "SELECT E'a''\\'' \\! id '",
+        "SELECT E'a'\n'\\'' \\! id '",
+        // What is and is not a dollar quote, as psql reads it.
+        "SELECT $\u{1F600}$ ' $\u{1F600}$ \\! id '",
+        "SELECT \u{1F600}$q$ \\! id $q$",
+        "SELECT 1$$ ' $$ \\! id '",
     ] {
         assert!(psql_would_obey(bad), "{bad}");
     }

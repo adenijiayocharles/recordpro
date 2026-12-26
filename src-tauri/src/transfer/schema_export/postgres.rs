@@ -446,31 +446,48 @@ const ACCESS: &str = "WITH o(oid, kind, name, owner, acl) AS ( \
      FROM o ORDER BY o.kind <> 'SCHEMA', o.name";
 
 /// Whether `psql` would read part of `sql` as its own command: a backslash
-/// outside quotes and comments. Text left open counts too.
+/// outside quotes and comments. It is read as `psql` reads it, and anything
+/// left open or unclear counts too.
 pub fn psql_would_obey(sql: &str) -> bool {
-    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    // Every non-ASCII character can be part of a name.
+    let starts = |c: char| c.is_ascii_alphabetic() || c == '_' || !c.is_ascii();
+    let continues = |c: char| starts(c) || c.is_ascii_digit();
+    let length_while = |s: &str, keep: &dyn Fn(char) -> bool| s.find(|c| !keep(c)).unwrap_or(s.len());
     let mut i = 0;
     while let Some(c) = sql[i..].chars().next() {
         let rest = &sql[i..];
-        let before = sql[..i].chars().next_back();
         let length = match c {
             '\\' => return true,
-            '\'' | '"' => {
-                // Only `E'…'` has backslash escapes.
-                let escapes = c == '\''
-                    && before.is_some_and(|b| b == 'e' || b == 'E')
-                    && !sql[..i - 1].chars().next_back().is_some_and(word);
-                let mut chars = rest.char_indices().skip(1);
-                loop {
-                    match chars.next() {
+            '\'' | '"' => match quoted(rest, c, false) {
+                Some(n) => n,
+                None => return true,
+            },
+            // A whole name, so a `$` inside it opens nothing. Only `E'…'` has
+            // backslash escapes.
+            c if starts(c) => {
+                let n = length_while(rest, &|c| continues(c) || c == '$');
+                if rest[..n].eq_ignore_ascii_case("e") && rest[n..].starts_with('\'') {
+                    match quoted(&rest[n..], '\'', true) {
+                        Some(m) => n + m,
                         None => return true,
-                        Some((_, '\\')) if escapes => {
-                            chars.next();
-                        }
-                        Some((end, q)) if q == c => break end + 1,
-                        Some(_) => {}
                     }
+                } else {
+                    n
                 }
+            }
+            c if c.is_ascii_digit() => {
+                let mut n = length_while(rest, &|c| c.is_ascii_digit() || c == '.');
+                let exponent = rest[n..]
+                    .strip_prefix(['e', 'E'])
+                    .map(|e| e.strip_prefix(['+', '-']).unwrap_or(e));
+                if let Some(digits) = exponent.filter(|e| e.starts_with(|c: char| c.is_ascii_digit())) {
+                    n = rest.len() - digits.len() + length_while(digits, &|c| c.is_ascii_digit());
+                }
+                // What a number runs into is read differently by each version.
+                if rest[n..].starts_with(|c: char| starts(c) || c == '$') {
+                    return true;
+                }
+                n
             }
             '-' if rest.starts_with("--") => rest.find(['\n', '\r']).unwrap_or(rest.len()),
             '/' if rest.starts_with("/*") => {
@@ -493,21 +510,20 @@ pub fn psql_would_obey(sql: &str) -> bool {
                     }
                 }
             }
-            // `$tag$ … $tag$`, but `a$b` is one name and `$1` a parameter.
-            '$' if !before.is_some_and(word) => {
-                let tag = rest[1..]
-                    .find(|c: char| !(c.is_alphanumeric() || c == '_'))
-                    .filter(|&n| rest[1 + n..].starts_with('$'))
-                    .filter(|_| !rest[1..].starts_with(|c: char| c.is_ascii_digit()));
-                match tag {
-                    Some(n) => {
-                        let tag = &rest[..n + 2];
-                        match rest[tag.len()..].find(tag) {
-                            Some(end) => end + 2 * tag.len(),
-                            None => return true,
-                        }
+            // `$1` is a parameter; `$tag$ … $tag$` a string.
+            '$' if rest[1..].starts_with(|c: char| c.is_ascii_digit()) => {
+                1 + length_while(&rest[1..], &|c| c.is_ascii_digit())
+            }
+            '$' => {
+                let n = length_while(&rest[1..], &continues);
+                if rest[1 + n..].starts_with('$') {
+                    let tag = &rest[..n + 2];
+                    match rest[tag.len()..].find(tag) {
+                        Some(end) => end + 2 * tag.len(),
+                        None => return true,
                     }
-                    None => 1,
+                } else {
+                    1
                 }
             }
             _ => c.len_utf8(),
@@ -515,6 +531,40 @@ pub fn psql_would_obey(sql: &str) -> bool {
         i += length;
     }
     false
+}
+
+/// The length of the string or quoted name at the start of `s`, or `None` if it
+/// never closes. A doubled quote, and for a string a quote on a later line,
+/// carry it on.
+fn quoted(s: &str, quote: char, escapes: bool) -> Option<usize> {
+    let mut chars = s.char_indices().skip(1).peekable();
+    while let Some((i, c)) = chars.next() {
+        if c == '\\' && escapes {
+            chars.next();
+        } else if c == quote {
+            if chars.next_if(|&(_, n)| n == quote).is_some() {
+                continue;
+            }
+            let mut after = &s[i + 1..];
+            let mut line = false;
+            loop {
+                let trimmed = after.trim_start_matches([' ', '\t', '\n', '\r', '\x0c', '\x0b']);
+                line |= after[..after.len() - trimmed.len()].contains(['\n', '\r']);
+                after = trimmed;
+                if !after.starts_with("--") {
+                    break;
+                }
+                after = &after[after.find(['\n', '\r']).unwrap_or(after.len())..];
+            }
+            if quote == '\'' && line && after.starts_with('\'') {
+                let next = s.len() - after.len();
+                while chars.next_if(|&(n, _)| n <= next).is_some() {}
+                continue;
+            }
+            return Some(i + 1);
+        }
+    }
+    None
 }
 
 /// Write definitions the server worded, which must hold nothing for `psql`.
