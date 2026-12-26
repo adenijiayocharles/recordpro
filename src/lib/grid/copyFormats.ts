@@ -1,4 +1,4 @@
-import type { Cell, ColumnInfo, Driver } from "@/lib/api";
+import type { Cell, ColumnDetail, ColumnInfo, Driver } from "@/lib/api";
 import { binaryText, isBinary, isInfinite, plainText } from "@/lib/grid/binary";
 import { isNumericColumn, literalFor } from "@/lib/db/quickFilter";
 import { quoteIdent } from "@/lib/db/sql";
@@ -51,10 +51,14 @@ export function toMarkdown({ columns, rows }: Block): string {
   return [line(columns.map((c) => mdField(c.name))), line(columns.map(() => "---")), ...rows.map((r) => line(r.map(mdField)))].join("\n");
 }
 
-/** One INSERT per row. `table` is already quoted, as in `"public"."orders"`. */
-export function toInsertSql(driver: Driver, table: string, { columns, rows }: Block): string {
-  const names = columns.map((c) => quoteIdent(driver, c.name)).join(", ");
-  return rows.map((r) => `INSERT INTO ${table} (${names}) VALUES (${columns.map((c, i) => literalFor(driver, c, r[i])).join(", ")});`).join("\n");
+/** One INSERT per row. `table` is already quoted, as in `"public"."orders"`. `filled` says which columns the database fills in. */
+export function toInsertSql(driver: Driver, table: string, { columns, rows }: Block, filled: Pick<ColumnDetail, "name" | "generated">[] = []): string {
+  const how = (name: string) => filled.find((f) => f.name === name)?.generated;
+  // Generated columns cannot be written to.
+  const written = columns.map((c, i) => ({ c, i })).filter(({ c }) => how(c.name) !== "generated");
+  const names = written.map(({ c }) => quoteIdent(driver, c.name)).join(", ");
+  const override = driver === "postgres" && written.some(({ c }) => how(c.name) === "identity") ? " OVERRIDING SYSTEM VALUE" : "";
+  return rows.map((r) => `INSERT INTO ${table} (${names})${override} VALUES (${written.map(({ c, i }) => literalFor(driver, c, r[i])).join(", ")});`).join("\n");
 }
 
 /** `('a', 'b', 3)` for an IN condition. NULLs are left out, since IN never matches them. */

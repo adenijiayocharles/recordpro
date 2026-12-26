@@ -84,6 +84,7 @@ pub struct Exporter {
     /// By column: left out of SQL INSERT.
     computed: Vec<bool>,
     overriding: bool,
+    sequences: Vec<String>,
 }
 
 fn text_of(v: &Value) -> Option<String> {
@@ -120,6 +121,17 @@ impl Exporter {
     pub fn match_table(&mut self, table: &crate::db::detail::TableDetail) {
         let kind = |c: &crate::db::detail::ColumnDetail, k: &str| c.generated.as_deref() == Some(k);
         self.computed = table.columns.iter().map(|c| kind(c, "generated")).collect();
+        // Columns a sequence numbers, which loaded rows do not move on.
+        self.sequences = table
+            .columns
+            .iter()
+            .filter(|c| {
+                self.driver == Driver::Postgres
+                    && (kind(c, "identity")
+                        || c.default.as_deref().is_some_and(|d| d.starts_with("nextval(")))
+            })
+            .map(|c| c.name.clone())
+            .collect();
         self.overriding =
             self.driver == Driver::Postgres && table.columns.iter().any(|c| kind(c, "identity"));
     }
@@ -154,6 +166,7 @@ impl Exporter {
             wrote_row: false,
             computed: Vec::new(),
             overriding: false,
+            sequences: Vec::new(),
         })
     }
 
@@ -273,8 +286,24 @@ impl Exporter {
         match self.opts.format {
             Format::Json if self.wrote_row => "\n]\n".into(),
             Format::Json => "]\n".into(),
+            Format::SqlInsert if self.wrote_row => self.move_sequences(),
             _ => String::new(),
         }
+    }
+
+    fn move_sequences(&self) -> String {
+        let table = literal(self.driver, &self.table);
+        self.sequences
+            .iter()
+            .map(|c| {
+                format!(
+                    "SELECT pg_catalog.setval(pg_catalog.pg_get_serial_sequence({table}, {}), (SELECT pg_catalog.max({}) FROM {}));\n",
+                    literal(self.driver, c),
+                    q(self.driver, c),
+                    self.table
+                )
+            })
+            .collect()
     }
 
     fn sql_value(&self, v: &Value) -> String {

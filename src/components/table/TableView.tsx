@@ -468,6 +468,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
               onSelectColumn={setSelected}
               driver={conn.config.driver}
               sqlTable={qualifiedName(conn.config.driver, schema, table.name)}
+              filled={detail?.columns}
               onQuickFilter={(_, condition) => applyFilter(joinFilter(filter, condition))}
               follow={follow}
               referencing={referencing}

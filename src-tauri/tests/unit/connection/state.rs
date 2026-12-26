@@ -333,6 +333,7 @@ async fn insert_script(db: &Db, driver: Driver, schema: &str, table: &str) -> St
     })
     .await
     .unwrap();
+    out.push_str(&exporter.end());
     out
 }
 
@@ -888,6 +889,20 @@ async fn an_exported_postgres_table_with_identity_and_generated_columns_loads_ag
     replay(db, Driver::Postgres, "rp_replay").await;
     let got = ran(db, "SELECT id, n, twice FROM rp_replay.copy").await;
     assert_eq!(serde_json::json!(got), serde_json::json!([["1", "x", "2"]]));
+    // The sequences were moved past the loaded rows, so new rows still get in.
+    ran(db, "INSERT INTO rp_replay.copy (n) VALUES ('y')").await;
+    for sql in [
+        "DROP TABLE rp_replay.a, rp_replay.copy",
+        "CREATE TABLE rp_replay.a (id serial PRIMARY KEY, n text)",
+        "CREATE TABLE rp_replay.copy (LIKE rp_replay.a INCLUDING INDEXES)",
+        "CREATE SEQUENCE rp_replay.copy_id_seq OWNED BY rp_replay.copy.id",
+        "ALTER TABLE rp_replay.copy ALTER id SET DEFAULT nextval('rp_replay.copy_id_seq')",
+        "INSERT INTO rp_replay.a (n) VALUES ('x')",
+    ] {
+        ran(db, sql).await;
+    }
+    replay(db, Driver::Postgres, "rp_replay").await;
+    ran(db, "INSERT INTO rp_replay.copy (n) VALUES ('y')").await;
     ran(db, "DROP SCHEMA rp_replay CASCADE").await;
 }
 
