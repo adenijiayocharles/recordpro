@@ -512,7 +512,11 @@ pub fn psql_would_obey(sql: &str) -> bool {
             }
             // `$1` is a parameter; `$tag$ … $tag$` a string.
             '$' if rest[1..].starts_with(|c: char| c.is_ascii_digit()) => {
-                1 + length_while(&rest[1..], &|c| c.is_ascii_digit())
+                let n = 1 + length_while(&rest[1..], &|c| c.is_ascii_digit());
+                if rest[n..].starts_with(starts) {
+                    return true;
+                }
+                n
             }
             '$' => {
                 let n = length_while(&rest[1..], &continues);
@@ -534,8 +538,7 @@ pub fn psql_would_obey(sql: &str) -> bool {
 }
 
 /// The length of the string or quoted name at the start of `s`, or `None` if it
-/// never closes. A doubled quote, and for a string a quote on a later line,
-/// carry it on.
+/// never closes or is carried on unclearly. A doubled quote carries it on.
 fn quoted(s: &str, quote: char, escapes: bool) -> Option<usize> {
     let mut chars = s.char_indices().skip(1).peekable();
     while let Some((i, c)) = chars.next() {
@@ -556,10 +559,9 @@ fn quoted(s: &str, quote: char, escapes: bool) -> Option<usize> {
                 }
                 after = &after[after.find(['\n', '\r']).unwrap_or(after.len())..];
             }
-            if quote == '\'' && line && after.starts_with('\'') {
-                let next = s.len() - after.len();
-                while chars.next_if(|&(n, _)| n <= next).is_some() {}
-                continue;
+            // Whether a carried `E'…'` keeps its escapes is not agreed on.
+            if escapes && line && after.starts_with('\'') {
+                return None;
             }
             return Some(i + 1);
         }

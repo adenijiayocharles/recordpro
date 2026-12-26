@@ -265,6 +265,9 @@ fn what_psql_would_obey_is_found() {
         "SELECT $\u{1F600}$ ' $\u{1F600}$ \\! id '",
         "SELECT \u{1F600}$q$ \\! id $q$",
         "SELECT 1$$ ' $$ \\! id '",
+        // psql and the server may not agree on a carried E string.
+        "SELECT E'a'\n'\\' \\! id #'",
+        "SELECT $1a$q$ ' $q$ \\! id #'",
     ] {
         assert!(psql_would_obey(bad), "{bad}");
     }
