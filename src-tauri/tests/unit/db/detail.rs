@@ -280,3 +280,31 @@ fn only_plain_user_at_host_grantees_are_written() {
     assert!(!is_plain_grantee("app@localhost"));
     assert!(!is_plain_grantee(""));
 }
+
+#[test]
+fn every_do_block_asks_because_its_body_is_not_read() {
+    for sql in [
+        "DO 'BEGIN NULL; DROP TABLE t; END'",
+        "DO $$ BEGIN EXECUTE 'DELETE FROM t'; END $$",
+        "DO $$ BEGIN EXECUTE 'DR' || 'OP TABLE t'; END $$",
+        "DO LANGUAGE plpgsql $$ BEGIN NULL; END $$",
+    ] {
+        assert!(asks(sql)[0], "{sql}");
+    }
+}
+
+#[test]
+fn a_mysql_conditional_comment_that_the_server_may_skip_is_not_trusted() {
+    for sql in [
+        "DELETE FROM t /*!99999 WHERE id = 1 */",
+        "DELETE FROM t /*M! WHERE id = 1 */",
+        "/*!99999 SELECT */ DELETE FROM t",
+        "/*!99999 SELECT 1 */ DROP TABLE t",
+        "/*!99999 ; SELECT */ DROP TABLE t",
+        "/*!00000 DELETE FROM t */ /*!99999 WHERE id = 1 */",
+    ] {
+        assert!(asks(sql)[1], "{sql}");
+    }
+    assert!(!asks("/*!40101 SET NAMES utf8mb4 */")[1]);
+    assert!(!asks("SELECT /*+ MAX_EXECUTION_TIME(1) */ * FROM t")[1]);
+}

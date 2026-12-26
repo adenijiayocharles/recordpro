@@ -345,12 +345,23 @@ impl Db {
 /// own touches every row. A WHERE in a comment, a string or a subquery is not
 /// its own.
 pub fn destructive_reason(driver: Driver, sql: &str) -> Option<&'static str> {
-    words::statements(driver, sql)
+    let statements = words::statements(driver, sql);
+    // With a conditional comment there is no telling what the server will read,
+    // not even where one statement ends, so any of the words is enough.
+    let tokens = || statements.iter().flatten();
+    if tokens().any(|t| *t == Token::Conditional)
+        && tokens().any(|t| matches!(t, Token::Word(w) if CHANGING.contains(&w.as_str())))
+    {
+        return Some("A /*! */ comment hides what this statement will change or remove.");
+    }
+    statements
         .iter()
-        .find_map(|s| destructive_statement(s))
+        .find_map(|s| destructive_statement(driver, s))
 }
 
-fn destructive_statement(tokens: &[Token]) -> Option<&'static str> {
+const CHANGING: &[&str] = &["DELETE", "UPDATE", "DROP", "TRUNCATE"];
+
+fn destructive_statement(driver: Driver, tokens: &[Token]) -> Option<&'static str> {
     let word = |t: &Token| match t {
         Token::Word(w) => Some(w.clone()),
         _ => None,
@@ -358,15 +369,9 @@ fn destructive_statement(tokens: &[Token]) -> Option<&'static str> {
     match tokens.iter().find_map(word).as_deref() {
         Some("DROP") => return Some("DROP removes the object and everything in it for good."),
         Some("TRUNCATE") => return Some("TRUNCATE empties the table for good."),
-        // A DO block is code: reading it would take a parser for that language.
-        Some("DO") => {
-            let changes = tokens.iter().any(|t| {
-                let Token::Dollar(body) = t else { return false };
-                words::statements(Driver::Postgres, body).iter().flatten().any(|t| {
-                    matches!(t, Token::Word(w) if ["DELETE", "UPDATE", "DROP", "TRUNCATE"].contains(&w.as_str()))
-                })
-            });
-            return changes.then_some("This DO block can change or remove data.");
+        // PostgreSQL's DO is code, which can build its statements as it runs.
+        Some("DO") if driver == Driver::Postgres => {
+            return Some("A DO block runs code that can change or remove data.");
         }
         _ => {}
     }

@@ -11,10 +11,11 @@ pub enum Token {
     Word(String),
     Open,
     Close,
-    /// A string or a quoted name.
+    /// A string (including `$tag$ … $tag$`) or a quoted name.
     Quoted,
-    /// The inside of PostgreSQL's `$tag$ … $tag$`, which may be code.
-    Dollar(String),
+    /// The start of MySQL's `/*! … */`: the server runs or skips what follows
+    /// depending on its version, so neither reading can be relied on.
+    Conditional,
     Other,
 }
 
@@ -44,6 +45,7 @@ pub fn statements(driver: Driver, sql: &str) -> Vec<Vec<Token>> {
             && (at(i + 2) == '!' || at(i + 2) == 'M' && at(i + 3) == '!')
         {
             executable = true;
+            now.push(Token::Conditional);
             i += if at(i + 2) == 'M' { 4 } else { 3 };
             while at(i).is_ascii_digit() {
                 i += 1;
@@ -100,7 +102,7 @@ pub fn statements(driver: Driver, sql: &str) -> Vec<Vec<Token>> {
             while end < chars.len() && !chars[end..].starts_with(&tag) {
                 end += 1;
             }
-            now.push(Token::Dollar(chars[body_at..end].iter().collect()));
+            now.push(Token::Quoted);
             i = end + tag.len();
         } else if is_word(c) {
             let from = i;
