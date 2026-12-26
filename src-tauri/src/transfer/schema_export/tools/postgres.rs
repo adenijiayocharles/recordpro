@@ -1,19 +1,18 @@
 //! PostgreSQL through `pg_dump`: a custom-format dump, its contents list cut
 //! down to what was ticked, and `pg_restore` turning that into the script.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::process::Stdio;
-use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 
 use crate::connection::config::{ConnectionConfig, SslMode};
 use crate::connection::tunnel::expand_home;
 use crate::error::{AppError, AppResult};
 use crate::transfer::schema_export::output::Output;
 use crate::transfer::schema_export::tools::find::Tool;
+use crate::transfer::schema_export::tools::run;
 use crate::transfer::schema_export::{Contents, ExportRequest, ObjectKind};
 
 /// The connection for libpq, or why these tools cannot make it as safely as
@@ -185,90 +184,54 @@ pub fn filter_list(list: &str, kinds: &BTreeSet<ObjectKind>, contents: Contents)
         .collect()
 }
 
-/// A tool to run with only the connection given here, never whatever `PG…`
-/// settings the app itself was started with.
 fn command(tool: &Path, env: &[(String, String)]) -> Command {
-    let mut command = Command::new(tool);
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("PG") {
-            command.env_remove(key);
-        }
-    }
-    command
-        .envs(env.iter().map(|(k, v)| (k, v)))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // Cancelling drops the child, which must stop it.
-        .kill_on_drop(true);
+    let mut command = run::command(tool, &["PG"]);
+    command.envs(env.iter().map(|(k, v)| (k, v)));
     command
 }
 
-fn start(mut command: Command, name: &str) -> AppResult<(Child, tokio::task::JoinHandle<String>)> {
-    let mut child = command
-        .spawn()
-        .map_err(|e| AppError::Invalid(format!("Could not start {name}: {e}")))?;
-    let stderr = child.stderr.take();
-    // Read as it runs: a full pipe would stall the tool.
-    let errors = tokio::spawn(async move {
-        let mut said = Vec::new();
-        if let Some(mut pipe) = stderr {
-            let _ = pipe.read_to_end(&mut said).await;
-        }
-        let said = String::from_utf8_lossy(&said).into_owned();
-        let from = said.len().saturating_sub(2000);
-        said[said.ceil_char_boundary(from)..].trim().to_string()
-    });
-    Ok((child, errors))
+/// Follows the script for `\restrict key` before any statement and the matching
+/// `\unrestrict` after the last.
+#[derive(Default)]
+struct Guard {
+    key: Option<String>,
+    closed: bool,
+    open_text: bool,
 }
 
-const CHECK_EVERY: Duration = Duration::from_millis(100);
-
-/// Wait for a tool to end, stopping it if the export is cancelled.
-async fn finish(
-    name: &str,
-    mut child: Child,
-    errors: tokio::task::JoinHandle<String>,
-    out: &Output,
-) -> AppResult<()> {
-    let status = loop {
-        out.check_cancelled()?;
-        if let Ok(status) = tokio::time::timeout(CHECK_EVERY, child.wait()).await {
-            break status?;
+impl Guard {
+    fn read(&mut self, line: &str) {
+        let line = line.trim_end();
+        let blank = line.is_empty() || line.starts_with("--");
+        match &self.key {
+            None => match line.strip_prefix("\\restrict ") {
+                Some(key) => self.key = Some(key.to_string()),
+                None => self.open_text |= !blank,
+            },
+            Some(key) if line.strip_prefix("\\unrestrict ") == Some(key.as_str()) => self.closed = true,
+            Some(_) => {
+                if self.closed && !blank {
+                    self.open_text = true;
+                }
+            }
         }
-    };
-    if status.success() {
-        return Ok(());
     }
-    let said = errors.await.unwrap_or_default();
-    Err(AppError::Invalid(format!("{name} failed: {said}")))
-}
 
-/// Everything a tool printed, for the listing.
-async fn read(name: &str, command: Command, out: &Output) -> AppResult<String> {
-    let (mut child, errors) = start(command, name)?;
-    let mut stdout = child.stdout.take();
-    let reading = tokio::spawn(async move {
-        let mut text = Vec::new();
-        if let Some(pipe) = stdout.as_mut() {
-            pipe.read_to_end(&mut text).await?;
-        }
-        Ok::<_, std::io::Error>(text)
-    });
-    finish(name, child, errors, out).await?;
-    let text = reading.await.map_err(|e| AppError::Invalid(e.to_string()))??;
-    Ok(String::from_utf8_lossy(&text).into_owned())
+    fn held(&self) -> bool {
+        self.closed && !self.open_text
+    }
 }
 
 /// `tools` are `pg_dump` and `pg_restore`; `env` comes from [`env`]. `notes`
-/// are what the script cannot rebuild, and `epilogue` ends it.
+/// are what the script cannot rebuild; `definers` are the signatures of security
+/// definer functions, to run as their caller when owners are not exported.
 pub async fn export(
     tools: (&Tool, &Tool),
     env: &[(String, String)],
     req: &ExportRequest,
     out: &mut Output,
     notes: &[String],
-    epilogue: &str,
+    definers: &[String],
 ) -> AppResult<()> {
     let (dump, restore) = tools;
     out.check_cancelled()?;
@@ -294,12 +257,11 @@ pub async fn export(
         pg_dump.arg("--schema-only");
     }
     pg_dump.arg("--file").arg(&archive);
-    let (child, errors) = start(pg_dump, "pg_dump")?;
-    finish("pg_dump", child, errors, out).await?;
+    run::start(pg_dump, "pg_dump")?.finish(out).await?;
 
     let mut list = command(&restore.path, env);
     list.args(["--list", "--verbose"]).arg(&archive);
-    let list = read("pg_restore", list, out).await?;
+    let list = run::start(list, "pg_restore")?.read(out).await?;
     std::fs::write(&listing, filter_list(&list, &req.kinds, req.contents))?;
 
     out.write(&format!(
@@ -317,29 +279,26 @@ pub async fn export(
         script.args(["--no-owner", "--no-privileges"]);
     }
     script.args(["--file", "-"]).arg(&archive);
-    let (mut child, errors) = start(script, "pg_restore")?;
-    let Some(stdout) = child.stdout.take() else {
-        return Err(AppError::Invalid("pg_restore gave no output".into()));
-    };
-    let mut stdout = BufReader::new(stdout);
-    let mut line = Vec::new();
-    loop {
-        out.check_cancelled()?;
-        // What a timed-out read already took stays in `line`.
-        let Ok(read) = tokio::time::timeout(CHECK_EVERY, stdout.read_until(b'\n', &mut line)).await else {
-            continue;
-        };
-        read?;
-        if line.is_empty() {
-            break;
-        }
-        let text = std::str::from_utf8(&line)
-            .map_err(|_| AppError::Invalid("The database holds text that is not UTF-8".into()))?;
-        out.write(text)?;
-        line.clear();
+    // A patched pg_restore fences the script so psql runs no command found in
+    // it. An older one does not, and its script is not passed on.
+    let guard = RefCell::new(Guard::default());
+    run::start(script, "pg_restore")?
+        .copy(out, |line| {
+            guard.borrow_mut().read(line);
+            line.to_string()
+        })
+        .await?;
+    if !guard.into_inner().held() {
+        return Err(AppError::Invalid(
+            "This pg_restore is too old to protect the script from commands hidden in names or bodies. Update it, or use the built-in exporter.".into(),
+        ));
     }
-    finish("pg_restore", child, errors, out).await?;
-    out.write(epilogue)
+    if !req.wants(ObjectKind::Grants) && req.contents != Contents::Data && req.wants(ObjectKind::Functions) {
+        for signature in definers {
+            out.write(&format!("ALTER ROUTINE {signature} SECURITY INVOKER;\n"))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -9,14 +9,14 @@ use super::*;
 use crate::connection::config::{ConnectionConfig, Driver};
 use crate::transfer::schema_export::Contents;
 
-struct Server {
-    host: String,
-    port: u16,
-    user: String,
-    password: String,
+pub(crate) struct Server {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) user: String,
+    pub(crate) password: String,
 }
 
-fn server() -> Option<Server> {
+pub(crate) fn server() -> Option<Server> {
     let var = |k: &str| std::env::var(format!("RECORDPRO_TEST_MYSQL_{k}")).ok();
     Some(Server {
         host: var("HOST")?,
@@ -26,7 +26,7 @@ fn server() -> Option<Server> {
     })
 }
 
-async fn pool(s: &Server, user: &str, password: &str) -> MySqlPool {
+pub(crate) async fn pool(s: &Server, user: &str, password: &str) -> MySqlPool {
     let mut c = ConnectionConfig::sqlite("x".into(), "x".into(), String::new());
     c.driver = Driver::Mysql;
     c.file = None;
@@ -38,7 +38,7 @@ async fn pool(s: &Server, user: &str, password: &str) -> MySqlPool {
 }
 
 /// Load a script the way a person would, with the `mysql` client.
-fn load(s: &Server, sql: &str) {
+pub(crate) fn load(s: &Server, sql: &str) {
     let client = std::env::var("RECORDPRO_TEST_MYSQL_CLIENT").unwrap_or_else(|_| "mysql".into());
     let mut child = Command::new(client)
         .args(["--no-defaults", "--default-character-set=utf8mb4", "--protocol=TCP", "--binary-mode"])
@@ -53,11 +53,11 @@ fn load(s: &Server, sql: &str) {
     assert!(done.status.success(), "{}\n{sql}", String::from_utf8_lossy(&done.stderr));
 }
 
-async fn run(pool: &MySqlPool, sql: &str) {
+pub(crate) async fn run(pool: &MySqlPool, sql: &str) {
     sqlx::raw_sql(AssertSqlSafe(sql.to_string())).execute(pool).await.unwrap_or_else(|e| panic!("{e}\n{sql}"));
 }
 
-async fn lines(pool: &MySqlPool, sql: &str) -> Vec<String> {
+pub(crate) async fn lines(pool: &MySqlPool, sql: &str) -> Vec<String> {
     sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
         .fetch_all(pool)
         .await
@@ -84,7 +84,7 @@ async fn try_script(pool: &MySqlPool, contents: Contents, kinds: &[ObjectKind]) 
 
 const ALL: [ObjectKind; 5] = [ObjectKind::Tables, ObjectKind::Views, ObjectKind::Functions, ObjectKind::Triggers, ObjectKind::Events];
 
-const SETUP: &str = r#"
+pub(crate) const SETUP: &str = r#"
 DROP DATABASE IF EXISTS `Rp Exp`;
 CREATE DATABASE `Rp Exp` CHARACTER SET utf8mb4;
 USE `Rp Exp`;
@@ -111,7 +111,7 @@ CREATE TRIGGER noted AFTER INSERT ON `a.Values` FOR EACH ROW BEGIN INSERT INTO l
 CREATE EVENT nightly ON SCHEDULE EVERY 1 DAY DO DELETE FROM `Rp Exp`.log;
 "#;
 
-const SAME: [&str; 6] = [
+pub(crate) const SAME: [&str; 6] = [
     "CHECKSUM TABLE `Rp Exp`.`a.Values`, `Rp Exp`.z_parent, `Rp Exp`.log",
     "SELECT id, parent, HEX(`select`), HEX(b), HEX(vb), HEX(bl), f * 1e0, d, big, j, e, s, HEX(g), zero, UNIX_TIMESTAMP(at), HEX(latin), twice FROM `Rp Exp`.`a.Values` ORDER BY id",
     "SELECT id FROM `Rp Exp`.z_parent ORDER BY id",
@@ -127,6 +127,12 @@ fn strip_definer_leaves_strings_alone() {
         strip_definer("CREATE ALGORITHM=UNDEFINED DEFINER=`a``b`@`localhost` SQL SECURITY DEFINER VIEW v AS select 1"),
         "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW v AS select 1"
     );
+    // As mysqldump writes a trigger: the account ends inside a comment.
+    assert_eq!(
+        strip_definer("/*!50003 CREATE*/ /*!50017 DEFINER=`rp`@`127.0.0.1`*/ /*!50003 TRIGGER `t`"),
+        "/*!50003 CREATE*/ /*!50017 */ /*!50003 TRIGGER `t`"
+    );
+    assert_eq!(strip_definer("CREATE DEFINER=CURRENT_USER() VIEW v"), "CREATE VIEW v");
     let kept = "CREATE PROCEDURE p() SELECT 'DEFINER=`a`@`%` '";
     assert_eq!(strip_definer(kept), kept);
 }

@@ -69,16 +69,33 @@ pub fn strip_definer(sql: &str) -> String {
 }
 
 /// The length of `` `user`@`host` `` or `CURRENT_USER` at the start of `s`.
+/// What follows may be the end of a comment, with no space before it.
 fn account_end(s: &str) -> usize {
-    let mut quoted = false;
-    for (i, c) in s.char_indices() {
-        if c == '`' {
-            quoted = !quoted;
-        } else if c.is_whitespace() && !quoted {
-            return i;
-        }
+    if let Some(rest) = s.strip_prefix("CURRENT_USER") {
+        return s.len() - rest.strip_prefix("()").unwrap_or(rest).len();
     }
-    s.len()
+    // A name in backticks, where `` `` `` is one backtick, or a bare word.
+    let name = |from: usize| {
+        let mut chars = s[from..].char_indices().peekable();
+        if chars.next_if(|&(_, c)| c == '`').is_none() {
+            return from
+                + s[from..]
+                    .find(|c: char| c.is_whitespace() || c == '@' || c == '*')
+                    .unwrap_or(s.len() - from);
+        }
+        while let Some((i, c)) = chars.next() {
+            if c == '`' && chars.next_if(|&(_, n)| n == '`').is_none() {
+                return from + i + 1;
+            }
+        }
+        s.len()
+    };
+    let user = name(0);
+    if s[user..].starts_with('@') {
+        name(user + 1)
+    } else {
+        user
+    }
 }
 
 /// Whether the account's grants let it see every object of one sort.
@@ -495,4 +512,4 @@ async fn write(pool: &MySqlPool, req: &ExportRequest, out: &mut Output) -> AppRe
 
 #[cfg(test)]
 #[path = "../../../tests/unit/transfer/schema_export/mysql.rs"]
-mod tests;
+pub(crate) mod tests;

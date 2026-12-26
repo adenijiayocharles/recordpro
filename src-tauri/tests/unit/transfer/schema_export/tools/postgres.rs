@@ -162,11 +162,11 @@ async fn live_pg_dump_round_trip() {
     let path = dir.path().join("out.sql");
     let req = ExportRequest { schema: "Rp Exp".into(), contents: Contents::StructureAndData, kinds: ALL.into_iter().filter(|k| *k != ObjectKind::Grants).collect() };
     let mut out = Output::create(path.to_str().unwrap(), false, Default::default(), Box::new(|_| {})).unwrap();
-    export((&dump, &restore), &env, &req, &mut out, &["a note".into()], "SELECT 1;\n").await.unwrap();
+    export((&dump, &restore), &env, &req, &mut out, &["a note".into()], &[r#""Rp Exp".zdefault()"#.into()]).await.unwrap();
     out.finish().unwrap();
     let script = std::fs::read_to_string(&path).unwrap();
     let before = snapshot(&pool).await;
-    assert!(script.contains("-- Not included: a note") && script.ends_with("SELECT 1;\n"), "{script}");
+    assert!(script.contains("-- Not included: a note") && script.ends_with("ALTER ROUTINE \"Rp Exp\".zdefault() SECURITY INVOKER;\n"), "{script}");
     run(&pool, DROP).await;
     let psql = dump.path.with_file_name("psql");
     let loaded = std::process::Command::new(psql)
@@ -184,8 +184,34 @@ async fn live_pg_dump_round_trip() {
     let cancelled = dir.path().join("cancelled.sql");
     let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let mut out = Output::create(cancelled.to_str().unwrap(), false, flag, Box::new(|_| {})).unwrap();
-    assert!(export((&dump, &restore), &env, &req, &mut out, &[], "").await.is_err());
+    assert!(export((&dump, &restore), &env, &req, &mut out, &[], &[]).await.is_err());
     drop(out);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     run(&pool, DROP).await;
+}
+
+/// A build from before psql could be told to refuse commands in a script.
+#[tokio::test]
+async fn a_dump_tool_that_does_not_guard_its_script_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::Builder::new().prefix("rp-export-").tempdir().unwrap();
+    let fake = |name: &str, body: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Tool { path, major: 17, mariadb: false }
+    };
+    let dump = fake("pg_dump", "exit 0");
+    let req = ExportRequest { schema: "s".into(), contents: Contents::Structure, kinds: ALL.into() };
+    for (restore, guarded) in [
+        ("case $1 in --list) ;; *) printf -- '-- old\\n\\nSELECT 1;\\n';; esac", false),
+        ("case $1 in --list) ;; *) printf -- '-- new\\n\\n\\\\restrict k1\\nSELECT 1;\\n\\\\unrestrict k1\\n';; esac", true),
+        ("case $1 in --list) ;; *) printf -- '\\\\restrict k1\\nSELECT 1;\\n';; esac", false),
+    ] {
+        let restore = fake("pg_restore", restore);
+        let path = dir.path().join("out.sql");
+        let mut out = Output::create(path.to_str().unwrap(), true, Default::default(), Box::new(|_| {})).unwrap();
+        let result = export((&dump, &restore), &[], &req, &mut out, &[], &[]).await;
+        assert_eq!(result.is_ok(), guarded, "{result:?}");
+    }
 }
