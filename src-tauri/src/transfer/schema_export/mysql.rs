@@ -550,15 +550,16 @@ async fn other_grants(pool: &MySqlPool, req: &ExportRequest) -> AppResult<String
         })
     };
     let mut wanted: std::collections::BTreeMap<String, Vec<Grant>> = Default::default();
-    // The server may hold the name with its wildcard characters escaped.
+    // The server may hold the name with its wildcard characters escaped. It is
+    // written back as held: unescaped, `_` and `%` would match other databases.
     let escaped = schema.replace('_', "\\_").replace('%', "\\%");
-    let whole = sqlx::query("SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES WHERE TABLE_SCHEMA IN (?, ?)")
+    let whole = sqlx::query("SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE, TABLE_SCHEMA FROM information_schema.SCHEMA_PRIVILEGES WHERE TABLE_SCHEMA IN (?, ?)")
         .bind(schema)
         .bind(&escaped)
         .fetch_all(pool)
         .await?;
     for r in &whole {
-        wanted.entry(format!("{}.*", quote_ident(schema))).or_default().push(grant(r)?);
+        wanted.entry(format!("{}.*", quote_ident(&required(r, 3)?))).or_default().push(grant(r)?);
     }
     if req.wants(ObjectKind::Tables) {
         let columns = "SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE, TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMN_PRIVILEGES \

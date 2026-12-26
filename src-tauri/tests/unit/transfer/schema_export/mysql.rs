@@ -328,3 +328,28 @@ async fn live_mysql_show_routine_among_other_privileges_is_seen() {
     }
     assert!(!notes.contains("routine"), "{notes}");
 }
+
+/// `_` and `%` are wildcards in a grant on a database, so a name that was
+/// escaped must stay escaped.
+#[tokio::test]
+async fn live_mysql_a_database_grant_is_not_widened() {
+    let Some(s) = server() else { return };
+    let pool = pool(&s, &s.user, &s.password).await;
+    for sql in ["DROP DATABASE IF EXISTS rp_wild", "DROP USER IF EXISTS rp_exact@'%', rp_loose@'%'", "CREATE DATABASE rp_wild",
+        "CREATE USER rp_exact@'%' IDENTIFIED BY 'x', rp_loose@'%' IDENTIFIED BY 'x'",
+        "GRANT SELECT ON `rp\\_wild`.* TO rp_exact@'%'", "GRANT INSERT ON `rp_wild`.* TO rp_loose@'%'"] {
+        run(&pool, sql).await;
+    }
+    let request = ExportRequest {
+        schema: "rp_wild".into(),
+        contents: Contents::Structure,
+        kinds: [ObjectKind::Grants].into(),
+        engine: Default::default(),
+    };
+    let script = other_grants(&pool, &request).await.unwrap();
+    for sql in ["DROP DATABASE rp_wild", "DROP USER rp_exact@'%', rp_loose@'%'"] {
+        run(&pool, sql).await;
+    }
+    assert!(script.contains("GRANT SELECT ON `rp\\_wild`.* TO 'rp_exact'@'%';"), "{script}");
+    assert!(script.contains("GRANT INSERT ON `rp_wild`.* TO 'rp_loose'@'%';"), "{script}");
+}
