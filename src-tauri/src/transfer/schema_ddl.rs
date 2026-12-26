@@ -29,7 +29,7 @@ pub async fn schema_ddl(db: &Db, schema: &str) -> AppResult<String> {
             Db::Postgres(pool) => {
                 let p = crate::db::detail::postgres::table_ddl_parts(pool, schema, &t.name, options)
                     .await?;
-                (p.create, p.foreign_keys, p.rest)
+                (p.create + &p.indexes, p.foreign_keys, p.rest)
             }
             _ => (
                 db.table_ddl(schema, &t.name, options).await?,

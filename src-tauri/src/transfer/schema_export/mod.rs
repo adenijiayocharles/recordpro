@@ -2,6 +2,8 @@
 
 pub mod output;
 pub mod data;
+pub mod order;
+pub mod postgres;
 pub mod sqlite;
 
 use std::collections::BTreeSet;

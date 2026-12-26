@@ -99,6 +99,12 @@ pub struct DdlOptions {
     /// created in any order. PostgreSQL only: MySQL and SQLite write them inside CREATE TABLE.
     #[serde(default)]
     pub fk_last: bool,
+    /// PostgreSQL: keep `nextval(…)` defaults rather than writing `serial`, when the sequences are written too.
+    #[serde(default)]
+    pub keep_sequences: bool,
+    /// PostgreSQL: create a materialized view without filling it, for a script that fills it after the data.
+    #[serde(default)]
+    pub no_data: bool,
 }
 
 impl Default for DdlOptions {
@@ -109,6 +115,8 @@ impl Default for DdlOptions {
             qualify: true,
             grants: false,
             fk_last: false,
+            keep_sequences: false,
+            no_data: false,
         }
     }
 }

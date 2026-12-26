@@ -1,0 +1,200 @@
+use std::collections::BTreeSet;
+
+use sqlx::postgres::PgPool;
+use sqlx::{AssertSqlSafe, Row};
+
+use super::*;
+use crate::connection::config::{ConnectionConfig, Driver};
+use crate::transfer::schema_export::Contents;
+
+async fn pool() -> Option<PgPool> {
+    let var = |k: &str| std::env::var(format!("RECORDPRO_TEST_PG_{k}")).ok();
+    let host = var("HOST")?;
+    let mut c = ConnectionConfig::sqlite("x".into(), "x".into(), String::new());
+    c.driver = Driver::Postgres;
+    c.file = None;
+    c.host = host;
+    c.port = var("PORT")?.parse().unwrap();
+    c.user = var("USER")?;
+    c.database = var("DB")?;
+    Some(crate::db::drivers::postgres::connect(&c, Some(&var("PASSWORD")?), None).await.unwrap())
+}
+
+async fn run(pool: &PgPool, sql: &str) {
+    sqlx::raw_sql(AssertSqlSafe(sql.to_string())).execute(pool).await.unwrap_or_else(|e| panic!("{e}\n{sql}"));
+}
+
+async fn lines(pool: &PgPool, sql: &str) -> Vec<String> {
+    sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
+        .fetch_all(pool)
+        .await
+        .unwrap_or_else(|e| panic!("{e}\n{sql}"))
+        .iter()
+        .map(|r| r.try_get_unchecked::<String, _>(0).unwrap())
+        .collect()
+}
+
+async fn script(pool: &PgPool, schema: &str, contents: Contents, kinds: &[ObjectKind]) -> String {
+    let dir = tempfile::Builder::new().prefix("rp-export-").tempdir().unwrap();
+    let path = dir.path().join("out.sql");
+    let mut out = Output::create(path.to_str().unwrap(), false, Default::default(), Box::new(|_| {})).unwrap();
+    let req = ExportRequest { schema: schema.into(), contents, kinds: kinds.iter().copied().collect::<BTreeSet<_>>() };
+    export(pool, &req, &mut out).await.unwrap();
+    out.finish().unwrap();
+    std::fs::read_to_string(path).unwrap()
+}
+
+const ALL: [ObjectKind; 7] = [
+    ObjectKind::Tables,
+    ObjectKind::Views,
+    ObjectKind::MaterializedViews,
+    ObjectKind::Functions,
+    ObjectKind::Triggers,
+    ObjectKind::Types,
+    ObjectKind::Sequences,
+];
+
+/// Names are chosen so that writing objects alphabetically would fail.
+const SETUP: &str = r#"
+CREATE SCHEMA "Rp Exp";
+SET search_path = "Rp Exp";
+CREATE TYPE mood AS ENUM ('sad', 'it''s ok');
+CREATE DOMAIN posint AS integer CHECK (VALUE > 0);
+CREATE TYPE pair AS (a integer, b mood);
+CREATE SEQUENCE ticket INCREMENT BY 5 START WITH 100;
+CREATE FUNCTION zdefault() RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT 'made; by default' $$;
+CREATE FUNCTION is_short(t text) RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN length(t) < 100; END $$;
+CREATE TABLE b_owner (id serial PRIMARY KEY, pet integer);
+CREATE TABLE "a Pet" (
+    id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    owner integer REFERENCES b_owner (id),
+    "select" text DEFAULT zdefault() CHECK (is_short("select")),
+    m mood, p pair, n posint, tags text[], doc jsonb, raw bytea, big numeric, f double precision,
+    d date, at timestamptz, span interval, t text,
+    twice integer GENERATED ALWAYS AS (n * 2) STORED,
+    ticket integer DEFAULT nextval('ticket')
+);
+ALTER TABLE b_owner ADD FOREIGN KEY (pet) REFERENCES "a Pet" (id);
+CREATE INDEX pet_owner ON "a Pet" (owner);
+COMMENT ON TABLE "a Pet" IS 'pets''s table';
+COMMENT ON FUNCTION is_short(text) IS 'short?';
+CREATE FUNCTION a_first_pet() RETURNS "a Pet" LANGUAGE sql STABLE AS $$ SELECT * FROM "Rp Exp"."a Pet" LIMIT 1 $$;
+CREATE VIEW m_names AS SELECT "select" FROM "a Pet";
+CREATE VIEW b_top AS SELECT * FROM m_names;
+CREATE MATERIALIZED VIEW a_counts AS SELECT count(*) AS n FROM b_top;
+CREATE INDEX counts_n ON a_counts (n);
+CREATE TABLE log (note text);
+CREATE FUNCTION note() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO "Rp Exp".log VALUES ('added'); RETURN NEW; END $$;
+CREATE TRIGGER noted AFTER INSERT ON "a Pet" FOR EACH ROW EXECUTE FUNCTION note();
+CREATE PROCEDURE tidy() LANGUAGE sql AS $$ DELETE FROM "Rp Exp".log WHERE false $$;
+INSERT INTO b_owner DEFAULT VALUES;
+INSERT INTO b_owner DEFAULT VALUES;
+INSERT INTO "a Pet" (owner, m, p, n, tags, doc, raw, big, f, d, at, span, t)
+VALUES (1, 'it''s ok', ROW(1, 'sad'), 4, ARRAY['a,b', 'c"d', NULL], '{"k": "v\\n"}', '\x00ff'::bytea,
+        1234567890123456789012345678901234567890.5, 'NaN', '0044-03-15 BC', '2026-01-02 03:04:05.000006+05:30', '1 year 2 mons 3 days', E'a''b\\c\nd'),
+       (2, NULL, NULL, NULL, '{}', NULL, '', -0.0, '-Infinity', NULL, NULL, NULL, '');
+UPDATE b_owner SET pet = 1 WHERE id = 1;
+REFRESH MATERIALIZED VIEW a_counts;
+SELECT nextval('ticket');
+RESET search_path;
+"#;
+
+const DUMPS: [&str; 4] = [
+    r#"SELECT t::text FROM "Rp Exp"."a Pet" t ORDER BY id"#,
+    r#"SELECT t::text FROM "Rp Exp".b_owner t ORDER BY id"#,
+    r#"SELECT t::text FROM "Rp Exp".log t"#,
+    r#"SELECT t::text FROM "Rp Exp".a_counts t"#,
+];
+
+const OBJECTS: [&str; 4] = [
+    r#"SELECT relkind::text || ' ' || relname FROM pg_class WHERE relnamespace = '"Rp Exp"'::regnamespace ORDER BY 1"#,
+    r#"SELECT proname || '(' || pg_get_function_identity_arguments(oid) || ') ' || coalesce(obj_description(oid, 'pg_proc'), '') FROM pg_proc WHERE pronamespace = '"Rp Exp"'::regnamespace ORDER BY 1"#,
+    r#"SELECT typtype::text || ' ' || typname FROM pg_type WHERE typnamespace = '"Rp Exp"'::regnamespace ORDER BY 1"#,
+    r#"SELECT conrelid::regclass::text || ' ' || pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace = '"Rp Exp"'::regnamespace ORDER BY 1"#,
+];
+
+/// What the sequences will hand out next.
+const NEXT: [&str; 3] = [
+    r#"SELECT nextval('"Rp Exp".ticket')::text"#,
+    r#"SELECT nextval(pg_get_serial_sequence('"Rp Exp".b_owner', 'id'))::text"#,
+    r#"SELECT nextval(pg_get_serial_sequence('"Rp Exp"."a Pet"', 'id'))::text"#,
+];
+
+const DROP: &str = r#"DROP SCHEMA IF EXISTS "Rp Exp" CASCADE"#;
+
+async fn snapshot(pool: &PgPool) -> Vec<Vec<String>> {
+    let mut all = Vec::new();
+    for sql in DUMPS.iter().chain(&OBJECTS).chain(&NEXT) {
+        all.push(lines(pool, sql).await);
+    }
+    all
+}
+
+#[tokio::test]
+async fn live_postgres_round_trip() {
+    let Some(pool) = pool().await else { return };
+    run(&pool, DROP).await;
+    run(&pool, SETUP).await;
+    let script = script(&pool, "Rp Exp", Contents::StructureAndData, &ALL).await;
+    let before = snapshot(&pool).await;
+    run(&pool, DROP).await;
+    run(&pool, &script).await;
+    let after = snapshot(&pool).await;
+    for (i, (a, b)) in after.iter().zip(&before).enumerate() {
+        assert_eq!(a, b, "comparison {i}\n{script}");
+    }
+    run(&pool, DROP).await;
+}
+
+#[tokio::test]
+async fn live_postgres_lists_what_it_leaves_out() {
+    let Some(pool) = pool().await else { return };
+    run(&pool, "DROP SCHEMA IF EXISTS rp_left CASCADE; DROP SCHEMA IF EXISTS rp_other CASCADE").await;
+    run(&pool, "CREATE SCHEMA rp_other; CREATE TABLE rp_other.far (id int PRIMARY KEY); CREATE SCHEMA rp_left; \
+        CREATE TABLE rp_left.near (id int REFERENCES rp_other.far (id)); \
+        CREATE AGGREGATE rp_left.total (int4) (sfunc = int4pl, stype = int4); \
+        CREATE TABLE rp_left.split (id int) PARTITION BY RANGE (id); \
+        CREATE TABLE rp_left.guarded (id int); CREATE POLICY mine ON rp_left.guarded USING (true)").await;
+    let found = unsupported(&pool, "rp_left").await.unwrap().join("\n");
+    let script = script(&pool, "rp_left", Contents::StructureAndData, &ALL).await;
+    let header: String = script.lines().filter(|l| l.starts_with("-- Not included")).collect::<Vec<_>>().join("\n");
+    for name in ["total", "split", "guarded", "rp_other.far"] {
+        assert!(found.contains(name), "{name} missing from {found}");
+        assert!(header.contains(name), "{name} missing from {header}");
+    }
+    run(&pool, "DROP SCHEMA rp_left CASCADE; DROP SCHEMA rp_other CASCADE").await;
+}
+
+#[tokio::test]
+async fn live_postgres_data_only_and_grants() {
+    let Some(pool) = pool().await else { return };
+    run(&pool, DROP).await;
+    run(&pool, "DO $$ BEGIN CREATE ROLE rp_reader; EXCEPTION WHEN duplicate_object THEN NULL; END $$").await;
+    run(&pool, SETUP).await;
+    run(&pool, r#"GRANT USAGE ON SCHEMA "Rp Exp" TO rp_reader; GRANT SELECT ON "Rp Exp".b_owner TO rp_reader; REVOKE ALL ON FUNCTION "Rp Exp".zdefault() FROM PUBLIC"#).await;
+    let mut kinds = ALL.to_vec();
+    kinds.push(ObjectKind::Grants);
+    let structure = script(&pool, "Rp Exp", Contents::Structure, &kinds).await;
+    assert!(!structure.contains("INSERT INTO \"Rp Exp\".b_owner"), "{structure}");
+    let data = script(&pool, "Rp Exp", Contents::Data, &ALL).await;
+    assert!(!data.contains("CREATE "), "{data}");
+    const RIGHTS: &str = r#"SELECT coalesce(nspacl::text, '') FROM pg_namespace WHERE nspname = 'Rp Exp' UNION ALL SELECT coalesce(relacl::text, '') FROM pg_class WHERE oid = '"Rp Exp".b_owner'::regclass UNION ALL SELECT coalesce(proacl::text, '') FROM pg_proc WHERE oid = '"Rp Exp".zdefault()'::regprocedure"#;
+    let before = snapshot(&pool).await;
+    let rights = lines(&pool, RIGHTS).await;
+    // Structure first, then the data on its own.
+    run(&pool, DROP).await;
+    run(&pool, &structure).await;
+    // The two keys point at each other, so no order of rows satisfies both.
+    assert!(data.contains("-- Warning: some foreign keys form a loop"), "{data}");
+    run(&pool, r#"ALTER TABLE "Rp Exp".b_owner DROP CONSTRAINT b_owner_pet_fkey; ALTER TABLE "Rp Exp"."a Pet" DROP CONSTRAINT "a Pet_owner_fkey""#).await;
+    run(&pool, &data).await;
+    run(&pool, r#"ALTER TABLE "Rp Exp".b_owner ADD CONSTRAINT b_owner_pet_fkey FOREIGN KEY (pet) REFERENCES "Rp Exp"."a Pet" (id); ALTER TABLE "Rp Exp"."a Pet" ADD CONSTRAINT "a Pet_owner_fkey" FOREIGN KEY (owner) REFERENCES "Rp Exp".b_owner (id)"#).await;
+    // The trigger was already there, so it logged the rows as they were added.
+    run(&pool, r#"DELETE FROM "Rp Exp".log; INSERT INTO "Rp Exp".log VALUES ('added'), ('added')"#).await;
+    assert_eq!(lines(&pool, RIGHTS).await, rights, "{structure}");
+    let after = snapshot(&pool).await;
+    for (i, (a, b)) in after.iter().zip(&before).enumerate() {
+        assert_eq!(a, b, "comparison {i}\n{data}");
+    }
+    run(&pool, DROP).await;
+}

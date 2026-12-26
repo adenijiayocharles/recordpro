@@ -355,13 +355,15 @@ pub async fn table_ddl(
     options: DdlOptions,
 ) -> AppResult<String> {
     let parts = table_ddl_parts(pool, schema, table, options).await?;
-    Ok([parts.create, parts.foreign_keys, parts.rest].concat())
+    Ok([parts.create, parts.indexes, parts.foreign_keys, parts.rest].concat())
 }
 
 /// A table's DDL in pieces, so a whole schema can put every foreign key after every table.
 pub struct DdlParts {
-    /// The table or view, and its indexes.
+    /// The table or view.
     pub create: String,
+    /// A table's indexes that no constraint made.
+    pub indexes: String,
     /// Only with `fk_last`.
     pub foreign_keys: String,
     /// Comments and grants.
@@ -392,8 +394,13 @@ pub async fn table_ddl_parts(
         } else {
             "VIEW"
         };
+        let unfilled = if options.no_data && rel.relkind == "m" {
+            "\nWITH NO DATA"
+        } else {
+            ""
+        };
         let mut out = format!(
-            "CREATE {what} {name} AS\n{};\n",
+            "CREATE {what} {name} AS\n{}{unfilled};\n",
             def.trim().trim_end_matches(';')
         );
         if options.comments {
@@ -404,6 +411,7 @@ pub async fn table_ddl_parts(
         }
         return Ok(DdlParts {
             create: out,
+            indexes: String::new(),
             foreign_keys: String::new(),
             rest: String::new(),
         });
@@ -412,7 +420,11 @@ pub async fn table_ddl_parts(
     let detail = table_detail(pool, schema, table).await?;
     let mut lines: Vec<String> = Vec::new();
     for c in &detail.columns {
-        let (data_type, default) = serial_form(&c.data_type, &c.default);
+        let (data_type, default) = if options.keep_sequences {
+            (c.data_type.clone(), c.default.clone())
+        } else {
+            serial_form(&c.data_type, &c.default)
+        };
         let mut l = format!("    {} {}", qi(&c.name), data_type);
         match c.generated.as_deref() {
             Some("identity") => {
@@ -456,7 +468,7 @@ pub async fn table_ddl_parts(
     }
     // Primary key, unique, foreign key, then check: the order pg_dump uses.
     let cons = sqlx::query(
-        "SELECT conname::text, pg_get_constraintdef(oid, true), contype::text FROM pg_constraint WHERE conrelid = $1 AND contype IN ('p', 'u', 'f', 'c') \
+        "SELECT conname::text, pg_get_constraintdef(oid, true), contype::text FROM pg_constraint WHERE conrelid = $1 AND contype IN ('p', 'u', 'f', 'c', 'x') \
          ORDER BY CASE contype WHEN 'p' THEN 1 WHEN 'u' THEN 2 WHEN 'f' THEN 3 ELSE 4 END, conname",
     )
     .bind(rel.oid)
@@ -475,6 +487,7 @@ pub async fn table_ddl_parts(
     }
     let mut out = format!("CREATE TABLE {name} (\n{}\n);\n", lines.join(",\n"));
 
+    let mut indexes = String::new();
     if options.indexes {
         let rows = sqlx::query(
             "SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid \
@@ -485,7 +498,7 @@ pub async fn table_ddl_parts(
         .fetch_all(pool)
         .await?;
         if !rows.is_empty() {
-            out.push('\n');
+            indexes.push('\n');
         }
         for r in rows {
             let mut def: String = r.try_get(0)?;
@@ -496,8 +509,8 @@ pub async fn table_ddl_parts(
                     1,
                 );
             }
-            out.push_str(&def);
-            out.push_str(";\n");
+            indexes.push_str(&def);
+            indexes.push_str(";\n");
         }
     }
     let mut foreign_keys = String::new();
@@ -519,6 +532,7 @@ pub async fn table_ddl_parts(
     }
     Ok(DdlParts {
         create: out,
+        indexes,
         foreign_keys,
         rest,
     })
@@ -600,10 +614,10 @@ async fn comments(pool: &PgPool, rel: &Rel, name: &str, out: &mut String) -> App
     if let Some(c) = table_comment {
         out.push_str(&format!(
             "COMMENT ON {} {name} IS {};\n",
-            if rel.kind == TableKind::View {
-                "VIEW"
-            } else {
-                "TABLE"
+            match rel.relkind.as_str() {
+                "m" => "MATERIALIZED VIEW",
+                "v" => "VIEW",
+                _ => "TABLE",
             },
             literal(&c)
         ));
