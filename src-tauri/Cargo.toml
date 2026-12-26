@@ -27,6 +27,8 @@ sqlx = { version = "0.9.1", default-features = false, features = ["mysql", "mysq
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "sync", "macros", "process", "time", "net", "io-util"] }
 thiserror = "2.0.21"
 tauri-plugin-dialog = "2.9.0"
+# Only for `sqlite3_complete`; the version must match the one sqlx builds.
+libsqlite3-sys = { version = "0.40", default-features = false }
 uuid = { version = "1.29.3", features = ["v4"] }
 futures-util = "0.3.34"
 keyring = "4.2.0"

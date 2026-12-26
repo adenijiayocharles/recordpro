@@ -5,7 +5,7 @@ use sqlx::sqlite::{SqliteConnection, SqlitePool};
 use sqlx::{AssertSqlSafe, Row};
 
 use crate::db::drivers::sqlite::quote_ident;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::transfer::schema_export::data::Inserts;
 use crate::transfer::schema_export::output::Output;
 use crate::transfer::schema_export::{ExportRequest, ObjectKind};
@@ -67,6 +67,9 @@ async fn write(conn: &mut SqliteConnection, req: &ExportRequest, out: &mut Outpu
             })
         })
         .collect::<AppResult<_>>()?;
+    if req.structure() {
+        objects.iter().try_for_each(check_definition)?;
+    }
     let skipped = |name: &str| special.iter().any(|(n, _)| n == name);
     let of = |kind: &'static str| {
         objects
@@ -127,7 +130,41 @@ async fn write(conn: &mut SqliteConnection, req: &ExportRequest, out: &mut Outpu
 }
 
 fn statement(sql: &str) -> String {
-    format!("{};\n", sql.trim_end().trim_end_matches(';'))
+    // On its own line, so a trailing `--` comment cannot swallow the `;`.
+    format!("{}\n;\n", sql.trim_end().trim_end_matches(';'))
+}
+
+/// Whether SQLite would call `sql` a finished statement. It knows strings,
+/// comments and trigger bodies.
+fn is_complete(sql: &str) -> bool {
+    let Ok(text) = std::ffi::CString::new(sql) else {
+        return false;
+    };
+    // SAFETY: the string is NUL terminated and only read during the call.
+    unsafe { libsqlite3_sys::sqlite3_complete(text.as_ptr()) != 0 }
+}
+
+/// A file's stored definitions can be edited by hand, and the script runs them
+/// on another server, so each must be exactly one statement of its own kind.
+fn check_definition(o: &Object) -> AppResult<()> {
+    let start = o.sql.trim_start().to_ascii_uppercase();
+    let expected: &[&str] = match o.kind.as_str() {
+        "table" => &["CREATE TABLE", "CREATE VIRTUAL TABLE"],
+        "index" => &["CREATE INDEX", "CREATE UNIQUE INDEX"],
+        "view" => &["CREATE VIEW"],
+        _ => &["CREATE TRIGGER"],
+    };
+    let body = o.sql.trim_end().trim_end_matches(';');
+    let ends_early = body
+        .match_indices(';')
+        .any(|(i, _)| is_complete(&body[..=i]));
+    if !expected.iter().any(|e| start.starts_with(e)) || ends_early || !is_complete(&format!("{body}\n;")) {
+        return Err(AppError::Invalid(format!(
+            "The stored definition of {} {} is not a single CREATE statement, so it was not exported. The database file may have been altered.",
+            o.kind, o.name
+        )));
+    }
+    Ok(())
 }
 
 async fn rows_of(conn: &mut SqliteConnection, table: &str, out: &mut Output) -> AppResult<()> {

@@ -90,3 +90,26 @@ async fn sqlite_virtual_tables_are_named_as_left_out() {
     let to = memory().await;
     run(&to, &script).await;
 }
+
+/// A file's stored definitions can be edited by hand, and whatever is in them
+/// would run on the server the script is loaded into.
+#[tokio::test]
+async fn a_tampered_definition_is_refused() {
+    for (kind, name, sql) in [
+        ("table", "t", "CREATE TABLE t (a); DROP TABLE users"),
+        ("table", "t", "CREATE TABLE t (a) /*"),
+        ("table", "t", "DROP TABLE users"),
+        ("trigger", "g", "CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END; DROP TABLE users; SELECT CASE WHEN 1 THEN 1 END"),
+    ] {
+        let from = memory().await;
+        run(&from, "CREATE TABLE t (a); CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT ';'; SELECT 2; END").await;
+        run(&from, "PRAGMA writable_schema = ON").await;
+        sqlx::query("UPDATE sqlite_master SET sql = ?1 WHERE type = ?2 AND name = ?3").bind(sql).bind(kind).bind(name).execute(&from).await.unwrap();
+        let dir = tempfile::Builder::new().prefix("rp-export-").tempdir().unwrap();
+        let path = dir.path().join("out.sql");
+        let mut out = Output::create(path.to_str().unwrap(), false, Default::default(), Box::new(|_| {})).unwrap();
+        let req = ExportRequest { schema: "main".into(), contents: Contents::Structure, kinds: ALL.into_iter().collect() };
+        let err = export(&from, &req, &mut out).await.expect_err(sql).to_string();
+        assert!(err.contains(name), "{err}");
+    }
+}
