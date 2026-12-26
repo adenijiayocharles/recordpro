@@ -337,3 +337,55 @@ fn a_version_number_stuck_to_a_word_does_not_hide_it() {
         assert!(asks(sql)[1], "{sql}");
     }
 }
+
+#[test]
+fn dropping_a_column_and_merge_deletes_ask() {
+    for sql in [
+        "ALTER TABLE t DROP COLUMN a",
+        "ALTER TABLE t DROP a",
+        "alter table s.t add b int, drop column if exists a",
+        "ALTER TABLE t DROP IF EXISTS a",
+        "ALTER TABLE t DROP \"constraint\"",
+        "ALTER TABLE t DROP PARTITION p0",
+        "MERGE INTO t USING s ON s.id = t.id WHEN MATCHED THEN DELETE",
+        "WITH x AS (SELECT 1) MERGE INTO t USING x ON true WHEN MATCHED AND t.a > 1 THEN DELETE",
+    ] {
+        assert!(destructive_reason(Driver::Postgres, sql).is_some(), "{sql}");
+    }
+    for sql in [
+        "ALTER TABLE t DROP CONSTRAINT c",
+        "ALTER TABLE t ALTER COLUMN a DROP DEFAULT",
+        "ALTER TABLE t ALTER a DROP NOT NULL",
+        "ALTER TABLE t ALTER a DROP IDENTITY IF EXISTS",
+        "ALTER TABLE t ALTER a DROP EXPRESSION",
+        "ALTER TABLE t DROP INDEX i, DROP FOREIGN KEY f, DROP PRIMARY KEY, DROP KEY k, DROP CHECK c",
+        "MERGE INTO t USING s ON s.id = t.id WHEN MATCHED THEN UPDATE SET a = s.a",
+        "SELECT CASE WHEN x THEN delete ELSE 1 END FROM t",
+    ] {
+        assert_eq!(destructive_reason(Driver::Postgres, sql), None, "{sql}");
+    }
+}
+
+#[test]
+fn a_where_that_is_always_true_does_not_count() {
+    for sql in [
+        "DELETE FROM t WHERE true",
+        "DELETE FROM t WHERE 1",
+        "delete from t where 1=1",
+        "UPDATE t SET a = 1 WHERE (1 = 1)",
+        "DELETE FROM t WHERE TRUE RETURNING *",
+        "WITH g AS (DELETE FROM t WHERE 1=1) SELECT 1",
+    ] {
+        assert_eq!(asks(sql), [true; 3], "{sql}");
+    }
+    for sql in [
+        "DELETE FROM t WHERE 1=1 AND id = 2",
+        "DELETE FROM t WHERE 1=0",
+        "DELETE FROM t WHERE 0",
+        "DELETE FROM t WHERE done",
+        "DELETE FROM t WHERE true = done",
+        "DELETE FROM t WHERE (1=1) AND id = 2",
+    ] {
+        assert_eq!(asks(sql), [false; 3], "{sql}");
+    }
+}
