@@ -21,9 +21,9 @@ export const initialKinds = (info: ExportInfo): Set<ExportKind> => new Set(info.
 export const enabledKinds = (info: ExportInfo, contents: ExportContents): Set<ExportKind> =>
   new Set(info.kinds.map((k) => k.kind).filter((kind) => contents !== "data" || WITH_DATA.includes(kind)));
 
-/** One sentence for each ticked kind that uses a kind left out. */
-export const missingNeeds = (info: ExportInfo, chosen: Set<ExportKind>): string[] =>
-  info.needs
+/** One sentence for each ticked kind that uses a kind left out. Data only creates nothing, so it has none. */
+export const missingNeeds = (info: ExportInfo, chosen: Set<ExportKind>, contents: ExportContents): string[] =>
+  (contents === "data" ? [] : info.needs)
     .filter(([user, used]) => chosen.has(user) && !chosen.has(used))
     .map(([user, used]) => `${KIND_LABELS[user]} use ${KIND_LABELS[used].toLowerCase()}, which are not ticked.`);
 

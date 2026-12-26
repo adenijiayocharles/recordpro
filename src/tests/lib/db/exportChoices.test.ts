@@ -22,8 +22,10 @@ describe("export choices", () => {
     expect([...enabledKinds(info, "structure")]).toEqual(["tables", "views", "sequences", "grants"]);
   });
   it("says which ticked kind uses an unticked one", () => {
-    expect(missingNeeds(info, new Set(["views"]))).toEqual(["Views use tables, which are not ticked."]);
-    expect(missingNeeds(info, new Set(["views", "tables"]))).toEqual([]);
-    expect(missingNeeds(info, new Set(["tables"]))).toEqual([]);
+    expect(missingNeeds(info, new Set(["views"]), "structure")).toEqual(["Views use tables, which are not ticked."]);
+    expect(missingNeeds(info, new Set(["views", "tables"]), "structure")).toEqual([]);
+    expect(missingNeeds(info, new Set(["tables"]), "structure")).toEqual([]);
+    // Data only creates nothing, so nothing can be missing what it uses.
+    expect(missingNeeds(info, new Set(["views"]), "data")).toEqual([]);
   });
 });

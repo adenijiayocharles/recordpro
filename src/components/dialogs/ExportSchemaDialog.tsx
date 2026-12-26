@@ -5,6 +5,7 @@ import { Button } from "@/components/common/ui";
 import { api, errorMessage, type ExportContents, type ExportEngine, type ExportKind, type ExportProgress } from "@/lib/api";
 import { enabledKinds, formatBytes, initialKinds, KIND_LABELS, missingNeeds } from "@/lib/db/exportChoices";
 import { useLoad } from "@/lib/hooks/useLoad";
+import { useSettled } from "@/lib/hooks/useSettled";
 import type { Conn } from "@/lib/types";
 
 const CONTENTS: [ExportContents, string][] = [
@@ -41,7 +42,10 @@ export function ExportSchemaDialog({ conn, schema, onClose }: { conn: Conn; sche
 
   // Only the structure is short enough to be worth reading first.
   const previewing = contents === "structure" && ready;
-  const preview = useLoad(() => (previewing ? api.schemaPreview(conn.id, request) : Promise.resolve("")), `${conn.id}|${schema}|${previewing}|${request.kinds.join(",")}`);
+  // Each preview reads the whole schema again, so it waits for the ticks to settle.
+  const wanted = `${conn.id}|${schema}|${previewing}|${request.kinds.join(",")}`;
+  const settled = useSettled(wanted, 300);
+  const preview = useLoad(() => (previewing && settled === wanted ? api.schemaPreview(conn.id, request) : Promise.resolve("")), settled);
 
   const toggle = (kind: ExportKind) => {
     const next = new Set(ticked);
@@ -111,7 +115,7 @@ export function ExportSchemaDialog({ conn, schema, onClose }: { conn: Conn; sche
                 ))}
               </div>
             </fieldset>
-            {missingNeeds(info, chosen).map((warning) => (
+            {missingNeeds(info, chosen, contents).map((warning) => (
               <div key={warning} className="field-note field-error">
                 {warning}
               </div>
@@ -152,8 +156,8 @@ export function ExportSchemaDialog({ conn, schema, onClose }: { conn: Conn; sche
             <div className="field-note">{preview.error}</div>
           ) : (
             <label className="field">
-              Script
-              <textarea className="mono" rows={12} readOnly spellCheck={false} value={preview.loading ? "Reading the schema…" : (preview.data ?? "")} />
+              {engine === "tool" ? "Script (preview from the built-in exporter)" : "Script"}
+              <textarea className="mono" rows={12} readOnly spellCheck={false} value={preview.loading || settled !== wanted ? "Reading the schema…" : (preview.data ?? "")} />
             </label>
           ))}
         {busy && (

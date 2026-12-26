@@ -127,4 +127,24 @@ describe("ExportSchemaDialog", () => {
     await userEvent.click(saveButton());
     expect(mocks.schemaExport.mock.calls[0][2].engine).toBe("built_in");
   });
+  it("says the preview is the built-in exporter's when a tool will write the file", async () => {
+    mocks.schemaExportInfo.mockResolvedValue(ready);
+    await open();
+    await userEvent.click(screen.getByRole("radio", { name: "Structure only" }));
+    expect(await screen.findByLabelText("Script (preview from the built-in exporter)")).toBeTruthy();
+    await userEvent.click(screen.getByRole("radio", { name: "Built-in exporter" }));
+    expect(screen.getByLabelText("Script")).toBeTruthy();
+  });
+  it("waits for the ticks to settle before reading the schema again for the preview", async () => {
+    await open();
+    await userEvent.click(screen.getByRole("radio", { name: "Structure only" }));
+    await screen.findByDisplayValue(/CREATE TABLE a/);
+    mocks.schemaPreview.mockClear();
+    await userEvent.click(box("Views"));
+    await userEvent.click(box("Views"));
+    await userEvent.click(box("Views"));
+    await waitFor(() => expect(mocks.schemaPreview).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 450));
+    expect(mocks.schemaPreview).toHaveBeenCalledTimes(1);
+  });
 });

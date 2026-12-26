@@ -366,7 +366,7 @@ async fn identity_options(pool: &PgPool, table: sqlx::postgres::types::Oid, colu
     let row = sqlx::query(
         "SELECT s.seqincrement, s.seqmin, s.seqmax, s.seqstart, s.seqcache, s.seqcycle, a.atttypid::int8 \
          FROM pg_catalog.pg_attribute a \
-         JOIN pg_catalog.pg_depend d ON d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.refobjid = a.attrelid \
+         JOIN pg_catalog.pg_depend d ON d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid AND d.refobjid = a.attrelid \
              AND d.refobjsubid = a.attnum AND d.deptype = 'i' \
          JOIN pg_catalog.pg_sequence s ON s.seqrelid = d.objid \
          WHERE a.attrelid = $1 AND a.attname = $2",
