@@ -325,3 +325,15 @@ fn nothing_inside_a_conditional_comment_can_hide_what_follows_it() {
 fn a_carriage_return_ends_a_postgres_line_comment() {
     assert!(asks("SELECT 1; -- note\rDELETE FROM t")[0]);
 }
+
+#[test]
+fn a_version_number_stuck_to_a_word_does_not_hide_it() {
+    for sql in [
+        "/*!50000DROP TABLE t */",
+        "/*!50000DELETE FROM t */",
+        "/*M!100000TRUNCATE t */",
+        "/*!UPDATE t SET a = 1 */",
+    ] {
+        assert!(asks(sql)[1], "{sql}");
+    }
+}

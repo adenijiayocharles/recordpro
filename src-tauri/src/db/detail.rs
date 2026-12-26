@@ -352,6 +352,8 @@ pub fn destructive_reason(driver: Driver, sql: &str) -> Option<&'static str> {
         && (sql.contains("/*!") || sql.contains("/*M!"))
         && sql
             .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            // A version number may be stuck to the word: `/*!50000DROP`.
+            .map(|w| w.trim_start_matches(|c: char| c.is_ascii_digit()))
             .any(|w| CHANGING.iter().any(|v| w.eq_ignore_ascii_case(v)))
     {
         return Some("A /*! */ comment hides what this statement will change or remove.");
