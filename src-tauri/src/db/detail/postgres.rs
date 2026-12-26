@@ -17,12 +17,12 @@ use crate::error::{AppError, AppResult};
 /// the dialog adds `[]` itself.
 pub async fn custom_types(pool: &PgPool) -> AppResult<Vec<String>> {
     let rows = sqlx::query(
-        "SELECT CASE WHEN n.nspname = 'public' THEN t.typname::text ELSE n.nspname || '.' || t.typname END \
+        "SELECT CASE WHEN n.nspname = 'public' THEN t.typname::text ELSE n.nspname::text || '.' || t.typname::text END \
          FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace \
          WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') \
-           AND n.nspname NOT LIKE 'pg\\_temp\\_%' AND n.nspname NOT LIKE 'pg\\_toast\\_temp\\_%' \
+           AND n.nspname::text NOT LIKE 'pg\\_temp\\_%' AND n.nspname::text NOT LIKE 'pg\\_toast\\_temp\\_%' \
            AND t.typtype IN ('b', 'd', 'e') AND t.typcategory <> 'A' \
-           AND t.typname ~ '^[a-z_][a-z0-9_]*$' AND n.nspname ~ '^[a-z_][a-z0-9_]*$' \
+           AND t.typname::text ~ '^[a-z_][a-z0-9_]*$' AND n.nspname::text ~ '^[a-z_][a-z0-9_]*$' \
          ORDER BY 1 LIMIT 500",
     )
     .fetch_all(pool)
@@ -166,10 +166,10 @@ fn action(code: &str) -> String {
 }
 
 const FK_SELECT: &str = "SELECT con.conname::text, ns.nspname::text, cl.relname::text, \
-    (SELECT array_agg(att.attname::text ORDER BY k.ord) FROM unnest(con.conkey) WITH ORDINALITY k(attnum, ord) \
+    (SELECT pg_catalog.array_agg(att.attname::text ORDER BY k.ord) FROM pg_catalog.unnest(con.conkey) WITH ORDINALITY k(attnum, ord) \
        JOIN pg_attribute att ON att.attrelid = con.conrelid AND att.attnum = k.attnum), \
     rns.nspname::text, rcl.relname::text, \
-    (SELECT array_agg(att.attname::text ORDER BY k.ord) FROM unnest(con.confkey) WITH ORDINALITY k(attnum, ord) \
+    (SELECT pg_catalog.array_agg(att.attname::text ORDER BY k.ord) FROM pg_catalog.unnest(con.confkey) WITH ORDINALITY k(attnum, ord) \
        JOIN pg_attribute att ON att.attrelid = con.confrelid AND att.attnum = k.attnum), \
     con.confdeltype::text, con.confupdtype::text \
     FROM pg_constraint con \
@@ -195,8 +195,8 @@ pub async fn table_detail(pool: &PgPool, schema: &str, table: &str) -> AppResult
     let rel = find(pool, schema, table).await?;
 
     let cols = sqlx::query(
-        "SELECT a.attname::text, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_get_expr(d.adbin, d.adrelid), \
-                a.attidentity::text, a.attgenerated::text, col_description(a.attrelid, a.attnum) \
+        "SELECT a.attname::text, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_catalog.pg_get_expr(d.adbin, d.adrelid), \
+                a.attidentity::text, a.attgenerated::text, pg_catalog.col_description(a.attrelid, a.attnum) \
          FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
          WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum",
     )
@@ -205,8 +205,8 @@ pub async fn table_detail(pool: &PgPool, schema: &str, table: &str) -> AppResult
     .await?;
 
     let idx_rows = sqlx::query(
-        "SELECT ic.relname::text, i.indisunique, i.indisprimary, am.amname::text, pg_relation_size(ic.oid)::bigint, \
-                (SELECT array_agg(pg_get_indexdef(i.indexrelid, k, true) ORDER BY k) FROM generate_series(1, i.indnkeyatts::int) k) \
+        "SELECT ic.relname::text, i.indisunique, i.indisprimary, am.amname::text, pg_catalog.pg_relation_size(ic.oid)::bigint, \
+                (SELECT pg_catalog.array_agg(pg_catalog.pg_get_indexdef(i.indexrelid, k, true) ORDER BY k) FROM pg_catalog.generate_series(1, i.indnkeyatts::int) k) \
          FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_am am ON am.oid = ic.relam \
          WHERE i.indrelid = $1 ORDER BY ic.relname",
     )
@@ -245,8 +245,8 @@ pub async fn table_detail(pool: &PgPool, schema: &str, table: &str) -> AppResult
     .collect::<AppResult<_>>()?;
 
     let check_rows = sqlx::query(
-        "SELECT con.conname::text, pg_get_constraintdef(con.oid, true), \
-                (SELECT array_agg(att.attname::text) FROM unnest(con.conkey) k(attnum) \
+        "SELECT con.conname::text, pg_catalog.pg_get_constraintdef(con.oid, true), \
+                (SELECT pg_catalog.array_agg(att.attname::text) FROM pg_catalog.unnest(con.conkey) k(attnum) \
                    JOIN pg_attribute att ON att.attrelid = con.conrelid AND att.attnum = k.attnum) \
          FROM pg_constraint con WHERE con.conrelid = $1 AND con.contype = 'c' ORDER BY con.conname",
     )
@@ -312,8 +312,8 @@ pub async fn table_detail(pool: &PgPool, schema: &str, table: &str) -> AppResult
     }
 
     let st = sqlx::query(
-        "SELECT c.reltuples::bigint, pg_total_relation_size(c.oid)::bigint, pg_get_userbyid(c.relowner)::text, obj_description(c.oid, 'pg_class'), \
-                (SELECT to_char(greatest(s.last_analyze, s.last_autoanalyze) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
+        "SELECT c.reltuples::bigint, pg_catalog.pg_total_relation_size(c.oid)::bigint, pg_catalog.pg_get_userbyid(c.relowner)::text, pg_catalog.obj_description(c.oid, 'pg_class'), \
+                (SELECT pg_catalog.to_char(greatest(s.last_analyze, s.last_autoanalyze) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
                    FROM pg_stat_all_tables s WHERE s.relid = c.oid) \
          FROM pg_class c WHERE c.oid = $1",
     )
@@ -437,7 +437,7 @@ pub async fn table_ddl_parts(
     };
 
     if rel.kind == TableKind::View {
-        let def: String = sqlx::query("SELECT pg_get_viewdef($1, true)")
+        let def: String = sqlx::query("SELECT pg_catalog.pg_get_viewdef($1, true)")
             .bind(rel.oid)
             .fetch_one(pool)
             .await?
@@ -505,7 +505,7 @@ pub async fn table_ddl_parts(
             }
             Some(_) => {
                 let row = sqlx::query(
-                    "SELECT pg_get_expr(d.adbin, d.adrelid), a.attgenerated::text FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum \
+                    "SELECT pg_catalog.pg_get_expr(d.adbin, d.adrelid), a.attgenerated::text FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum \
                      WHERE d.adrelid = $1 AND a.attname = $2",
                 )
                 .bind(rel.oid)
@@ -531,7 +531,7 @@ pub async fn table_ddl_parts(
     }
     // Primary key, unique, foreign key, then check: the order pg_dump uses.
     let cons = sqlx::query(
-        "SELECT conname::text, pg_get_constraintdef(oid, true), contype::text FROM pg_constraint WHERE conrelid = $1 AND contype IN ('p', 'u', 'f', 'c', 'x') \
+        "SELECT conname::text, pg_catalog.pg_get_constraintdef(oid, true), contype::text FROM pg_constraint WHERE conrelid = $1 AND contype IN ('p', 'u', 'f', 'c', 'x') \
          ORDER BY CASE contype WHEN 'p' THEN 1 WHEN 'u' THEN 2 WHEN 'f' THEN 3 ELSE 4 END, conname",
     )
     .bind(rel.oid)
@@ -553,7 +553,7 @@ pub async fn table_ddl_parts(
     let mut indexes = String::new();
     if options.indexes {
         let rows = sqlx::query(
-            "SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid \
+            "SELECT pg_catalog.pg_get_indexdef(i.indexrelid) FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid \
              WHERE i.indrelid = $1 AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid AND c.conrelid = i.indrelid) \
              ORDER BY ic.relname",
         )
@@ -604,7 +604,7 @@ pub async fn table_ddl_parts(
 /// The owner and the privileges other roles hold. What the owner holds on its own object is implied, so it is not
 /// repeated, and column-level privileges are not read.
 async fn access(pool: &PgPool, rel: &Rel, name: &str, out: &mut String) -> AppResult<()> {
-    let owner: String = sqlx::query("SELECT pg_get_userbyid(relowner)::text FROM pg_class WHERE oid = $1")
+    let owner: String = sqlx::query("SELECT pg_catalog.pg_get_userbyid(relowner)::text FROM pg_class WHERE oid = $1")
         .bind(rel.oid)
         .fetch_one(pool)
         .await?
@@ -615,8 +615,8 @@ async fn access(pool: &PgPool, rel: &Rel, name: &str, out: &mut String) -> AppRe
         _ => "TABLE",
     };
     let rows = sqlx::query(
-        "SELECT CASE WHEN a.grantee = 0 THEN NULL ELSE pg_get_userbyid(a.grantee)::text END, a.privilege_type::text, a.is_grantable \
-         FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a WHERE c.oid = $1 AND a.grantee <> c.relowner",
+        "SELECT CASE WHEN a.grantee = 0::pg_catalog.oid THEN NULL ELSE pg_catalog.pg_get_userbyid(a.grantee)::text END, a.privilege_type::text, a.is_grantable \
+         FROM pg_class c CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a WHERE c.oid = $1 AND a.grantee <> c.relowner",
     )
     .bind(rel.oid)
     .fetch_all(pool)
@@ -658,14 +658,14 @@ fn literal(s: &str) -> String {
 }
 
 async fn comments(pool: &PgPool, rel: &Rel, name: &str, out: &mut String) -> AppResult<()> {
-    let table_comment: Option<String> = sqlx::query("SELECT obj_description($1, 'pg_class')")
+    let table_comment: Option<String> = sqlx::query("SELECT pg_catalog.obj_description($1, 'pg_class')")
         .bind(rel.oid)
         .fetch_one(pool)
         .await?
         .try_get(0)?;
     let cols = sqlx::query(
-        "SELECT attname::text, col_description(attrelid, attnum) FROM pg_attribute WHERE attrelid = $1 AND attnum > 0 AND NOT attisdropped \
-         AND col_description(attrelid, attnum) IS NOT NULL ORDER BY attnum",
+        "SELECT attname::text, pg_catalog.col_description(attrelid, attnum) FROM pg_attribute WHERE attrelid = $1 AND attnum > 0 AND NOT attisdropped \
+         AND pg_catalog.col_description(attrelid, attnum) IS NOT NULL ORDER BY attnum",
     )
     .bind(rel.oid)
     .fetch_all(pool)

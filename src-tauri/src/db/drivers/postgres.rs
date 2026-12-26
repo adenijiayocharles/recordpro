@@ -141,14 +141,14 @@ pub async fn version(pool: &PgPool) -> AppResult<String> {
 }
 
 pub async fn schema(pool: &PgPool) -> AppResult<Schema> {
-    let database: String = sqlx::query("SELECT current_database()::text")
+    let database: String = sqlx::query("SELECT pg_catalog.current_database()::text")
         .fetch_one(pool)
         .await?
         .try_get(0)?;
 
     let mut schemas: Vec<SchemaInfo> = sqlx::query(
         "SELECT nspname::text FROM pg_namespace \
-         WHERE nspname NOT LIKE 'pg\\_%' AND nspname <> 'information_schema' ORDER BY 1",
+         WHERE nspname::text NOT LIKE 'pg\\_%' AND nspname <> 'information_schema' ORDER BY 1",
     )
     .fetch_all(pool)
     .await?
@@ -169,7 +169,7 @@ pub async fn schema(pool: &PgPool) -> AppResult<Schema> {
          JOIN pg_attribute a ON a.attrelid = c.oid \
          WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') \
            AND a.attnum > 0 AND NOT a.attisdropped \
-           AND n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema' \
+           AND n.nspname::text NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema' \
          ORDER BY n.nspname, c.relname, a.attnum",
     )
     .fetch_all(pool)
@@ -182,7 +182,7 @@ pub async fn schema(pool: &PgPool) -> AppResult<Schema> {
          JOIN pg_namespace n ON n.oid = c.relnamespace \
          JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = ANY (con.conkey) \
          WHERE con.contype IN ('p', 'f') \
-           AND n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'",
+           AND n.nspname::text NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'",
     )
     .fetch_all(pool)
     .await?;
@@ -273,7 +273,7 @@ async fn tie_break(pool: &PgPool, schema: &str, table: &str) -> AppResult<Vec<St
         "SELECT a.attname::text FROM pg_index i \
          JOIN pg_class c ON c.oid = i.indrelid \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
-         CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) \
+         CROSS JOIN LATERAL pg_catalog.unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) \
          JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum \
          WHERE n.nspname = $1 AND c.relname = $2 AND i.indisprimary \
          ORDER BY k.ord",
