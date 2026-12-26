@@ -776,4 +776,4 @@ async fn write(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResul
 
 #[cfg(test)]
 #[path = "../../../tests/unit/transfer/schema_export/postgres.rs"]
-mod tests;
+pub(crate) mod tests;

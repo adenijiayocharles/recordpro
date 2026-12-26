@@ -7,7 +7,7 @@ use super::*;
 use crate::connection::config::{ConnectionConfig, Driver};
 use crate::transfer::schema_export::Contents;
 
-async fn pool() -> Option<PgPool> {
+pub(crate) async fn pool() -> Option<PgPool> {
     let var = |k: &str| std::env::var(format!("RECORDPRO_TEST_PG_{k}")).ok();
     let host = var("HOST")?;
     let mut c = ConnectionConfig::sqlite("x".into(), "x".into(), String::new());
@@ -20,7 +20,7 @@ async fn pool() -> Option<PgPool> {
     Some(crate::db::drivers::postgres::connect(&c, Some(&var("PASSWORD")?), None).await.unwrap())
 }
 
-async fn run(pool: &PgPool, sql: &str) {
+pub(crate) async fn run(pool: &PgPool, sql: &str) {
     sqlx::raw_sql(AssertSqlSafe(sql.to_string())).execute(pool).await.unwrap_or_else(|e| panic!("{e}\n{sql}"));
 }
 
@@ -55,7 +55,7 @@ const ALL: [ObjectKind; 7] = [
 ];
 
 /// Names are chosen so that writing objects alphabetically would fail.
-const SETUP: &str = r#"
+pub(crate) const SETUP: &str = r#"
 CREATE SCHEMA "Rp Exp";
 SET search_path = "Rp Exp";
 CREATE TYPE mood AS ENUM ('sad', 'it''s ok');
@@ -120,9 +120,9 @@ const NEXT: [&str; 3] = [
     r#"SELECT nextval(pg_get_serial_sequence('"Rp Exp"."a Pet"', 'id'))::text"#,
 ];
 
-const DROP: &str = r#"DROP SCHEMA IF EXISTS "Rp Exp" CASCADE"#;
+pub(crate) const DROP: &str = r#"DROP SCHEMA IF EXISTS "Rp Exp" CASCADE"#;
 
-async fn snapshot(pool: &PgPool) -> Vec<Vec<String>> {
+pub(crate) async fn snapshot(pool: &PgPool) -> Vec<Vec<String>> {
     let mut all = Vec::new();
     for sql in DUMPS.iter().chain(&OBJECTS).chain(&NEXT) {
         all.push(lines(pool, sql).await);
