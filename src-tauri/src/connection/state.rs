@@ -114,6 +114,17 @@ impl Drop for OpenConn {
 
 const KEEPALIVE_EVERY: Duration = Duration::from_secs(30);
 
+/// Once `ssh` is gone nothing should try to connect again, so the pool is
+/// closed rather than left to find a new way to the same port.
+fn close_when_tunnel_dies(tunnel: &Tunnel, db: Db) {
+    let closed = tunnel.closed();
+    tokio::spawn(async move {
+        if closed.await {
+            db.close().await;
+        }
+    });
+}
+
 /// Connect to a data source, opening its SSH tunnel first when it has one.
 pub async fn open(
     config: &ConnectionConfig,
@@ -191,6 +202,9 @@ pub async fn open(
             }
         })
     });
+    if let Some(tunnel) = &tunnel {
+        close_when_tunnel_dies(tunnel, db.clone());
+    }
     Ok(OpenConn {
         db,
         config: config.clone(),
