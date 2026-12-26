@@ -742,3 +742,16 @@ async fn stop_works_with_a_full_pool_on_postgres() {
 async fn stop_works_with_a_full_pool_on_mysql() {
     stops_with_a_full_pool(Driver::Mysql, "MYSQL", "3306", "SELECT SLEEP(20)").await;
 }
+
+/// The live tests pass by doing nothing when their server is not named, which
+/// is right on a laptop and wrong in CI.
+#[test]
+fn live_tests_are_not_skipped_where_they_are_required() {
+    if std::env::var_os("RECORDPRO_TEST_REQUIRE_LIVE").is_none() {
+        return;
+    }
+    for server in ["PG", "MYSQL", "MONGO", "REDIS"] {
+        let name = format!("RECORDPRO_TEST_{server}_HOST");
+        assert!(std::env::var_os(&name).is_some(), "{name} is not set");
+    }
+}

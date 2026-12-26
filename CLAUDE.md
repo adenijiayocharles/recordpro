@@ -32,7 +32,7 @@ Both sides are grouped by feature, and every test lives in a `tests` folder that
 
 ## Git workflow
 
-- `main` takes pull requests from `development` only. `development` takes pull requests from feature branches only. Nobody pushes to either directly. The only GitHub Action is `.github/workflows/release.yml` (see Releases below).
+- `main` takes pull requests from `development` only. `development` takes pull requests from feature branches only. Nobody pushes to either directly. Two GitHub Actions: `ci.yml` checks pull requests into `development` and `main` (front end; clippy and Rust tests on Linux against PostgreSQL 18, MySQL 8.4, MongoDB 7 and Redis 7 with `RECORDPRO_TEST_REQUIRE_LIVE` set, so no live test can skip; `cargo test` on macOS), and `release.yml` (see Releases below).
 - GitHub cannot enforce this on a private repo without a paid plan, so `.githooks/pre-push` refuses pushes to `main` and `development` from this machine. After cloning, run `git config core.hooksPath .githooks` once. `git push --no-verify` skips it, so do not use it for these branches.
 - Work on a feature branch off `development`, push that branch, and open a PR into `development`. Do not push, open PRs or merge unless asked.
 
