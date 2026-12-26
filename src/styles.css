@@ -1,5 +1,11 @@
 /* Theme tokens from the RecordPro design. */
 :root {
+  /* The databases' brand hues (Simple Icons), brightened to read on the dark themes; the light theme deepens them. */
+  --brand-postgres: #7099ff;
+  --brand-mysql: #4fb4e8;
+  --brand-sqlite: #6ad0ff;
+  --brand-mongodb: #5fd463;
+  --brand-redis: #ff6a5e;
   --bg: #0f1115;
   --panel: #161920;
   --panel-2: #13161c;
@@ -122,6 +128,11 @@
 }
 /* Light theme: the same tokens with light values. The --k-* colours are every other colour the app uses, each with a matching light one. */
 :root[data-theme="light"] {
+  --brand-postgres: #2f55c7;
+  --brand-mysql: #00618a;
+  --brand-sqlite: #003b57;
+  --brand-mongodb: #2b7a2e;
+  --brand-redis: #cc2a1e;
   --bg: #f6f7f9;
   --panel: #ffffff;
   --panel-2: #f1f3f6;
@@ -3056,4 +3067,4 @@ tr.st-row:hover .st-actions, tr.st-row:focus-within .st-actions { display: inlin
 
 /* The database-type icon of a source: dimmed while the source is not connected. */
 .conn-icon { display: inline-flex; flex: none; }
-.conn-icon.off { opacity: 0.5; }
+.conn-icon.off { opacity: 0.8; }

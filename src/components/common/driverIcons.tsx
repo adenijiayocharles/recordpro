@@ -1,16 +1,16 @@
 import { BRAND_PATHS } from "@/components/common/brandPaths";
 import type { Driver } from "@/lib/api";
 
-/** The logo and theme colour that stand for each database type, in the connect dialog and the Explorer. */
+/** The logo and brand colour that stand for each database type, in the connect dialog and the Explorer. */
 export const DRIVER_ICON: Record<Driver, { path: string; color: string }> = {
-  postgres: { path: BRAND_PATHS.postgres, color: "var(--k-7aa2f7)" },
-  mysql: { path: BRAND_PATHS.mysql, color: "var(--k-ff9e64)" },
-  sqlite: { path: BRAND_PATHS.sqlite, color: "var(--k-9ece6a)" },
-  mongodb: { path: BRAND_PATHS.mongodb, color: "var(--k-bb9af7)" },
-  redis: { path: BRAND_PATHS.redis, color: "var(--k-7dcfff)" },
+  postgres: { path: BRAND_PATHS.postgres, color: "var(--brand-postgres)" },
+  mysql: { path: BRAND_PATHS.mysql, color: "var(--brand-mysql)" },
+  sqlite: { path: BRAND_PATHS.sqlite, color: "var(--brand-sqlite)" },
+  mongodb: { path: BRAND_PATHS.mongodb, color: "var(--brand-mongodb)" },
+  redis: { path: BRAND_PATHS.redis, color: "var(--brand-redis)" },
 };
 
-/** A database's logo, filled, in its theme colour. */
+/** A database's logo, filled, in its brand colour. */
 export function DriverIcon({ driver, size = 16 }: { driver: Driver; size?: number }) {
   const { path, color } = DRIVER_ICON[driver];
   return (
