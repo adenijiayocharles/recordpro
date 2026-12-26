@@ -126,6 +126,14 @@ pub async fn export(db: &Db, req: &ExportRequest, out: &mut output::Output) -> A
     Ok("built in".into())
 }
 
+/// The structure part of the script as text, for showing before it is saved.
+pub async fn preview(db: &Db, mut req: ExportRequest, limit: usize) -> AppResult<String> {
+    req.contents = Contents::Structure;
+    let mut out = output::Output::preview(limit);
+    export(db, &req, &mut out).await?;
+    Ok(out.text())
+}
+
 #[cfg(test)]
 #[path = "../../../tests/unit/transfer/schema_export/info.rs"]
 mod tests;

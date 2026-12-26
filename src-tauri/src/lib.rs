@@ -106,7 +106,7 @@ pub fn run() {
             commands::schema::create_schema,
             commands::schema::preview_drop_schema,
             commands::schema::drop_schema,
-            commands::data_export::schema_ddl,
+            commands::schema_export::schema_preview,
             commands::schema_export::schema_export_info,
             commands::schema_export::schema_export,
             commands::schema_export::cancel_export,

@@ -21,6 +21,18 @@ pub async fn schema_export_info(
     schema_export::info(&conn.db, &schema).await
 }
 
+const PREVIEW_LIMIT: usize = 2 * 1024 * 1024;
+
+#[tauri::command]
+pub async fn schema_preview(
+    id: String,
+    request: ExportRequest,
+    state: State<'_, AppState>,
+) -> AppResult<String> {
+    let conn = state.conns.get(&id).await?;
+    schema_export::preview(&conn.db, request, PREVIEW_LIMIT).await
+}
+
 /// Write the schema to `path`. `job` names the run so `cancel_export` can stop it.
 #[tauri::command]
 pub async fn schema_export(

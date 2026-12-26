@@ -168,16 +168,6 @@ pub async fn export_preview(
     Ok(text)
 }
 
-/// One schema's structure as a script.
-#[tauri::command]
-pub async fn schema_ddl(
-    id: String,
-    schema: String,
-    state: tauri::State<'_, crate::connection::state::AppState>,
-) -> AppResult<String> {
-    let conn = state.conns.get(&id).await?;
-    crate::transfer::schema_ddl::schema_ddl(&conn.db, &schema).await
-}
 
 /// Save text the user asked to save (a table's DDL, for one), to a path they chose.
 #[tauri::command]
