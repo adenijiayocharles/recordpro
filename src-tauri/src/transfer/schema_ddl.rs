@@ -3,6 +3,7 @@
 use crate::db::detail::DdlOptions;
 use crate::db::drivers::{mysql, postgres};
 use crate::db::{Db, TableKind};
+use crate::transfer::schema_export::sqlite::in_dependency_order;
 use crate::error::{AppError, AppResult};
 
 const HEADER: &str = "-- Structure only: tables, views and their indexes and keys. No rows.\n\
@@ -70,30 +71,6 @@ pub async fn schema_ddl(db: &Db, schema: &str) -> AppResult<String> {
         out.push_str("\nSET FOREIGN_KEY_CHECKS = 1;\n");
     }
     Ok(out)
-}
-
-/// Whether `word` appears in `text` as a whole name, not inside a longer one.
-fn mentions(text: &str, word: &str) -> bool {
-    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-    text.match_indices(word).any(|(i, _)| {
-        !text[..i].chars().next_back().is_some_and(part)
-            && !text[i + word.len()..].chars().next().is_some_and(part)
-    })
-}
-
-/// Views so that each comes after the views its definition mentions. A false
-/// mention only changes the order; views that seem to read each other keep theirs.
-fn in_dependency_order(mut left: Vec<(String, String)>) -> Vec<(String, String)> {
-    let mut done = Vec::with_capacity(left.len());
-    while !left.is_empty() {
-        let ready = left.iter().position(|(name, text)| {
-            !left
-                .iter()
-                .any(|(other, _)| other != name && mentions(text, other))
-        });
-        done.push(left.remove(ready.unwrap_or(0)));
-    }
-    done
 }
 
 #[cfg(test)]
