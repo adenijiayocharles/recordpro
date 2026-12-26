@@ -224,7 +224,7 @@ async fn stored(pool: &MySqlPool, kind: &str, schema: &str, name: &str, mode: us
 
 /// Whether the `mysql` client would read part of `sql` as its own command:
 /// a backslash outside a string (it runs `\\!` even inside `/*!` and `/*+`
-/// comments), or a line starting with `delimiter`. Text it would leave open
+/// comments), or the word `delimiter`. Text it would leave open
 /// counts too.
 pub fn client_would_obey(sql: &str, mode: &str) -> bool {
     let escapes = !mode.contains("NO_BACKSLASH_ESCAPES");
@@ -234,10 +234,7 @@ pub fn client_would_obey(sql: &str, mode: &str) -> bool {
     let mut quote = None;
     // Inside `/*!`, which is read as SQL.
     let mut special = false;
-    let mut line_start = true;
     while let Some((i, c)) = chars.next() {
-        let at_start = line_start;
-        line_start = c == '\n' || (at_start && c.is_whitespace());
         if let Some(q) = quote {
             if c == '\\' && q == '"' && ansi {
                 return true;
@@ -250,9 +247,10 @@ pub fn client_would_obey(sql: &str, mode: &str) -> bool {
             continue;
         }
         let rest = &sql[i..];
-        if at_start && rest.get(..9).is_some_and(|w| w.eq_ignore_ascii_case("delimiter")) {
-            let after = rest[9..].chars().next();
-            if !after.is_some_and(|a| a.is_alphanumeric() || a == '_') {
+        if rest.get(..9).is_some_and(|w| w.eq_ignore_ascii_case("delimiter")) {
+            let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+            let alone = !sql[..i].chars().next_back().is_some_and(word);
+            if alone && !rest[9..].chars().next().is_some_and(word) {
                 return true;
             }
         }
@@ -296,7 +294,7 @@ pub fn client_would_obey(sql: &str, mode: &str) -> bool {
 fn delimited(s: &Stored, keep_definer: bool) -> AppResult<String> {
     if client_would_obey(&s.sql, &s.mode) {
         return Err(AppError::Invalid(format!(
-            "{} holds text the mysql client would run as its own command (a backslash outside a string, or a line starting with \"delimiter\"), so it was not exported. Change it, or untick its kind.",
+            "{} holds text the mysql client would run as its own command (a backslash outside a string, or the word \"delimiter\"), so it was not exported. Change it, or untick its kind.",
             s.name
         )));
     }

@@ -122,6 +122,11 @@ pub async fn unsupported(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> 
             found.push(get::<String>(&row, 0)?);
         }
     }
+    for (_, signature) in definer_routines(pool, schema_oid(pool, schema).await?).await? {
+        found.push(format!(
+            "the owner's rights of {signature}: without Grants and owners it runs as its caller"
+        ));
+    }
     Ok(found)
 }
 
@@ -440,6 +445,98 @@ const ACCESS: &str = "WITH o(oid, kind, name, owner, acl) AS ( \
                  FROM aclexplode(o.acl) a WHERE a.grantee <> o.owner), '') END \
      FROM o ORDER BY o.kind <> 'SCHEMA', o.name";
 
+/// Whether `psql` would read part of `sql` as its own command: a backslash
+/// outside quotes and comments. Text left open counts too.
+pub fn psql_would_obey(sql: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mut i = 0;
+    while let Some(c) = sql[i..].chars().next() {
+        let rest = &sql[i..];
+        let before = sql[..i].chars().next_back();
+        let length = match c {
+            '\\' => return true,
+            '\'' | '"' => {
+                // Only `E'…'` has backslash escapes.
+                let escapes = c == '\''
+                    && before.is_some_and(|b| b == 'e' || b == 'E')
+                    && !sql[..i - 1].chars().next_back().is_some_and(word);
+                let mut chars = rest.char_indices().skip(1);
+                loop {
+                    match chars.next() {
+                        None => return true,
+                        Some((_, '\\')) if escapes => {
+                            chars.next();
+                        }
+                        Some((end, q)) if q == c => break end + 1,
+                        Some(_) => {}
+                    }
+                }
+            }
+            '-' if rest.starts_with("--") => rest.find(['\n', '\r']).unwrap_or(rest.len()),
+            '/' if rest.starts_with("/*") => {
+                let mut depth = 0;
+                let mut at = 0;
+                loop {
+                    if rest[at..].starts_with("/*") {
+                        depth += 1;
+                        at += 2;
+                    } else if rest[at..].starts_with("*/") {
+                        depth -= 1;
+                        at += 2;
+                        if depth == 0 {
+                            break at;
+                        }
+                    } else if let Some(c) = rest[at..].chars().next() {
+                        at += c.len_utf8();
+                    } else {
+                        return true;
+                    }
+                }
+            }
+            // `$tag$ … $tag$`, but `a$b` is one name and `$1` a parameter.
+            '$' if !before.is_some_and(word) => {
+                let tag = rest[1..]
+                    .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .filter(|&n| rest[1 + n..].starts_with('$'))
+                    .filter(|_| !rest[1..].starts_with(|c: char| c.is_ascii_digit()));
+                match tag {
+                    Some(n) => {
+                        let tag = &rest[..n + 2];
+                        match rest[tag.len()..].find(tag) {
+                            Some(end) => end + 2 * tag.len(),
+                            None => return true,
+                        }
+                    }
+                    None => 1,
+                }
+            }
+            _ => c.len_utf8(),
+        };
+        i += length;
+    }
+    false
+}
+
+/// Write definitions the server worded, which must hold nothing for `psql`.
+fn define(out: &mut Output, name: &str, sql: &str) -> AppResult<()> {
+    if psql_would_obey(sql) {
+        return Err(AppError::Invalid(format!(
+            "{name} holds text psql would run as its own command (a backslash outside quotes), so it was not exported. Change it, or untick its kind."
+        )));
+    }
+    out.write(sql)
+}
+
+/// Functions that run with their owner's rights: `(oid, signature)`.
+async fn definer_routines(pool: &PgPool, schema: i64) -> AppResult<Vec<(i64, String)>> {
+    pairs(
+        pool,
+        "SELECT o.oid::int8, o.oid::regprocedure::text FROM pg_proc o WHERE o.pronamespace = $1::oid AND o.prosecdef ORDER BY 2",
+        schema,
+    )
+    .await
+}
+
 async fn write(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResult<()> {
     let schema = req.schema.as_str();
     let oid = schema_oid(pool, schema).await?;
@@ -487,7 +584,18 @@ async fn write(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResul
             objects.extend(sequences(pool, oid).await?.into_iter().map(|(o, name, sql)| Object { key: ('r', o), name, sql }));
         }
         if req.wants(ObjectKind::Functions) {
-            objects.extend(functions(pool, oid).await?.into_iter().map(|(o, name, sql)| Object { key: ('p', o), name, sql }));
+            // Loaded without its owner, such a function would run as whoever loads it.
+            let definers: HashMap<i64, String> = if req.wants(ObjectKind::Grants) {
+                HashMap::new()
+            } else {
+                definer_routines(pool, oid).await?.into_iter().collect()
+            };
+            objects.extend(functions(pool, oid).await?.into_iter().map(|(o, name, mut sql)| {
+                if let Some(signature) = definers.get(&o) {
+                    sql.push_str(&format!("\nALTER ROUTINE {signature} SECURITY INVOKER;"));
+                }
+                Object { key: ('p', o), name, sql }
+            }));
         }
         let options = DdlOptions {
             fk_last: true,
@@ -510,7 +618,7 @@ async fn write(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResul
         }
         for object in in_order(objects, &needs) {
             out.object(&object.name);
-            out.write(&format!("\n{}\n", object.sql.trim_end()))?;
+            define(out, &object.name, &format!("\n{}\n", object.sql.trim_end()))?;
         }
     }
 
@@ -532,16 +640,16 @@ async fn write(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResul
         if req.wants(ObjectKind::Sequences) {
             for r in query(pool, owned, oid).await? {
                 if tables.contains(&get(&r, 1)?) {
-                    out.write(&format!("{}\n", get::<String>(&r, 2)?))?;
+                    define(out, "A sequence", &format!("{}\n", get::<String>(&r, 2)?))?;
                 }
             }
         }
-        out.write(&indexes)?;
+        define(out, "An index", &indexes)?;
         let matview_indexes = "SELECT i.indrelid::int8, pg_get_indexdef(i.indexrelid) || ';' FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid \
              WHERE c.relnamespace = $1::oid AND c.relkind = 'm' ORDER BY i.indexrelid";
         for (of, sql) in pairs(pool, matview_indexes, oid).await? {
             if chosen.contains(&of) {
-                out.write(&format!("{sql}\n"))?;
+                define(out, "A materialized view index", &format!("{sql}\n"))?;
             }
         }
         let keys = "SELECT conrelid::int8, confrelid::int8, format('ALTER TABLE ONLY %I.%I ADD CONSTRAINT %I %s;', n.nspname, c.relname, k.conname, pg_get_constraintdef(k.oid)) \
@@ -553,7 +661,7 @@ async fn write(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResul
                 foreign_keys.push_str(&format!("{}\n", get::<String>(&r, 2)?));
             }
         }
-        out.write(&foreign_keys)?;
+        define(out, "A foreign key", &foreign_keys)?;
     }
 
     // Filled after the rows are in, each after the ones it reads.
@@ -582,11 +690,11 @@ async fn write(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResul
                  WHERE n.oid = $1::oid AND NOT t.tgisinternal ORDER BY c.relname, t.tgname";
             for (of, sql) in pairs(pool, triggers, oid).await? {
                 if chosen.contains(&of) {
-                    out.write(&format!("{sql}\n"))?;
+                    define(out, "A trigger, comment or grant", &format!("{sql}\n"))?;
                 }
             }
         }
-        out.write(&extras)?;
+        define(out, "A table comment or grant", &extras)?;
         // Only of objects the script made.
         let mut made: HashSet<i64> = chosen.clone();
         made.insert(oid);
@@ -601,14 +709,14 @@ async fn write(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResul
         }
         for (of, sql) in pairs(pool, COMMENTS, oid).await? {
             if made.contains(&of) {
-                out.write(&format!("{sql}\n"))?;
+                define(out, "A trigger, comment or grant", &format!("{sql}\n"))?;
             }
         }
         if req.wants(ObjectKind::Grants) {
             for (of, sql) in pairs(pool, ACCESS, oid).await? {
                 // Tables and views wrote their own.
                 if made.contains(&of) && !chosen.contains(&of) {
-                    out.write(&format!("{sql}\n"))?;
+                    define(out, "A trigger, comment or grant", &format!("{sql}\n"))?;
                 }
             }
         }

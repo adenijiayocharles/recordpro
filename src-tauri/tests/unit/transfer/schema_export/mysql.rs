@@ -159,6 +159,10 @@ fn what_the_mysql_client_would_obey_is_found() {
     assert!(client_would_obey("SELECT /*! 1 /* x */ */ 1", ""));
     assert!(!client_would_obey("SELECT /*+ MAX_EXECUTION_TIME(5) */ 1", ""));
     assert!(client_would_obey("SELECT \"a\\b\"", "REAL_AS_FLOAT,ANSI_QUOTES"));
+    // The client also takes the command in the middle of a line.
+    assert!(client_would_obey("SELECT 1 AS x; delimiter $$", ""));
+    assert!(client_would_obey("SELECT 1 AS delimiter ;", ""));
+    assert!(!client_would_obey("SELECT my_delimiter FROM t", ""));
     // Under this mode a backslash does not escape, so the string ends at the next quote.
     assert!(client_would_obey("SELECT 'a\\' \\! id -- '", "NO_BACKSLASH_ESCAPES"));
 }

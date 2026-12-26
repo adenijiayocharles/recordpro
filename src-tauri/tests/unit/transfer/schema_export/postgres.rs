@@ -247,3 +247,47 @@ async fn live_postgres_keeps_a_views_security_options() {
     assert_eq!(lines(&pool, OPTIONS).await, before, "{script}");
     run(&pool, "DROP SCHEMA rp_view CASCADE").await;
 }
+
+#[test]
+fn what_psql_would_obey_is_found() {
+    for bad in [
+        "SELECT 1 \\! id",
+        "SELECT \"a\" \\! id",
+        "SELECT 'a'\n\\! id",
+        "SELECT '",
+        "SELECT /* /* */ \\! id",
+        "SELECT a$b$ \\! id $b$",
+        "SELECT E'x' || 'y\\' \\! id",
+    ] {
+        assert!(psql_would_obey(bad), "{bad}");
+    }
+    for fine in [
+        "SELECT 'a\\b', \"c\\d\", E'e\\'f'",
+        "CREATE FUNCTION f() AS $function$ \\! x $function$",
+        "SELECT 1 -- \\! x\n/* \\! /* nested */ \\! */",
+        "SELECT $1, a$b FROM t",
+    ] {
+        assert!(!psql_would_obey(fine), "{fine}");
+    }
+}
+
+#[tokio::test]
+async fn live_postgres_a_definer_function_does_not_borrow_rights_without_grants() {
+    let Some(pool) = pool().await else { return };
+    run(&pool, "DROP SCHEMA IF EXISTS rp_def CASCADE").await;
+    run(&pool, "CREATE SCHEMA rp_def; CREATE FUNCTION rp_def.f(a int) RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT a'").await;
+    const DEFINER: &str = "SELECT prosecdef::text FROM pg_proc WHERE oid = 'rp_def.f(int)'::regprocedure";
+    let left = unsupported(&pool, "rp_def").await.unwrap();
+    assert!(left.iter().any(|l| l.contains("rp_def.f")), "{left:?}");
+    let mut granted = ALL.to_vec();
+    granted.push(ObjectKind::Grants);
+    let with = script(&pool, "rp_def", Contents::Structure, &granted).await;
+    let without: Vec<ObjectKind> = ALL.into_iter().filter(|k| *k != ObjectKind::Grants).collect();
+    let script = script(&pool, "rp_def", Contents::Structure, &without).await;
+    for (script, expected) in [(script, "false"), (with, "true")] {
+        run(&pool, "DROP SCHEMA rp_def CASCADE").await;
+        run(&pool, &script).await;
+        assert_eq!(lines(&pool, DEFINER).await, [expected], "{script}");
+    }
+    run(&pool, "DROP SCHEMA rp_def CASCADE").await;
+}
