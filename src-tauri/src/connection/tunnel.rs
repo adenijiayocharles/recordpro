@@ -8,11 +8,13 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
 use tokio::process::{Child, Command};
 
 use crate::connection::config::{SshAuth, SshConfig};
@@ -21,9 +23,16 @@ use crate::error::{AppError, AppResult};
 const SECRET_ENV: &str = "RECORDPRO_SSH_SECRET";
 
 pub struct Tunnel {
-    /// Held so the process is killed when the tunnel is dropped.
-    child: Mutex<Child>,
+    /// Owns `ssh`, so aborting it kills the process.
+    watcher: JoinHandle<()>,
+    open: Arc<AtomicBool>,
     pub local_port: u16,
+}
+
+impl Drop for Tunnel {
+    fn drop(&mut self) {
+        self.watcher.abort();
+    }
 }
 
 /// `~/x` to the home folder; anything else is returned as is.
@@ -161,10 +170,27 @@ fn only_listener(found: Option<Vec<u32>>, ssh_pid: Option<u32>) -> bool {
 }
 
 impl Tunnel {
-    #[cfg(test)]
-    pub fn over(child: Child, local_port: u16) -> Self {
+    /// Watch over a running `ssh`. When it exits its port is free again, and
+    /// a client reconnecting there would hand the database password to
+    /// whatever took it. So the port is taken over at once, and held until
+    /// this is dropped, hanging up on everyone who calls.
+    pub(crate) fn over(mut child: Child, local_port: u16) -> Self {
+        let open = Arc::new(AtomicBool::new(true));
+        let still_open = open.clone();
+        let watcher = tokio::spawn(async move {
+            // An error means the process cannot be followed, which is as bad.
+            let _ = child.wait().await;
+            still_open.store(false, Ordering::SeqCst);
+            let Ok(holder) = TcpListener::bind(("127.0.0.1", local_port)).await else {
+                return;
+            };
+            while let Ok((caller, _)) = holder.accept().await {
+                drop(caller);
+            }
+        });
         Self {
-            child: Mutex::new(child),
+            watcher,
+            open,
             local_port,
         }
     }
@@ -172,11 +198,7 @@ impl Tunnel {
     /// Whether `ssh` is still running. It exits when the server stops answering
     /// (`ServerAliveInterval`), and the forwarded port goes with it.
     pub fn is_open(&self) -> bool {
-        let mut child = self
-            .child
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !matches!(child.try_wait(), Ok(Some(_)))
+        self.open.load(Ordering::SeqCst)
     }
 }
 
@@ -254,10 +276,7 @@ pub async fn open(
                     "port {local_port} on this machine is in use by another program; not using it. Try again."
                 )));
             }
-            return Ok(Tunnel {
-                child: Mutex::new(child),
-                local_port,
-            });
+            return Ok(Tunnel::over(child, local_port));
         }
         if Instant::now() >= deadline {
             return Err(AppError::Tunnel(format!(

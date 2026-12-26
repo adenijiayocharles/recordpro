@@ -225,3 +225,21 @@ async fn a_tunnel_whose_ssh_has_exited_is_not_open() {
     }
     panic!("the dead tunnel still counts as open");
 }
+
+#[tokio::test]
+async fn the_port_of_a_dead_tunnel_is_not_left_for_another_program() {
+    use tokio::io::AsyncReadExt;
+    let port = free_local_port().unwrap();
+    let child = Command::new("true").spawn().unwrap();
+    let tunnel = Tunnel::over(child, port);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!tunnel.is_open());
+    assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err(), "anyone could take the port");
+    // A client that tries to reconnect is hung up on before it sends anything.
+    let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let read = tokio::time::timeout(Duration::from_secs(2), client.read(&mut [0u8; 8])).await.expect("left waiting");
+    assert!(matches!(read, Ok(0) | Err(_)));
+    drop(tunnel);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(), "the port is given back");
+}
