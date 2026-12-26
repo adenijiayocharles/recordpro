@@ -48,7 +48,7 @@ describe("ExportSchemaDialog", () => {
     await open();
     await userEvent.click(box("Views"));
     await userEvent.click(saveButton());
-    expect(mocks.schemaExport).toHaveBeenCalledWith("c1", expect.any(String), { schema: "public", contents: "structure_and_data", kinds: ["tables"] }, "/tmp/public.sql", true, expect.any(Function));
+    expect(mocks.schemaExport).toHaveBeenCalledWith("c1", expect.any(String), { schema: "public", contents: "structure_and_data", kinds: ["tables"], engine: "built_in" }, "/tmp/public.sql", true, expect.any(Function));
     expect((await screen.findByRole("status")).textContent).toContain("Saved to /tmp/public.sql");
   });
   it("previews the script only for structure", async () => {
@@ -83,5 +83,40 @@ describe("ExportSchemaDialog", () => {
     render(<ExportSchemaDialog conn={conn} schema="public" onClose={() => undefined} />);
     expect((await screen.findByRole("alert")).textContent).toContain("permission denied");
     expect(saveButton().disabled).toBe(true);
+  });
+  const ready = { ...info, tool: { state: "ready", label: "pg_dump 18" }, tool_not_included: ["another schema's table"] };
+  it("says which tool it will use, and uses it", async () => {
+    mocks.schemaExportInfo.mockResolvedValue(ready);
+    await open();
+    expect(screen.getByText("Using pg_dump 18.")).toBeTruthy();
+    expect(screen.getByText("another schema's table")).toBeTruthy();
+    expect(screen.queryByText("aggregate total")).toBeNull();
+    await userEvent.click(saveButton());
+    expect(mocks.schemaExport.mock.calls[0][2].engine).toBe("tool");
+  });
+  it("says why it uses the built-in exporter instead", async () => {
+    mocks.schemaExportInfo.mockResolvedValue({ ...info, tool: { state: "unavailable", reason: "pg_dump was not found" }, tool_not_included: [] });
+    await open();
+    expect(screen.getByText("Using the built-in exporter: pg_dump was not found.")).toBeTruthy();
+    await userEvent.click(saveButton());
+    expect(mocks.schemaExport.mock.calls[0][2].engine).toBe("built_in");
+  });
+  it("offers the built-in exporter when the tool fails, and waits to be asked", async () => {
+    mocks.schemaExportInfo.mockResolvedValue(ready);
+    mocks.schemaExport.mockRejectedValueOnce("pg_dump failed: no such host");
+    await open();
+    await userEvent.click(saveButton());
+    expect((await screen.findByRole("alert")).textContent).toContain("no such host");
+    expect(mocks.schemaExport).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: "Use the built-in exporter" }));
+    expect(mocks.schemaExport).toHaveBeenCalledTimes(2);
+    expect(mocks.schemaExport.mock.calls[1][2].engine).toBe("built_in");
+    expect(mocks.save).toHaveBeenCalledTimes(1);
+  });
+  it("does not use mysqldump when grants are asked for", async () => {
+    mocks.schemaExportInfo.mockResolvedValue({ ...info, tool: { state: "ready", label: "mysqldump 8" }, tool_not_included: [] });
+    render(<ExportSchemaDialog conn={{ id: "c1", config: { driver: "mysql", name: "shop" } } as unknown as Conn} schema="shop" onClose={() => undefined} />);
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Grants and owners" }));
+    expect(screen.getByText("Using the built-in exporter: mysqldump does not write grants.")).toBeTruthy();
   });
 });

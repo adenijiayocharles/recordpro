@@ -71,6 +71,11 @@ pub struct OpenConn {
 }
 
 impl OpenConn {
+    /// The local end of the SSH tunnel, when there is one.
+    pub fn tunnel_port(&self) -> Option<u16> {
+        self._tunnel.as_ref().map(|t| t.local_port)
+    }
+
     /// A connection with no tunnel and no keep-alive, for built-in data.
     pub fn new(db: Db, config: ConnectionConfig) -> Self {
         Self {

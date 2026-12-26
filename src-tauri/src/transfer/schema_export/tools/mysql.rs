@@ -53,8 +53,13 @@ pub fn args(
     if tool.mariadb {
         match mode {
             SslMode::Disable => flag("--skip-ssl"),
-            SslMode::Prefer => {}
-            SslMode::Require => flag("--ssl"),
+            SslMode::Prefer => {
+                flag("--ssl");
+                flag("--skip-ssl-verify-server-cert");
+            }
+            SslMode::Require => {
+                return Err("MariaDB's mysqldump cannot insist on an encrypted connection".into());
+            }
             SslMode::VerifyCa | SslMode::VerifyFull => flag("--ssl-verify-server-cert"),
         }
     } else {

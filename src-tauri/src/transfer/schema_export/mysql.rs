@@ -176,6 +176,86 @@ pub async fn counts(pool: &MySqlPool, schema: &str) -> AppResult<Vec<(ObjectKind
     Ok(found)
 }
 
+/// Every routine as `(PROCEDURE or FUNCTION, name)`.
+pub async fn routines(pool: &MySqlPool, schema: &str) -> AppResult<Vec<(String, String)>> {
+    let sql = "SELECT ROUTINE_NAME, ROUTINE_TYPE FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ? ORDER BY ROUTINE_TYPE, ROUTINE_NAME";
+    about(pool, sql, schema)
+        .await?
+        .iter()
+        .map(|r| {
+            let kind = if required(r, 1)? == "PROCEDURE" { "PROCEDURE" } else { "FUNCTION" };
+            Ok((kind.to_string(), required(r, 0)?))
+        })
+        .collect()
+}
+
+/// The database's views, then its tables.
+pub async fn names(pool: &MySqlPool, schema: &str) -> AppResult<(Vec<String>, Vec<String>)> {
+    let sql = "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME";
+    let (mut views, mut tables) = (Vec::new(), Vec::new());
+    for r in about(pool, sql, schema).await? {
+        let name = required(&r, 0)?;
+        if required(&r, 1)? == "VIEW" {
+            views.push(name);
+        } else {
+            tables.push(name);
+        }
+    }
+    Ok((views, tables))
+}
+
+pub async fn create_database(pool: &MySqlPool, schema: &str) -> AppResult<String> {
+    let rows = show(pool, format!("SHOW CREATE DATABASE {}", quote_ident(schema)))
+        .await
+        .map_err(|_| AppError::Invalid(format!("There is no database named {schema}")))?;
+    let row = rows
+        .first()
+        .ok_or_else(|| AppError::Invalid(format!("There is no database named {schema}")))?;
+    Ok(required(row, 1)?.replacen("CREATE DATABASE ", "CREATE DATABASE IF NOT EXISTS ", 1))
+}
+
+/// `table.column` of every `FLOAT`.
+pub async fn float_columns(pool: &MySqlPool, schema: &str) -> AppResult<Vec<String>> {
+    let sql = "SELECT CONCAT(c.TABLE_NAME, '.', c.COLUMN_NAME) FROM information_schema.COLUMNS c JOIN information_schema.TABLES t \
+         ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME \
+         WHERE c.TABLE_SCHEMA = ? AND c.DATA_TYPE = 'float' AND t.TABLE_TYPE <> 'VIEW' ORDER BY 1";
+    about(pool, sql, schema)
+        .await?
+        .iter()
+        .map(|r| required(r, 0))
+        .collect()
+}
+
+/// Fail on a chosen routine, trigger or event whose body the `mysql` client
+/// would read its own commands from, whoever writes the script.
+pub async fn check_client_commands(pool: &MySqlPool, req: &ExportRequest) -> AppResult<()> {
+    let schema = req.schema.as_str();
+    if !req.structure() {
+        return Ok(());
+    }
+    let mut chosen = Vec::new();
+    if req.wants(ObjectKind::Functions) {
+        for (kind, name) in routines(pool, schema).await? {
+            chosen.push((if kind == "PROCEDURE" { "PROCEDURE" } else { "FUNCTION" }, name, 2));
+        }
+    }
+    for (object, column, table) in [
+        (ObjectKind::Triggers, "TRIGGER", "TRIGGERS"),
+        (ObjectKind::Events, "EVENT", "EVENTS"),
+    ] {
+        if req.wants(object) {
+            let sql = format!("SELECT {column}_NAME FROM information_schema.{table} WHERE {column}_SCHEMA = ?");
+            for r in about(pool, &sql, schema).await? {
+                chosen.push((column, required(&r, 0)?, if column == "EVENT" { 3 } else { 2 }));
+            }
+        }
+    }
+    for (kind, name, body) in chosen {
+        delimited(&stored(pool, kind, schema, &name, 1, body).await?, false)?;
+    }
+    Ok(())
+}
+
 pub async fn export(pool: &MySqlPool, req: &ExportRequest, out: &mut Output) -> AppResult<()> {
     // A replacement connection would be outside the transaction, so there is
     // only ever the one.
@@ -397,23 +477,10 @@ async fn rows_of(pool: &MySqlPool, schema: &str, table: &str, out: &mut Output) 
 
 async fn write(pool: &MySqlPool, req: &ExportRequest, out: &mut Output) -> AppResult<()> {
     let schema = req.schema.as_str();
-    let database = show(pool, format!("SHOW CREATE DATABASE {}", quote_ident(schema)))
-        .await
-        .map_err(|_| AppError::Invalid(format!("There is no database named {schema}")))?;
-    let create = required(&database[0], 1)?.replacen("CREATE DATABASE ", "CREATE DATABASE IF NOT EXISTS ", 1);
+    let create = create_database(pool, schema).await?;
     let grants = req.wants(ObjectKind::Grants);
 
-    let mut tables = Vec::new();
-    let mut views = Vec::new();
-    let listing = "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME";
-    for r in about(pool, listing, schema).await? {
-        let name = required(&r, 0)?;
-        if required(&r, 1)? == "VIEW" {
-            views.push(name);
-        } else {
-            tables.push(name);
-        }
-    }
+    let (views, tables) = names(pool, schema).await?;
     let want_tables = req.wants(ObjectKind::Tables);
 
     out.write("-- RecordPro schema export (MySQL, built in). Load with: mysql --binary-mode < this-file\n")?;
@@ -456,9 +523,7 @@ async fn write(pool: &MySqlPool, req: &ExportRequest, out: &mut Output) -> AppRe
     if req.structure() {
         // Routines first: views may call them.
         if req.wants(ObjectKind::Functions) {
-            let routines = "SELECT ROUTINE_NAME, ROUTINE_TYPE FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ? ORDER BY ROUTINE_TYPE, ROUTINE_NAME";
-            for r in about(pool, routines, schema).await? {
-                let (name, kind) = (required(&r, 0)?, required(&r, 1)?);
+            for (kind, name) in routines(pool, schema).await? {
                 let kind = if kind == "PROCEDURE" { "PROCEDURE" } else { "FUNCTION" };
                 out.object(&name);
                 let found = stored(pool, kind, schema, &name, 1, 2).await?;

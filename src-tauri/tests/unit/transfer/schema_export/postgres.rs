@@ -38,7 +38,7 @@ async fn script(pool: &PgPool, schema: &str, contents: Contents, kinds: &[Object
     let dir = tempfile::Builder::new().prefix("rp-export-").tempdir().unwrap();
     let path = dir.path().join("out.sql");
     let mut out = Output::create(path.to_str().unwrap(), false, Default::default(), Box::new(|_| {})).unwrap();
-    let req = ExportRequest { schema: schema.into(), contents, kinds: kinds.iter().copied().collect::<BTreeSet<_>>() };
+    let req = ExportRequest { engine: Default::default(), schema: schema.into(), contents, kinds: kinds.iter().copied().collect::<BTreeSet<_>>() };
     export(pool, &req, &mut out).await.unwrap();
     out.finish().unwrap();
     std::fs::read_to_string(path).unwrap()
@@ -226,7 +226,7 @@ async fn live_postgres_export_never_runs_a_row_policy() {
     let dir = tempfile::Builder::new().prefix("rp-export-").tempdir().unwrap();
     let path = dir.path().join("out.sql");
     let mut out = Output::create(path.to_str().unwrap(), false, Default::default(), Box::new(|_| {})).unwrap();
-    let req = ExportRequest { schema: "rp_rls".into(), contents: Contents::Data, kinds: ALL.into_iter().collect() };
+    let req = ExportRequest { engine: Default::default(), schema: "rp_rls".into(), contents: Contents::Data, kinds: ALL.into_iter().collect() };
     let err = export(&low, &req, &mut out).await.unwrap_err().to_string();
     assert!(err.contains("row-level security") && !err.contains("policy ran"), "{err}");
     low.close().await;

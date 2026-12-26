@@ -1,6 +1,7 @@
 //! A schema written to a file that builds a working copy of it on another server.
 
 pub mod output;
+pub mod choose;
 pub mod data;
 pub mod mysql;
 pub mod order;
@@ -13,6 +14,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
+use crate::transfer::schema_export::tools::find;
 use crate::error::AppResult;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -38,11 +40,23 @@ pub enum ObjectKind {
 }
 
 /// What the user asked for.
+/// Which exporter writes the script.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Engine {
+    /// The database maker's dump tool.
+    Tool,
+    #[default]
+    BuiltIn,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ExportRequest {
     pub schema: String,
     pub contents: Contents,
     pub kinds: BTreeSet<ObjectKind>,
+    #[serde(default)]
+    pub engine: Engine,
 }
 
 impl ExportRequest {
@@ -71,6 +85,10 @@ pub struct ExportInfo {
     /// `(a, b)`: something of kind `a` uses something of kind `b`.
     pub needs: Vec<(ObjectKind, ObjectKind)>,
     pub not_included: Vec<String>,
+    /// The database's dump tool, where it has one: whether it can be used, and
+    /// what its script would leave out.
+    pub tool: Option<find::ToolStatus>,
+    pub tool_not_included: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,6 +131,8 @@ pub async fn info(db: &Db, schema: &str) -> AppResult<ExportInfo> {
         kinds,
         needs,
         not_included,
+        tool: None,
+        tool_not_included: Vec::new(),
     })
 }
 
@@ -130,6 +150,7 @@ pub async fn export(db: &Db, req: &ExportRequest, out: &mut output::Output) -> A
 /// The structure part of the script as text, for showing before it is saved.
 pub async fn preview(db: &Db, mut req: ExportRequest, limit: usize) -> AppResult<String> {
     req.contents = Contents::Structure;
+    req.engine = Engine::BuiltIn;
     let mut out = output::Output::preview(limit);
     export(db, &req, &mut out).await?;
     Ok(out.text())

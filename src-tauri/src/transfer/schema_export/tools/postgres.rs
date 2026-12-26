@@ -1,7 +1,6 @@
 //! PostgreSQL through `pg_dump`: a custom-format dump, its contents list cut
 //! down to what was ticked, and `pg_restore` turning that into the script.
 
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -281,14 +280,14 @@ pub async fn export(
     script.args(["--file", "-"]).arg(&archive);
     // A patched pg_restore fences the script so psql runs no command found in
     // it. An older one does not, and its script is not passed on.
-    let guard = RefCell::new(Guard::default());
+    let mut guard = Guard::default();
     run::start(script, "pg_restore")?
         .copy(out, |line| {
-            guard.borrow_mut().read(line);
+            guard.read(line);
             line.to_string()
         })
         .await?;
-    if !guard.into_inner().held() {
+    if !guard.held() {
         return Err(AppError::Invalid(
             "This pg_restore is too old to protect the script from commands hidden in names or bodies. Update it, or use the built-in exporter.".into(),
         ));

@@ -21,7 +21,7 @@ async fn script(pool: &SqlitePool, contents: Contents, kinds: &[ObjectKind]) -> 
     let dir = tempfile::Builder::new().prefix("rp-export-").tempdir().unwrap();
     let path = dir.path().join("out.sql");
     let mut out = Output::create(path.to_str().unwrap(), false, Default::default(), Box::new(|_| {})).unwrap();
-    let req = ExportRequest { schema: "main".into(), contents, kinds: kinds.iter().copied().collect::<BTreeSet<_>>() };
+    let req = ExportRequest { engine: Default::default(), schema: "main".into(), contents, kinds: kinds.iter().copied().collect::<BTreeSet<_>>() };
     export(pool, &req, &mut out).await.unwrap();
     out.finish().unwrap();
     std::fs::read_to_string(path).unwrap()
@@ -116,7 +116,7 @@ async fn a_tampered_definition_is_refused() {
         let dir = tempfile::Builder::new().prefix("rp-export-").tempdir().unwrap();
         let path = dir.path().join("out.sql");
         let mut out = Output::create(path.to_str().unwrap(), false, Default::default(), Box::new(|_| {})).unwrap();
-        let req = ExportRequest { schema: "main".into(), contents: Contents::Structure, kinds: ALL.into_iter().collect() };
+        let req = ExportRequest { engine: Default::default(), schema: "main".into(), contents: Contents::Structure, kinds: ALL.into_iter().collect() };
         let err = export(&from, &req, &mut out).await.expect_err(sql).to_string();
         assert!(err.contains(name), "{err}");
     }

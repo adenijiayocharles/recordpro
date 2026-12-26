@@ -2,7 +2,7 @@ import { useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { Dialog } from "@/components/dialogs/Dialog";
 import { Button } from "@/components/common/ui";
-import { api, errorMessage, type ExportContents, type ExportKind, type ExportProgress } from "@/lib/api";
+import { api, errorMessage, type ExportContents, type ExportEngine, type ExportKind, type ExportProgress } from "@/lib/api";
 import { enabledKinds, formatBytes, initialKinds, KIND_LABELS, missingNeeds } from "@/lib/db/exportChoices";
 import { useLoad } from "@/lib/hooks/useLoad";
 import type { Conn } from "@/lib/types";
@@ -26,7 +26,14 @@ export function ExportSchemaDialog({ conn, schema, onClose }: { conn: Conn; sche
   const ticked = picked ?? (info ? initialKinds(info) : new Set<ExportKind>());
   const enabled = info ? enabledKinds(info, contents) : new Set<ExportKind>();
   const chosen = new Set([...ticked].filter((kind) => enabled.has(kind)));
-  const request = { schema, contents, kinds: [...chosen] };
+  const tool = info?.tool;
+  // mysqldump writes no GRANT, so it cannot do what that tick asks for.
+  const unusable = tool?.state === "unavailable" ? tool.reason : conn.config.driver === "mysql" && chosen.has("grants") ? "mysqldump does not write grants" : null;
+  const engine: ExportEngine = tool?.state === "ready" && unusable === null ? "tool" : "built_in";
+  const notIncluded = (engine === "tool" ? info?.tool_not_included : info?.not_included) ?? [];
+  const request = { schema, contents, kinds: [...chosen], engine };
+  /** Where a tool failed to write, for trying again with the built-in exporter. */
+  const [failed, setFailed] = useState<string | null>(null);
   const busy = job !== null;
   const ready = chosen.size > 0;
 
@@ -40,21 +47,32 @@ export function ExportSchemaDialog({ conn, schema, onClose }: { conn: Conn; sche
     setPicked(next);
   };
 
+  const write = async (path: string, using: ExportEngine) => {
+    const id = crypto.randomUUID();
+    setResult(null);
+    setFailed(null);
+    setProgress(null);
+    setJob(id);
+    try {
+      // The system dialog has already asked about replacing a file.
+      const report = await api.schemaExport(conn.id, id, { ...request, engine: using }, path, true, setProgress);
+      setResult({ saved: true, text: `Saved to ${report.path} (${formatBytes(report.bytes)}, ${report.exporter})` });
+    } catch (e) {
+      const text = errorMessage(e);
+      setResult({ saved: false, text });
+      if (using === "tool" && text !== "Export cancelled") setFailed(path);
+    } finally {
+      setJob(null);
+    }
+  };
+
   const run = async () => {
     setResult(null);
     try {
       const path = await save({ defaultPath: `${name}.sql`, filters: [{ name: "SQL", extensions: ["sql"] }] });
-      if (!path) return;
-      const id = crypto.randomUUID();
-      setProgress(null);
-      setJob(id);
-      // The system dialog has already asked about replacing a file.
-      const report = await api.schemaExport(conn.id, id, request, path, true, setProgress);
-      setResult({ saved: true, text: `Saved to ${report.path} (${formatBytes(report.bytes)}, ${report.exporter})` });
+      if (path) await write(path, engine);
     } catch (e) {
       setResult({ saved: false, text: errorMessage(e) });
-    } finally {
-      setJob(null);
     }
   };
 
@@ -96,11 +114,12 @@ export function ExportSchemaDialog({ conn, schema, onClose }: { conn: Conn; sche
                 {warning}
               </div>
             ))}
-            {info.not_included.length > 0 && (
+            {tool && <div className="field-note">{unusable === null && tool.state === "ready" ? `Using ${tool.label}.` : `Using the built-in exporter: ${unusable}.`}</div>}
+            {notIncluded.length > 0 && (
               <div className="field-note">
                 Not included:
                 <ul>
-                  {info.not_included.map((item) => (
+                  {notIncluded.map((item) => (
                     <li key={item}>{item}</li>
                   ))}
                 </ul>
@@ -125,6 +144,11 @@ export function ExportSchemaDialog({ conn, schema, onClose }: { conn: Conn; sche
         {result && (
           <div className={result.saved ? "field-note" : "banner error"} role={result.saved ? "status" : "alert"}>
             {result.text}
+          </div>
+        )}
+        {failed && !busy && (
+          <div>
+            <Button onClick={() => void write(failed, "built_in")}>Use the built-in exporter</Button>
           </div>
         )}
       </div>

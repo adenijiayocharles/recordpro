@@ -25,7 +25,7 @@ fn tool(mariadb: bool) -> Tool {
 const ALL: [ObjectKind; 5] = [ObjectKind::Tables, ObjectKind::Views, ObjectKind::Functions, ObjectKind::Triggers, ObjectKind::Events];
 
 fn req(contents: Contents, kinds: &[ObjectKind]) -> ExportRequest {
-    ExportRequest { schema: "shop".into(), contents, kinds: kinds.iter().copied().collect::<BTreeSet<_>>() }
+    ExportRequest { engine: Default::default(), schema: "shop".into(), contents, kinds: kinds.iter().copied().collect::<BTreeSet<_>>() }
 }
 
 fn flags(config: &ConnectionConfig, req: &ExportRequest, tool: &Tool, tunnel: Option<u16>) -> Result<Vec<String>, String> {
@@ -77,6 +77,17 @@ fn ssl_is_never_weakened() {
     assert!(flags(&c, &r, &tool(false), Some(61000)).is_err());
     assert!(flags(&c, &r, &tool(false), None).unwrap().iter().any(|x| x == "--ssl-mode=VERIFY_IDENTITY"));
     assert!(flags(&c, &r, &tool(true), None).unwrap().iter().any(|x| x == "--ssl-verify-server-cert"));
+}
+
+#[test]
+fn mariadb_is_not_trusted_to_insist_on_encryption() {
+    let r = req(Contents::Structure, &ALL);
+    // Its client carries on in the clear when the server offers no TLS.
+    assert!(flags(&config(Some(SslMode::Require)), &r, &tool(true), None).is_err());
+    let a = flags(&config(Some(SslMode::Prefer)), &r, &tool(true), None).unwrap();
+    for flag in ["--ssl", "--skip-ssl-verify-server-cert"] {
+        assert!(a.iter().any(|x| x == flag), "{flag} missing from {a:?}");
+    }
 }
 
 #[test]

@@ -23,7 +23,7 @@ async fn export_writes_the_chosen_schema() {
     let dir = tempfile::Builder::new().prefix("rp-export-").tempdir().unwrap();
     let path = dir.path().join("out.sql");
     let mut out = output::Output::create(path.to_str().unwrap(), false, Default::default(), Box::new(|_| {})).unwrap();
-    let req = ExportRequest { schema: "main".into(), contents: Contents::StructureAndData, kinds: [ObjectKind::Tables].into() };
+    let req = ExportRequest { engine: Default::default(), schema: "main".into(), contents: Contents::StructureAndData, kinds: [ObjectKind::Tables].into() };
     let used = export(&db, &req, &mut out).await.unwrap();
     out.finish().unwrap();
     assert_eq!(used, "built in");
@@ -57,7 +57,7 @@ async fn live_postgres_info_reports_what_depends_on_what() {
 #[tokio::test]
 async fn a_preview_is_the_structure_as_text_up_to_a_limit() {
     let db = memory("CREATE TABLE a (x); INSERT INTO a VALUES (1)").await;
-    let req = ExportRequest { schema: "main".into(), contents: Contents::StructureAndData, kinds: [ObjectKind::Tables].into() };
+    let req = ExportRequest { engine: Default::default(), schema: "main".into(), contents: Contents::StructureAndData, kinds: [ObjectKind::Tables].into() };
     let text = preview(&db, req.clone(), 10_000).await.unwrap();
     assert!(text.contains("CREATE TABLE a") && !text.contains("INSERT"), "{text}");
     let err = preview(&db, req, 20).await.unwrap_err().to_string();

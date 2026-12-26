@@ -76,7 +76,7 @@ async fn try_script(pool: &MySqlPool, contents: Contents, kinds: &[ObjectKind]) 
     let dir = tempfile::Builder::new().prefix("rp-export-").tempdir().unwrap();
     let path = dir.path().join("out.sql");
     let mut out = Output::create(path.to_str().unwrap(), false, Default::default(), Box::new(|_| {})).unwrap();
-    let req = ExportRequest { schema: "Rp Exp".into(), contents, kinds: kinds.iter().copied().collect::<BTreeSet<_>>() };
+    let req = ExportRequest { engine: Default::default(), schema: "Rp Exp".into(), contents, kinds: kinds.iter().copied().collect::<BTreeSet<_>>() };
     export(pool, &req, &mut out).await?;
     out.finish().unwrap();
     Ok(std::fs::read_to_string(path).unwrap())

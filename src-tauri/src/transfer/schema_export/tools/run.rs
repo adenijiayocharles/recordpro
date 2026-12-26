@@ -90,7 +90,7 @@ impl Running {
     pub async fn copy(
         mut self,
         out: &mut Output,
-        change: impl Fn(&str) -> String,
+        mut change: impl FnMut(&str) -> String,
     ) -> AppResult<()> {
         let Some(stdout) = self.child.stdout.take() else {
             return Err(AppError::Invalid(format!("{} gave no output", self.name)));

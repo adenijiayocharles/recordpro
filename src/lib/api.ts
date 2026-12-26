@@ -26,12 +26,19 @@ export interface ExportInfo {
   /** `[a, b]`: something of kind `a` uses something of kind `b`. */
   needs: [ExportKind, ExportKind][];
   not_included: string[];
+  /** The database's dump tool, where it has one. */
+  tool?: ToolStatus | null;
+  tool_not_included?: string[];
 }
+
+export type ToolStatus = { state: "ready"; label: string } | { state: "unavailable"; reason: string };
+export type ExportEngine = "tool" | "built_in";
 
 export interface SchemaExportRequest {
   schema: string;
   contents: ExportContents;
   kinds: ExportKind[];
+  engine: ExportEngine;
 }
 
 export interface ExportProgress {
@@ -521,12 +528,12 @@ const describeChanges = (table: string, changes: Change[]) => {
 };
 
 export const api = {
-  schemaExportInfo: (id: string, schema: string) => invoke<ExportInfo>("schema_export_info", { id, schema }),
+  schemaExportInfo: (id: string, schema: string) => invoke<ExportInfo>("schema_export_info", { id, schema, toolsDir: getSettings().toolsDir }),
   schemaPreview: (id: string, request: SchemaExportRequest) => invoke<string>("schema_preview", { id, request }),
   schemaExport: (id: string, job: string, request: SchemaExportRequest, path: string, overwrite: boolean, onProgress: (p: ExportProgress) => void) => {
     const channel = new Channel<ExportProgress>();
     channel.onmessage = onProgress;
-    return invoke<ExportReport>("schema_export", { id, job, request, path, overwrite, onProgress: channel });
+    return invoke<ExportReport>("schema_export", { id, job, request, path, overwrite, toolsDir: getSettings().toolsDir, onProgress: channel });
   },
   cancelExport: (job: string) => invoke<void>("cancel_export", { job }),
   listCharsets: (id: string) => invoke<Charset[]>("list_charsets", { id }),

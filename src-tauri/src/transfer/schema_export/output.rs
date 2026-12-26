@@ -38,7 +38,7 @@ impl Sink {
 pub struct Output {
     sink: Sink,
     cancel: Arc<AtomicBool>,
-    on_progress: Box<dyn FnMut(Progress) + Send>,
+    on_progress: Box<dyn FnMut(Progress) + Send + Sync>,
     object: String,
     reported: u64,
 }
@@ -48,7 +48,7 @@ impl Output {
         path: &str,
         overwrite: bool,
         cancel: Arc<AtomicBool>,
-        on_progress: Box<dyn FnMut(Progress) + Send>,
+        on_progress: Box<dyn FnMut(Progress) + Send + Sync>,
     ) -> AppResult<Self> {
         Ok(Self {
             sink: Sink::File(FileSink::create(path, overwrite)?),

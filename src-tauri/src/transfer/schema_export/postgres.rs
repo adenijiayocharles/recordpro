@@ -107,7 +107,19 @@ pub async fn unsupported(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> 
         UNION ALL SELECT format('foreign key %I on %I, which points to %I.%I', k.conname, c.relname, n.nspname, f.relname) FROM pg_constraint k \
             JOIN pg_class c ON c.oid = k.conrelid JOIN pg_class f ON f.oid = k.confrelid JOIN pg_namespace n ON n.oid = f.relnamespace \
             WHERE k.contype = 'f' AND c.relnamespace = $1::oid AND f.relnamespace <> $1::oid";
-    let outside = format!(
+    let mut found = Vec::new();
+    for row in query(pool, direct, oid).await? {
+        found.push(get::<String>(&row, 0)?);
+    }
+    found.extend(outside(pool, schema).await?);
+    Ok(found)
+}
+
+/// What no script of this one schema can bring with it, whoever writes it:
+/// things in other schemas that it uses, and definer functions' rights.
+pub async fn outside(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> {
+    let oid = schema_oid(pool, schema).await?;
+    let used = format!(
         "{MEMBERS} SELECT DISTINCT 'another schema''s ' || pg_describe_object(d.refclassid, d.refobjid, 0) || ', which is used here' \
          FROM pg_depend d JOIN member m ON m.classid = d.classid AND m.objid = d.objid \
          JOIN (SELECT 'pg_class'::regclass AS classid, oid, relnamespace AS ns FROM pg_class \
@@ -117,17 +129,29 @@ pub async fn unsupported(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> 
          WHERE x.ns <> $1::oid AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')"
     );
     let mut found = Vec::new();
-    for sql in [direct, outside.as_str()] {
-        for row in query(pool, sql, oid).await? {
-            found.push(get::<String>(&row, 0)?);
-        }
+    for row in query(pool, &used, oid).await? {
+        found.push(get::<String>(&row, 0)?);
     }
-    for (_, signature) in definer_routines(pool, schema_oid(pool, schema).await?).await? {
+    for signature in definers(pool, schema).await? {
         found.push(format!(
             "the owner's rights of {signature}: without Grants and owners it runs as its caller"
         ));
     }
     Ok(found)
+}
+
+/// The signatures of functions that run with their owner's rights, every name
+/// written in full so they can be run anywhere.
+pub async fn definers(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> {
+    let oid = schema_oid(pool, schema).await?;
+    let mut tx = pool.begin().await?;
+    sqlx::raw_sql("SET LOCAL search_path = ''").execute(&mut *tx).await?;
+    let rows = sqlx::query("SELECT o.oid::regprocedure::text FROM pg_proc o WHERE o.pronamespace = $1::oid AND o.prosecdef ORDER BY 1")
+        .bind(oid)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.rollback().await?;
+    rows.iter().map(|r| get(r, 0)).collect()
 }
 
 pub async fn counts(pool: &PgPool, schema: &str) -> AppResult<Vec<(ObjectKind, u64)>> {

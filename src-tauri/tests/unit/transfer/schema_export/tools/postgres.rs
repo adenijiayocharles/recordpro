@@ -160,7 +160,7 @@ async fn live_pg_dump_round_trip() {
     run(&pool, SETUP).await;
     let dir = tempfile::Builder::new().prefix("rp-export-").tempdir().unwrap();
     let path = dir.path().join("out.sql");
-    let req = ExportRequest { schema: "Rp Exp".into(), contents: Contents::StructureAndData, kinds: ALL.into_iter().filter(|k| *k != ObjectKind::Grants).collect() };
+    let req = ExportRequest { engine: Default::default(), schema: "Rp Exp".into(), contents: Contents::StructureAndData, kinds: ALL.into_iter().filter(|k| *k != ObjectKind::Grants).collect() };
     let mut out = Output::create(path.to_str().unwrap(), false, Default::default(), Box::new(|_| {})).unwrap();
     export((&dump, &restore), &env, &req, &mut out, &["a note".into()], &[r#""Rp Exp".zdefault()"#.into()]).await.unwrap();
     out.finish().unwrap();
@@ -202,7 +202,7 @@ async fn a_dump_tool_that_does_not_guard_its_script_is_refused() {
         Tool { path, major: 17, mariadb: false }
     };
     let dump = fake("pg_dump", "exit 0");
-    let req = ExportRequest { schema: "s".into(), contents: Contents::Structure, kinds: ALL.into() };
+    let req = ExportRequest { engine: Default::default(), schema: "s".into(), contents: Contents::Structure, kinds: ALL.into() };
     for (restore, guarded) in [
         ("case $1 in --list) ;; *) printf -- '-- old\\n\\nSELECT 1;\\n';; esac", false),
         ("case $1 in --list) ;; *) printf -- '-- new\\n\\n\\\\restrict k1\\nSELECT 1;\\n\\\\unrestrict k1\\n';; esac", true),
