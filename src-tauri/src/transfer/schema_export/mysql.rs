@@ -121,6 +121,30 @@ async fn may_see(pool: &MySqlPool, schema: &str, privileges: &[&str], global_onl
     Ok(false)
 }
 
+/// Functions of other databases that views call. MySQL keeps no list of them,
+/// so they are read from the definitions, where it writes them as `` `db`.`name`( ``.
+async fn functions_elsewhere(pool: &MySqlPool, schema: &str) -> AppResult<Vec<String>> {
+    let mut others = Vec::new();
+    for r in about(pool, "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME <> ?", schema).await? {
+        others.push(required(&r, 0)?);
+    }
+    let views = "SELECT TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME";
+    let mut found = std::collections::BTreeSet::new();
+    for r in about(pool, views, schema).await? {
+        let (view, definition) = (required(&r, 0)?, required(&r, 1)?);
+        for other in &others {
+            for after in definition.split(&format!("{}.`", quote_ident(other))).skip(1) {
+                if let Some((name, rest)) = after.split_once('`')
+                    && rest.starts_with('(')
+                {
+                    found.insert(format!("{other}.{name}, in another database, which view {view} uses"));
+                }
+            }
+        }
+    }
+    Ok(found.into_iter().collect())
+}
+
 /// What the database holds, or may hold, that the script will not rebuild.
 pub async fn unsupported(pool: &MySqlPool, schema: &str) -> AppResult<Vec<String>> {
     let mut found = Vec::new();
@@ -134,6 +158,21 @@ pub async fn unsupported(pool: &MySqlPool, schema: &str) -> AppResult<Vec<String
             required(&r, 0)?,
             required(&r, 1)?
         ));
+    }
+    let reached = "SELECT DISTINCT TABLE_SCHEMA, TABLE_NAME, VIEW_NAME FROM information_schema.VIEW_TABLE_USAGE WHERE VIEW_SCHEMA = ? AND TABLE_SCHEMA <> VIEW_SCHEMA";
+    for r in about(pool, reached, schema).await? {
+        found.push(format!(
+            "{}.{}, in another database, which view {} uses",
+            required(&r, 0)?,
+            required(&r, 1)?,
+            required(&r, 2)?
+        ));
+    }
+    found.extend(functions_elsewhere(pool, schema).await?);
+    // `Grants and owners` writes only what is granted on single tables.
+    let wide = "SELECT 1 FROM information_schema.SCHEMA_PRIVILEGES WHERE TABLE_SCHEMA = ? LIMIT 1";
+    if !about(pool, wide, schema).await?.is_empty() {
+        found.push("grants on the whole database, and any on single routines".into());
     }
     // Objects an account has no right to are not even listed for it.
     if !may_see(pool, schema, &["SELECT", "SHOW_ROUTINE"], true).await? {
@@ -291,6 +330,8 @@ pub async fn export(pool: &MySqlPool, req: &ExportRequest, out: &mut Output) -> 
 
 struct Stored {
     name: String,
+    /// An event's times are read in this zone.
+    zone: Option<String>,
     /// The mode it was written under; it can mean something else under another.
     mode: String,
     sql: String,
@@ -314,6 +355,7 @@ async fn stored(pool: &MySqlPool, kind: &str, schema: &str, name: &str, mode: us
     })?;
     Ok(Stored {
         name: name.to_string(),
+        zone: if kind == "EVENT" { text(row, 2)? } else { None },
         mode: required(row, mode)?,
         sql,
     })
@@ -403,10 +445,17 @@ fn delimited(s: &Stored, keep_definer: bool) -> AppResult<String> {
     while sql.contains(&delimiter) || sql.ends_with(';') && delimiter.starts_with(';') {
         delimiter = format!("${delimiter}$");
     }
-    Ok(format!(
+    let mut script = format!(
         "\nSET sql_mode = {};\nDELIMITER {delimiter}\n{sql}\n{delimiter}\nDELIMITER ;\n{SCRIPT_MODE}",
         literal(Driver::Mysql, &s.mode)
-    ))
+    );
+    if let Some(zone) = &s.zone {
+        script = format!(
+            "\nSET time_zone = {};{script}SET time_zone = '+00:00';\n",
+            literal(Driver::Mysql, zone)
+        );
+    }
+    Ok(script)
 }
 
 /// The `SELECT` expression that gives a column's value as a literal.

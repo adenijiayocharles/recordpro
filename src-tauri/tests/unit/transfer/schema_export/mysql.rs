@@ -235,3 +235,37 @@ async fn live_mysql_unreadable_routine_is_an_error() {
     run(&admin, "DROP USER rp_low@'%'").await;
     run(&admin, "DROP DATABASE `Rp Exp`").await;
 }
+
+#[tokio::test]
+async fn live_mysql_lists_what_reaches_into_another_database() {
+    let Some(s) = server() else { return };
+    let pool = pool(&s, &s.user, &s.password).await;
+    for sql in ["DROP DATABASE IF EXISTS rp_near", "DROP DATABASE IF EXISTS rp_far", "CREATE DATABASE rp_far", "CREATE DATABASE rp_near",
+        "CREATE TABLE rp_far.t (id int)", "CREATE FUNCTION rp_far.one() RETURNS int DETERMINISTIC RETURN 1",
+        "CREATE VIEW rp_near.v AS SELECT id FROM rp_far.t", "CREATE VIEW rp_near.w AS SELECT rp_far.one() AS n",
+        "DROP USER IF EXISTS rp_db@'%'", "CREATE USER rp_db@'%' IDENTIFIED BY 'x'", "GRANT SELECT ON rp_near.* TO rp_db@'%'"] {
+        run(&pool, sql).await;
+    }
+    let notes = unsupported(&pool, "rp_near").await.unwrap().join("\n");
+    for sql in ["DROP DATABASE rp_near", "DROP DATABASE rp_far", "DROP USER rp_db@'%'"] {
+        run(&pool, sql).await;
+    }
+    assert!(notes.contains("rp_far.t") && notes.contains("rp_far.one"), "{notes}");
+    assert!(notes.contains("grants on the whole database"), "{notes}");
+}
+
+#[tokio::test]
+async fn live_mysql_an_event_keeps_the_time_it_fires() {
+    let Some(s) = server() else { return };
+    let pool = pool(&s, &s.user, &s.password).await;
+    run(&pool, "DROP DATABASE IF EXISTS `Rp Exp`").await;
+    load(&s, "CREATE DATABASE `Rp Exp`; SET time_zone = '+05:00'; CREATE EVENT `Rp Exp`.later ON SCHEDULE AT '2030-01-01 10:00:00' DO SELECT 1;\n");
+    const WHEN: &str = "SELECT CONCAT(EXECUTE_AT, ' ', TIME_ZONE) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'Rp Exp'";
+    let before = lines(&pool, WHEN).await;
+    let script = try_script(&pool, Contents::Structure, &ALL).await.unwrap();
+    run(&pool, "DROP DATABASE `Rp Exp`").await;
+    load(&s, &script);
+    let after = lines(&pool, WHEN).await;
+    run(&pool, "DROP DATABASE `Rp Exp`").await;
+    assert_eq!(after, before, "{script}");
+}

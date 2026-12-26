@@ -37,12 +37,14 @@ struct PgTools {
 
 /// The tools ready to run, or why they cannot be.
 async fn pg_tools(pool: &sqlx::PgPool, access: &Access<'_>) -> AppResult<Result<PgTools, String>> {
-    let server: i32 = sqlx::query("SELECT current_setting('server_version_num')::int / 10000")
+    // `SHOW` calls no function, so nothing on the search path is run.
+    let version: String = sqlx::raw_sql("SHOW server_version_num")
         .fetch_one(pool)
         .await?
-        .try_get(0)?;
+        .try_get_unchecked(0)?;
+    let server = version.parse::<u32>().unwrap_or_default() / 10_000;
     let dump = locate("pg_dump", access).await?;
-    if let ToolStatus::Unavailable { reason } = find::status("pg_dump", dump.clone(), Some(server.unsigned_abs())) {
+    if let ToolStatus::Unavailable { reason } = find::status("pg_dump", dump.clone(), Some(server)) {
         return Ok(Err(reason));
     }
     let (Some(dump), Some(restore)) = (dump, locate("pg_restore", access).await?) else {
@@ -86,7 +88,7 @@ pub async fn offer(db: &Db, access: &Access<'_>, schema: &str) -> AppResult<Opti
                 Ok(t) => find::status("pg_dump", Some(t.dump), None),
                 Err(reason) => ToolStatus::Unavailable { reason },
             };
-            (status, postgres::outside(pool, schema).await?)
+            (status, postgres::tool_notes(pool, schema).await?)
         }
         Db::MySql(pool) => {
             let status = match mysqldump(access, schema).await? {
@@ -109,7 +111,7 @@ pub async fn run(db: &Db, access: &Access<'_>, req: &ExportRequest, out: &mut Ou
     match db {
         Db::Postgres(pool) => {
             let t = pg_tools(pool, access).await?.map_err(AppError::Invalid)?;
-            let notes = postgres::outside(pool, schema).await?;
+            let notes = postgres::tool_notes(pool, schema).await?;
             let definers = postgres::definers(pool, schema).await?;
             tools::postgres::export((&t.dump, &t.restore), &t.env, req, out, &notes, &definers).await?;
             Ok(format!("pg_dump {}", t.dump.major))

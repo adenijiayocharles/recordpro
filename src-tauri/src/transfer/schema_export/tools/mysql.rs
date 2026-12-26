@@ -87,7 +87,7 @@ pub fn args(
         }
     }
 
-    for f in ["--default-character-set=utf8mb4", "--single-transaction", "--hex-blob", "--no-tablespaces", "--skip-add-drop-table"] {
+    for f in ["--default-character-set=utf8mb4", "--single-transaction", "--hex-blob", "--no-tablespaces", "--skip-add-drop-table", "--skip-comments"] {
         flag(f);
     }
     let with_tables = req.wants(ObjectKind::Tables);

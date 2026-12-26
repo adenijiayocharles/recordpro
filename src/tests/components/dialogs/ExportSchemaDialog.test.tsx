@@ -88,7 +88,6 @@ describe("ExportSchemaDialog", () => {
   it("says which tool it will use, and uses it", async () => {
     mocks.schemaExportInfo.mockResolvedValue(ready);
     await open();
-    expect(screen.getByText("Using pg_dump 18.")).toBeTruthy();
     expect(screen.getByText("another schema's table")).toBeTruthy();
     expect(screen.queryByText("aggregate total")).toBeNull();
     await userEvent.click(saveButton());
@@ -118,5 +117,14 @@ describe("ExportSchemaDialog", () => {
     render(<ExportSchemaDialog conn={{ id: "c1", config: { driver: "mysql", name: "shop" } } as unknown as Conn} schema="shop" onClose={() => undefined} />);
     await userEvent.click(await screen.findByRole("checkbox", { name: "Grants and owners" }));
     expect(screen.getByText("Using the built-in exporter: mysqldump does not write grants.")).toBeTruthy();
+  });
+  it("lets the built-in exporter be chosen instead of a ready tool", async () => {
+    mocks.schemaExportInfo.mockResolvedValue(ready);
+    await open();
+    expect((screen.getByRole("radio", { name: "pg_dump 18" }) as HTMLInputElement).checked).toBe(true);
+    await userEvent.click(screen.getByRole("radio", { name: "Built-in exporter" }));
+    expect(screen.getByText("aggregate total")).toBeTruthy();
+    await userEvent.click(saveButton());
+    expect(mocks.schemaExport.mock.calls[0][2].engine).toBe("built_in");
   });
 });

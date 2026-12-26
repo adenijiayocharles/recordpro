@@ -36,7 +36,7 @@ fn flags(config: &ConnectionConfig, req: &ExportRequest, tool: &Tool, tunnel: Op
 fn everything_is_asked_for_from_one_snapshot() {
     let a = flags(&config(None), &req(Contents::StructureAndData, &ALL), &tool(false), None).unwrap();
     assert_eq!(a[0], "--defaults-file=/tmp/o.cnf");
-    for flag in ["--single-transaction", "--hex-blob", "--no-tablespaces", "--set-gtid-purged=OFF", "--skip-add-drop-table", "--triggers", "--routines", "--events", "--host=db.example.com", "--port=3307", "--user=ann", "--ssl-mode=DISABLED"] {
+    for flag in ["--single-transaction", "--hex-blob", "--no-tablespaces", "--set-gtid-purged=OFF", "--skip-add-drop-table", "--skip-comments", "--triggers", "--routines", "--events", "--host=db.example.com", "--port=3307", "--user=ann", "--ssl-mode=DISABLED"] {
         assert!(a.iter().any(|x| x == flag), "{flag} missing from {a:?}");
     }
     // The whole database, so routines come before the views that call them.

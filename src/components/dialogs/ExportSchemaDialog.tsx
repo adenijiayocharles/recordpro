@@ -29,7 +29,9 @@ export function ExportSchemaDialog({ conn, schema, onClose }: { conn: Conn; sche
   const tool = info?.tool;
   // mysqldump writes no GRANT, so it cannot do what that tick asks for.
   const unusable = tool?.state === "unavailable" ? tool.reason : conn.config.driver === "mysql" && chosen.has("grants") ? "mysqldump does not write grants" : null;
-  const engine: ExportEngine = tool?.state === "ready" && unusable === null ? "tool" : "built_in";
+  const usable = tool?.state === "ready" && unusable === null ? tool.label : null;
+  const [preferred, setPreferred] = useState<ExportEngine>("tool");
+  const engine: ExportEngine = usable === null ? "built_in" : preferred;
   const notIncluded = (engine === "tool" ? info?.tool_not_included : info?.not_included) ?? [];
   const request = { schema, contents, kinds: [...chosen], engine };
   /** Where a tool failed to write, for trying again with the built-in exporter. */
@@ -114,7 +116,25 @@ export function ExportSchemaDialog({ conn, schema, onClose }: { conn: Conn; sche
                 {warning}
               </div>
             ))}
-            {tool && <div className="field-note">{unusable === null && tool.state === "ready" ? `Using ${tool.label}.` : `Using the built-in exporter: ${unusable}.`}</div>}
+            {unusable !== null && <div className="field-note">Using the built-in exporter: {unusable}.</div>}
+            {usable !== null && (
+              <fieldset className="fieldset" disabled={busy}>
+                <legend className="ddl-h">Exporter</legend>
+                <div className="check-row">
+                  {(
+                    [
+                      ["tool", usable],
+                      ["built_in", "Built-in exporter"],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <label key={value} className="check">
+                      <input type="radio" name="exporter" checked={engine === value} onChange={() => setPreferred(value)} />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            )}
             {notIncluded.length > 0 && (
               <div className="field-note">
                 Not included:

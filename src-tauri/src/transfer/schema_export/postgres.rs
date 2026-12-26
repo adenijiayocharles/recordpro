@@ -90,10 +90,10 @@ async fn schema_oid(pool: &PgPool, schema: &str) -> AppResult<i64> {
         .ok_or_else(|| AppError::Invalid(format!("There is no schema named {schema}")))
 }
 
-/// What the schema holds that the script will not rebuild.
-pub async fn unsupported(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> {
+async fn unsupported_on(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> {
     let oid = schema_oid(pool, schema).await?;
-    let direct = "SELECT format('aggregate %I', proname) FROM pg_proc WHERE pronamespace = $1::oid AND prokind = 'a' \
+    let direct = "SELECT format('aggregate %I', proname) FROM pg_proc o WHERE pronamespace = $1::oid AND prokind = 'a' \
+            AND NOT EXISTS (SELECT 1 FROM pg_depend e WHERE e.classid = 'pg_proc'::regclass AND e.objid = o.oid AND e.deptype = 'e') \
         UNION ALL SELECT format(CASE WHEN relispartition THEN 'partition %I and its rows' WHEN relkind = 'p' THEN 'partitioned table %I and its rows' \
             WHEN relkind = 'f' THEN 'foreign table %I' ELSE 'inherited table %I and its rows' END, relname) FROM pg_class c \
             WHERE relnamespace = $1::oid AND relkind IN ('r', 'p', 'f') AND (relispartition OR relkind <> 'r' OR EXISTS (SELECT 1 FROM pg_inherits WHERE inhrelid = c.oid)) \
@@ -111,14 +111,21 @@ pub async fn unsupported(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> 
     for row in query(pool, direct, oid).await? {
         found.push(get::<String>(&row, 0)?);
     }
-    found.extend(outside(pool, schema).await?);
+    found.extend(outside_on(pool, schema).await?);
     Ok(found)
 }
 
 /// What no script of this one schema can bring with it, whoever writes it:
-/// things in other schemas that it uses, and definer functions' rights.
-pub async fn outside(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> {
+/// things in other schemas and extensions that it uses, and definer rights.
+async fn outside_on(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> {
     let oid = schema_oid(pool, schema).await?;
+    let extensions = format!(
+        "{MEMBERS} SELECT format('the extension %I, which must be installed first', e.extname) FROM pg_extension e \
+         WHERE e.extname <> 'plpgsql' AND (e.extnamespace = $1::oid OR EXISTS (SELECT 1 FROM pg_depend d \
+             JOIN member m ON m.classid = d.classid AND m.objid = d.objid \
+             JOIN pg_depend x ON x.classid = d.refclassid AND x.objid = d.refobjid AND x.deptype = 'e' \
+             WHERE x.refclassid = 'pg_extension'::regclass AND x.refobjid = e.oid)) ORDER BY 1"
+    );
     let used = format!(
         "{MEMBERS} SELECT DISTINCT 'another schema''s ' || pg_describe_object(d.refclassid, d.refobjid, 0) || ', which is used here' \
          FROM pg_depend d JOIN member m ON m.classid = d.classid AND m.objid = d.objid \
@@ -129,10 +136,12 @@ pub async fn outside(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> {
          WHERE x.ns <> $1::oid AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')"
     );
     let mut found = Vec::new();
-    for row in query(pool, &used, oid).await? {
-        found.push(get::<String>(&row, 0)?);
+    for sql in [&extensions, &used] {
+        for row in query(pool, sql, oid).await? {
+            found.push(get::<String>(&row, 0)?);
+        }
     }
-    for signature in definers(pool, schema).await? {
+    for signature in definers_on(pool, schema).await? {
         found.push(format!(
             "the owner's rights of {signature}: without Grants and owners it runs as its caller"
         ));
@@ -140,21 +149,25 @@ pub async fn outside(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> {
     Ok(found)
 }
 
-/// The signatures of functions that run with their owner's rights, every name
-/// written in full so they can be run anywhere.
-pub async fn definers(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> {
-    let oid = schema_oid(pool, schema).await?;
-    let mut tx = pool.begin().await?;
-    sqlx::raw_sql("SET LOCAL search_path = ''").execute(&mut *tx).await?;
-    let rows = sqlx::query("SELECT o.oid::regprocedure::text FROM pg_proc o WHERE o.pronamespace = $1::oid AND o.prosecdef ORDER BY 1")
-        .bind(oid)
-        .fetch_all(&mut *tx)
-        .await?;
-    tx.rollback().await?;
+async fn tool_notes_on(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> {
+    // `pg_dump` writes these keys, and they fail to load without their target.
+    let keys = "SELECT format('schema %I, which foreign key %I on %I points to: load it first', n.nspname, k.conname, c.relname) \
+         FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_class f ON f.oid = k.confrelid JOIN pg_namespace n ON n.oid = f.relnamespace \
+         WHERE k.contype = 'f' AND c.relnamespace = $1::oid AND f.relnamespace <> $1::oid ORDER BY 1";
+    let mut found = outside_on(pool, schema).await?;
+    for row in query(pool, keys, schema_oid(pool, schema).await?).await? {
+        found.push(get::<String>(&row, 0)?);
+    }
+    Ok(found)
+}
+
+async fn definers_on(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> {
+    let sql = "SELECT o.oid::regprocedure::text FROM pg_proc o WHERE o.pronamespace = $1::oid AND o.prosecdef ORDER BY 1";
+    let rows = query(pool, sql, schema_oid(pool, schema).await?).await?;
     rows.iter().map(|r| get(r, 0)).collect()
 }
 
-pub async fn counts(pool: &PgPool, schema: &str) -> AppResult<Vec<(ObjectKind, u64)>> {
+async fn counts_on(pool: &PgPool, schema: &str) -> AppResult<Vec<(ObjectKind, u64)>> {
     let oid = schema_oid(pool, schema).await?;
     let relations = relations(pool, oid).await?;
     let of = |kind: &str| relations.iter().filter(|r| r.kind == kind).count() as u64;
@@ -178,8 +191,7 @@ pub async fn counts(pool: &PgPool, schema: &str) -> AppResult<Vec<(ObjectKind, u
     ])
 }
 
-/// Which kinds use which, from the objects' real dependencies.
-pub async fn needs(pool: &PgPool, schema: &str) -> AppResult<Vec<(ObjectKind, ObjectKind)>> {
+async fn needs_on(pool: &PgPool, schema: &str) -> AppResult<Vec<(ObjectKind, ObjectKind)>> {
     let oid = schema_oid(pool, schema).await?;
     let mut kinds: HashMap<Key, ObjectKind> = HashMap::new();
     for r in relations(pool, oid).await? {
@@ -217,7 +229,10 @@ pub async fn needs(pool: &PgPool, schema: &str) -> AppResult<Vec<(ObjectKind, Ob
     Ok(found.into_iter().collect())
 }
 
-pub async fn export(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResult<()> {
+/// One connection of our own with the session above, in a read-only snapshot.
+/// Every read of the schema goes through one: on the app's connections, names
+/// are looked up along a path where anyone may have planted a function.
+async fn reader(pool: &PgPool) -> AppResult<PgPool> {
     // A replacement connection would be outside the transaction, so there is
     // only ever the one.
     let connected = Arc::new(AtomicBool::new(false));
@@ -238,17 +253,63 @@ pub async fn export(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> App
         })
         .connect_with((*pool.connect_options()).clone())
         .await?;
-    // With one connection, this transaction covers every read that follows, so
-    // structure and rows are all as of the same moment.
-    let done = match sqlx::raw_sql("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+    if let Err(e) = sqlx::raw_sql("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&one)
         .await
     {
-        Ok(_) => write(&one, req, out).await,
-        Err(e) => Err(e.into()),
-    };
+        one.close().await;
+        return Err(e.into());
+    }
+    Ok(one)
+}
+
+pub async fn export(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResult<()> {
+    // With one connection, the reader's transaction covers every read, so
+    // structure and rows are all as of the same moment.
+    let one = reader(pool).await?;
+    let done = write(&one, req, out).await;
     one.close().await;
     done
+}
+
+/// What the schema holds that the script will not rebuild.
+pub async fn unsupported(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> {
+    let one = reader(pool).await?;
+    let found = unsupported_on(&one, schema).await;
+    one.close().await;
+    found
+}
+
+/// What a `pg_dump` script of the schema still needs from elsewhere.
+pub async fn tool_notes(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> {
+    let one = reader(pool).await?;
+    let found = tool_notes_on(&one, schema).await;
+    one.close().await;
+    found
+}
+
+/// The signatures of functions that run with their owner's rights, every name
+/// written in full so they can be run anywhere.
+pub async fn definers(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> {
+    let one = reader(pool).await?;
+    let found = definers_on(&one, schema).await;
+    one.close().await;
+    found
+}
+
+pub async fn counts(pool: &PgPool, schema: &str) -> AppResult<Vec<(ObjectKind, u64)>> {
+    let one = reader(pool).await?;
+    let found = counts_on(&one, schema).await;
+    one.close().await;
+    found
+}
+
+/// Which kinds use which, from the objects' real dependencies.
+pub async fn needs(pool: &PgPool, schema: &str) -> AppResult<Vec<(ObjectKind, ObjectKind)>> {
+    let one = reader(pool).await?;
+    let found = needs_on(&one, schema).await;
+    one.close().await;
+    found
 }
 
 async fn types(pool: &PgPool, schema: i64) -> AppResult<Vec<(i64, String, String)>> {
@@ -636,7 +697,7 @@ async fn write(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResul
         .collect();
 
     out.write("-- RecordPro schema export (PostgreSQL, built in). Load with psql or any client.\n")?;
-    for what in unsupported(pool, schema).await? {
+    for what in unsupported_on(pool, schema).await? {
         out.write(&format!("-- Not included: {}\n", what.replace(['\r', '\n'], " ")))?;
     }
     if !req.structure() {
