@@ -399,8 +399,16 @@ pub async fn table_ddl_parts(
         } else {
             ""
         };
+        // `pg_get_viewdef` leaves these out, and they decide who may see what.
+        let with: String = sqlx::query(
+            "SELECT coalesce(' WITH (' || array_to_string(reloptions, ', ') || ')', '') FROM pg_class WHERE oid = $1",
+        )
+        .bind(rel.oid)
+        .fetch_one(pool)
+        .await?
+        .try_get(0)?;
         let mut out = format!(
-            "CREATE {what} {name} AS\n{}{unfilled};\n",
+            "CREATE {what} {name}{with} AS\n{}{unfilled};\n",
             def.trim().trim_end_matches(';')
         );
         if options.comments {

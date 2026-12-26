@@ -2,6 +2,9 @@
 //! definitions, and rows it writes as literals. Read on one connection inside a
 //! consistent snapshot. The script is for the `mysql` client (`DELIMITER`).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use futures_util::StreamExt;
 use sqlx::mysql::{MySqlPool, MySqlPoolOptions, MySqlRow};
 use sqlx::{AssertSqlSafe, Row};
@@ -132,11 +135,20 @@ pub async fn unsupported(pool: &MySqlPool, schema: &str) -> AppResult<Vec<String
 }
 
 pub async fn export(pool: &MySqlPool, req: &ExportRequest, out: &mut Output) -> AppResult<()> {
+    // A replacement connection would be outside the transaction, so there is
+    // only ever the one.
+    let connected = Arc::new(AtomicBool::new(false));
     let one = MySqlPoolOptions::new()
         .max_connections(1)
         .test_before_acquire(false)
-        .after_connect(|conn, _| {
+        .max_lifetime(None)
+        .idle_timeout(None)
+        .after_connect(move |conn, _| {
+            let again = connected.swap(true, Ordering::SeqCst);
             Box::pin(async move {
+                if again {
+                    return Err(sqlx::Error::Protocol("the export's connection was lost".into()));
+                }
                 sqlx::raw_sql(SESSION).execute(conn).await?;
                 Ok(())
             })

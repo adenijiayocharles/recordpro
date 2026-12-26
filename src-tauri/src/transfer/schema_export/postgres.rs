@@ -3,6 +3,8 @@
 //! full, and objects are created in the order `pg_depend` says they need.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_util::StreamExt;
 use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
@@ -18,7 +20,9 @@ use crate::transfer::schema_export::{ExportRequest, ObjectKind};
 
 /// The session the export reads with.
 const SESSION: &str = "SET search_path = ''; SET DateStyle = 'ISO, YMD'; SET IntervalStyle = 'postgres'; \
-    SET bytea_output = 'hex'; SET extra_float_digits = 1; SET statement_timeout = 0";
+    SET bytea_output = 'hex'; SET extra_float_digits = 1; SET statement_timeout = 0; \
+    SET default_transaction_read_only = on; SET row_security = off; \
+    SELECT pg_catalog.set_config(name, 'view, foreign-table', false) FROM pg_catalog.pg_settings WHERE name = 'restrict_nonsystem_relation_kind'";
 
 /// Every catalog row of the schema that can carry a dependency, mapped to the
 /// object it is part of: `r` a table or view, `t` a type, `p` a function.
@@ -122,11 +126,20 @@ pub async fn unsupported(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> 
 }
 
 pub async fn export(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResult<()> {
+    // A replacement connection would be outside the transaction, so there is
+    // only ever the one.
+    let connected = Arc::new(AtomicBool::new(false));
     let one = PgPoolOptions::new()
         .max_connections(1)
         .test_before_acquire(false)
-        .after_connect(|conn, _| {
+        .max_lifetime(None)
+        .idle_timeout(None)
+        .after_connect(move |conn, _| {
+            let again = connected.swap(true, Ordering::SeqCst);
             Box::pin(async move {
+                if again {
+                    return Err(sqlx::Error::Protocol("the export's connection was lost".into()));
+                }
                 sqlx::raw_sql(SESSION).execute(conn).await?;
                 Ok(())
             })
@@ -285,7 +298,7 @@ async fn rows_of(pool: &PgPool, schema: &str, table: (i64, &str), out: &mut Outp
         return Ok(());
     }
     let full = format!("{}.{}", qi(schema), qi(table.1));
-    let literals: Vec<String> = names.iter().map(|c| format!("quote_nullable({c}::text)")).collect();
+    let literals: Vec<String> = names.iter().map(|c| format!("format('%L', {c})")).collect();
     let mut inserts = Inserts::new(format!(
         "INSERT INTO {full} ({}){overriding} VALUES ",
         names.join(", ")

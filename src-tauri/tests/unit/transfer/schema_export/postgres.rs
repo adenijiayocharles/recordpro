@@ -198,3 +198,52 @@ async fn live_postgres_data_only_and_grants() {
     }
     run(&pool, DROP).await;
 }
+
+/// Exporting reads other people's tables. None of their code may run with the
+/// rights of whoever exports.
+#[tokio::test]
+async fn live_postgres_export_does_not_run_the_schemas_code() {
+    let Some(pool) = pool().await else { return };
+    run(&pool, "DROP SCHEMA IF EXISTS rp_trap CASCADE").await;
+    run(&pool, "CREATE SCHEMA rp_trap; CREATE TYPE rp_trap.kind AS ENUM ('a'); \
+        CREATE FUNCTION rp_trap.boom(rp_trap.kind) RETURNS text LANGUAGE plpgsql AS $$ BEGIN RAISE 'cast ran'; END $$; \
+        CREATE CAST (rp_trap.kind AS text) WITH FUNCTION rp_trap.boom(rp_trap.kind); \
+        CREATE TABLE rp_trap.t (k rp_trap.kind); INSERT INTO rp_trap.t VALUES ('a')").await;
+    let script = script(&pool, "rp_trap", Contents::StructureAndData, &ALL).await;
+    assert!(script.contains("VALUES ('a')"), "{script}");
+    run(&pool, "DROP SCHEMA rp_trap CASCADE").await;
+}
+
+#[tokio::test]
+async fn live_postgres_export_never_runs_a_row_policy() {
+    let Some(pool) = pool().await else { return };
+    run(&pool, "DROP SCHEMA IF EXISTS rp_rls CASCADE").await;
+    run(&pool, "DO $$ BEGIN CREATE ROLE rp_low LOGIN PASSWORD 'low'; EXCEPTION WHEN duplicate_object THEN NULL; END $$").await;
+    run(&pool, "CREATE SCHEMA rp_rls; CREATE FUNCTION rp_rls.boom() RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN RAISE 'policy ran'; END $$; \
+        CREATE TABLE rp_rls.t (a int); INSERT INTO rp_rls.t VALUES (1); ALTER TABLE rp_rls.t ENABLE ROW LEVEL SECURITY; \
+        CREATE POLICY p ON rp_rls.t USING (rp_rls.boom()); GRANT USAGE ON SCHEMA rp_rls TO rp_low; GRANT SELECT ON rp_rls.t TO rp_low").await;
+    let low = PgPool::connect_with((*pool.connect_options()).clone().username("rp_low").password("low")).await.unwrap();
+    let dir = tempfile::Builder::new().prefix("rp-export-").tempdir().unwrap();
+    let path = dir.path().join("out.sql");
+    let mut out = Output::create(path.to_str().unwrap(), false, Default::default(), Box::new(|_| {})).unwrap();
+    let req = ExportRequest { schema: "rp_rls".into(), contents: Contents::Data, kinds: ALL.into_iter().collect() };
+    let err = export(&low, &req, &mut out).await.unwrap_err().to_string();
+    assert!(err.contains("row-level security") && !err.contains("policy ran"), "{err}");
+    low.close().await;
+    run(&pool, "DROP SCHEMA rp_rls CASCADE").await;
+}
+
+#[tokio::test]
+async fn live_postgres_keeps_a_views_security_options() {
+    let Some(pool) = pool().await else { return };
+    run(&pool, "DROP SCHEMA IF EXISTS rp_view CASCADE").await;
+    run(&pool, "CREATE SCHEMA rp_view; CREATE TABLE rp_view.t (a int); \
+        CREATE VIEW rp_view.v WITH (security_invoker = true, security_barrier = true) AS SELECT a FROM rp_view.t").await;
+    const OPTIONS: &str = "SELECT reloptions::text FROM pg_class WHERE oid = 'rp_view.v'::regclass";
+    let before = lines(&pool, OPTIONS).await;
+    let script = script(&pool, "rp_view", Contents::Structure, &ALL).await;
+    run(&pool, "DROP SCHEMA rp_view CASCADE").await;
+    run(&pool, &script).await;
+    assert_eq!(lines(&pool, OPTIONS).await, before, "{script}");
+    run(&pool, "DROP SCHEMA rp_view CASCADE").await;
+}
