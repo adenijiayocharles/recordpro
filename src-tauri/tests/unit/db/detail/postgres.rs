@@ -584,10 +584,10 @@ async fn live_catalog_queries_call_nothing_planted_in_public() {
             look(&$name).await;
         };
     }
-    step!("version".to_string(), driver::version(&pool).await);
-    step!("schema".to_string(), driver::schema(&pool).await);
-    step!("custom types".to_string(), custom_types(&pool).await);
-    step!("relations".to_string(), relations(&pool, "rp_t").await);
+    step!("version", driver::version(&pool).await);
+    step!("schema", driver::schema(&pool).await);
+    step!("custom types", custom_types(&pool).await);
+    step!("relations", relations(&pool, "rp_t").await);
     for t in ["a", "b", "loose", "parted", "v", "m"] {
         step!(format!("detail {t}"), table_detail(&pool, "rp_t", t).await);
         for qualify in [true, false] {
