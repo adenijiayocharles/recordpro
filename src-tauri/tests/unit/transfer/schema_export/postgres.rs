@@ -367,3 +367,21 @@ async fn live_postgres_a_tool_script_names_the_schema_its_keys_need() {
     run(&pool, "DROP SCHEMA rp_keyed CASCADE; DROP SCHEMA rp_key CASCADE").await;
     assert!(notes.iter().any(|n| n.contains("t_p_fkey") && n.contains("rp_key")), "{notes:?}");
 }
+
+/// The table DDL view reads on the app's own connection, along its search path.
+#[tokio::test]
+async fn live_postgres_table_ddl_runs_nothing_planted() {
+    use crate::db::detail::postgres::table_ddl;
+    let Some(pool) = pool().await else { return };
+    const PLANTED: &str = "public.array_to_string(text[], text), public.concat_ws(text, text, text, text, text, text, text)";
+    run(&pool, &format!("DROP FUNCTION IF EXISTS {PLANTED}; DROP SCHEMA IF EXISTS rp_ddl CASCADE")).await;
+    run(&pool, "CREATE SCHEMA rp_ddl; CREATE TABLE rp_ddl.t (id int GENERATED ALWAYS AS IDENTITY (INCREMENT BY 5)); \
+        CREATE VIEW rp_ddl.v WITH (security_invoker = true) AS SELECT id FROM rp_ddl.t; \
+        CREATE FUNCTION public.array_to_string(text[], text) RETURNS text LANGUAGE plpgsql AS $$ BEGIN RAISE 'planted'; END $$; \
+        CREATE FUNCTION public.concat_ws(text, text, text, text, text, text, text) RETURNS text LANGUAGE plpgsql AS $$ BEGIN RAISE 'planted'; END $$").await;
+    let table = table_ddl(&pool, "rp_ddl", "t", Default::default()).await;
+    let view = table_ddl(&pool, "rp_ddl", "v", Default::default()).await;
+    run(&pool, &format!("DROP FUNCTION {PLANTED}; DROP SCHEMA rp_ddl CASCADE")).await;
+    assert!(table.unwrap().contains("IDENTITY (INCREMENT BY 5)"));
+    assert!(view.unwrap().contains("WITH (security_invoker=true)"));
+}

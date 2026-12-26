@@ -361,29 +361,53 @@ pub async fn table_ddl(
 /// The options of an identity column's sequence that are not what it would get
 /// anyway, as ` (…)`.
 async fn identity_options(pool: &PgPool, table: sqlx::postgres::types::Oid, column: &str) -> AppResult<String> {
+    // Only columns are selected and the text is made here, so nothing is called
+    // that could be planted on the search path.
     let row = sqlx::query(
-        "SELECT concat_ws(' ', \
-            CASE WHEN s.seqincrement <> 1 THEN 'INCREMENT BY ' || s.seqincrement END, \
-            CASE WHEN s.seqmin <> CASE WHEN s.seqincrement > 0 THEN 1 ELSE t.low END THEN 'MINVALUE ' || s.seqmin END, \
-            CASE WHEN s.seqmax <> CASE WHEN s.seqincrement > 0 THEN t.high ELSE -1 END THEN 'MAXVALUE ' || s.seqmax END, \
-            CASE WHEN s.seqstart <> CASE WHEN s.seqincrement > 0 THEN s.seqmin ELSE s.seqmax END THEN 'START WITH ' || s.seqstart END, \
-            CASE WHEN s.seqcache <> 1 THEN 'CACHE ' || s.seqcache END, \
-            CASE WHEN s.seqcycle THEN 'CYCLE' END) \
-         FROM pg_attribute a \
-         JOIN pg_depend d ON d.refclassid = 'pg_class'::regclass AND d.refobjid = a.attrelid AND d.refobjsubid = a.attnum AND d.deptype = 'i' \
-         JOIN pg_sequence s ON s.seqrelid = d.objid \
-         JOIN (VALUES ('int2'::regtype, -32768::int8, 32767::int8), ('int4'::regtype, -2147483648, 2147483647), \
-              ('int8'::regtype, -9223372036854775808, 9223372036854775807)) t(type, low, high) ON t.type = s.seqtypid \
+        "SELECT s.seqincrement, s.seqmin, s.seqmax, s.seqstart, s.seqcache, s.seqcycle, a.atttypid::int8 \
+         FROM pg_catalog.pg_attribute a \
+         JOIN pg_catalog.pg_depend d ON d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.refobjid = a.attrelid \
+             AND d.refobjsubid = a.attnum AND d.deptype = 'i' \
+         JOIN pg_catalog.pg_sequence s ON s.seqrelid = d.objid \
          WHERE a.attrelid = $1 AND a.attname = $2",
     )
     .bind(table)
     .bind(column)
     .fetch_optional(pool)
     .await?;
-    let options: String = match row {
-        Some(r) => r.try_get(0)?,
-        None => String::new(),
+    let Some(row) = row else {
+        return Ok(String::new());
     };
+    let (increment, min, max, start): (i64, i64, i64, i64) =
+        (row.try_get(0)?, row.try_get(1)?, row.try_get(2)?, row.try_get(3)?);
+    let (cache, cycle, type_oid): (i64, bool, i64) = (row.try_get(4)?, row.try_get(5)?, row.try_get(6)?);
+    // int2, else int4, else int8.
+    let (low, high) = match type_oid {
+        21 => (i64::from(i16::MIN), i64::from(i16::MAX)),
+        23 => (i64::from(i32::MIN), i64::from(i32::MAX)),
+        _ => (i64::MIN, i64::MAX),
+    };
+    let up = increment > 0;
+    let mut options = Vec::new();
+    if increment != 1 {
+        options.push(format!("INCREMENT BY {increment}"));
+    }
+    if min != if up { 1 } else { low } {
+        options.push(format!("MINVALUE {min}"));
+    }
+    if max != if up { high } else { -1 } {
+        options.push(format!("MAXVALUE {max}"));
+    }
+    if start != if up { min } else { max } {
+        options.push(format!("START WITH {start}"));
+    }
+    if cache != 1 {
+        options.push(format!("CACHE {cache}"));
+    }
+    if cycle {
+        options.push("CYCLE".into());
+    }
+    let options = options.join(" ");
     Ok(if options.is_empty() { options } else { format!(" ({options})") })
 }
 
@@ -429,13 +453,14 @@ pub async fn table_ddl_parts(
             ""
         };
         // `pg_get_viewdef` leaves these out, and they decide who may see what.
-        let with: String = sqlx::query(
-            "SELECT coalesce(' WITH (' || array_to_string(reloptions, ', ') || ')', '') FROM pg_class WHERE oid = $1",
-        )
-        .bind(rel.oid)
-        .fetch_one(pool)
-        .await?
-        .try_get(0)?;
+        // Joined here: a function called from SQL is looked up along the
+        // search path, where one may have been planted.
+        let reloptions: Option<Vec<String>> = sqlx::query("SELECT reloptions FROM pg_catalog.pg_class WHERE oid = $1")
+            .bind(rel.oid)
+            .fetch_one(pool)
+            .await?
+            .try_get(0)?;
+        let with = reloptions.map_or_else(String::new, |o| format!(" WITH ({})", o.join(", ")));
         let mut out = format!(
             "CREATE {what} {name}{with} AS\n{}{unfilled};\n",
             def.trim().trim_end_matches(';')
