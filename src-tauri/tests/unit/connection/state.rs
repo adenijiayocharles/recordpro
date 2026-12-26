@@ -1252,3 +1252,43 @@ async fn a_long_binary_value_changed_elsewhere_is_noticed() {
     ran(db, "UPDATE t SET b = zeroblob(20000)").await;
     assert!(db.apply_planned(&planned, true).await.unwrap().committed);
 }
+
+#[tokio::test]
+async fn a_commit_that_fails_is_reported_and_leaves_no_transaction_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = &conns.get("s").await.unwrap().db;
+    ran(db, "CREATE TABLE p (id INTEGER PRIMARY KEY)").await;
+    ran(db, "CREATE TABLE c (id INTEGER PRIMARY KEY, p INTEGER REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED)").await;
+    ran(db, "INSERT INTO p VALUES (1)").await;
+    ran(db, "INSERT INTO c VALUES (1, 1)").await;
+    let detail = db.table_detail("main", "c").await.unwrap();
+    let edit: crate::db::edit::RowEdit = serde_json::from_value(serde_json::json!({
+        "kind": "update", "key": [{"column": "id", "value": "1"}], "set": [{"column": "p", "value": "9"}],
+        "expect": [{"column": "p", "cell": 1}],
+    }))
+    .unwrap();
+    let planned =
+        crate::db::edit::plan_edits(Driver::Sqlite, "main", "c", &detail, &[edit]).unwrap();
+    for one_tx in [true, false] {
+        let report = db
+            .apply_planned(&planned, one_tx)
+            .await
+            .expect("a report, not a bare error");
+        assert!(!report.committed, "one_tx {one_tx}");
+        let error = report.statements[0].error.clone().unwrap_or_default();
+        assert!(error.contains("FOREIGN KEY"), "{error}");
+        assert_eq!(
+            serde_json::json!(ran(db, "SELECT p FROM c").await),
+            serde_json::json!([[1]])
+        );
+    }
+    // Nothing is left open on the pool's connections.
+    let report = db.apply_planned(&planned, true).await.unwrap();
+    assert!(
+        report.statements[0]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("FOREIGN KEY"))
+    );
+}

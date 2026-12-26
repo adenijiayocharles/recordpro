@@ -69,7 +69,11 @@ macro_rules! run_on {
                     match crate::db::edit::row_count_problem(&p.label, done.rows_affected()) {
                         None => {
                             if own {
-                                sqlx::raw_sql("COMMIT").execute(&mut *conn).await?;
+                                if let Err(e) = sqlx::raw_sql("COMMIT").execute(&mut *conn).await {
+                                    report.statements[i].error = Some(e.to_string());
+                                    failed = true;
+                                    break;
+                                }
                             }
                             report.statements[i].ran = true;
                         }
@@ -94,6 +98,19 @@ macro_rules! run_on {
                 }
             }
         }
+        // A commit can fail (a deferred constraint), and SQLite then keeps the
+        // transaction open.
+        if $one_tx && !failed {
+            match sqlx::raw_sql("COMMIT").execute(&mut *conn).await {
+                Ok(_) => report.committed = true,
+                Err(e) => {
+                    if let Some(last) = report.statements.last_mut() {
+                        last.error = Some(e.to_string());
+                    }
+                    failed = true;
+                }
+            }
+        }
         if $one_tx {
             if failed {
                 let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
@@ -113,13 +130,11 @@ macro_rules! run_on {
                         s.ran = false;
                     }
                 }
-            } else {
-                sqlx::raw_sql("COMMIT").execute(&mut *conn).await?;
-                report.committed = true;
             }
         } else {
             // Ends the failed statement's own transaction, if it had one.
             if failed && planned.iter().any(|p| p.guard.is_some()) {
+                // After a failed commit there may be nothing to roll back.
                 let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
             }
             report.committed = !failed;
@@ -129,6 +144,14 @@ macro_rules! run_on {
             if sqlx::raw_sql(sql).execute(&mut *conn).await.is_err() {
                 conn.close_on_drop();
             }
+        }
+        // A connection still inside a transaction must not go back to the pool.
+        // One that can begin and end another is not.
+        if failed
+            && (sqlx::raw_sql($begin).execute(&mut *conn).await.is_err()
+                || sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.is_err())
+        {
+            conn.close_on_drop();
         }
         report
     }};
