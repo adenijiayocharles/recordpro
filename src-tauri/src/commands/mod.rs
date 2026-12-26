@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use crate::transfer::compare::{self, Diff, DiffKind, DiffRow, Script, Target};
 use crate::db::change::{self, ApplyReport, Change, Planned};
-use crate::db::detail::can_page;
 use crate::db::detail::{DdlOptions, ForeignKey, Plan, TableDetail};
 use crate::db::edit::{self, RowEdit};
 use crate::db::drivers::mongo::{
@@ -22,7 +21,7 @@ use tauri::State;
 use crate::connection::config::{ConnectionConfig, Driver, SecretStatus, Secrets};
 use crate::db::{Db, Page, QueryError, QueryRun, Schema, Sort, sample};
 use crate::error::{AppError, AppResult};
-use crate::storage::history::{HistoryEntry, NewEntry};
+use crate::storage::history::HistoryEntry;
 use crate::connection::state::{self, AppState, OpenConn};
 use crate::{storage::secrets, connection::tunnel};
 
