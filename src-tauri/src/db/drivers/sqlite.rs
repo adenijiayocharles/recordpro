@@ -10,7 +10,7 @@ use sqlx::{
 
 use crate::db::{
     ColumnInfo, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
-    all_columns_tie_break, clamp_paging, order_clause, query_error, where_clause,
+    all_columns_tie_break, binary, clamp_paging, order_clause, query_error, where_clause,
 };
 use crate::error::{AppError, AppResult};
 
@@ -192,7 +192,7 @@ pub async fn stream_table(
     let mut stream = sqlx::query(AssertSqlSafe(sql)).fetch(pool);
     let (mut buf, mut total) = (Vec::with_capacity(chunk.min(1000)), 0u64);
     while let Some(row) = stream.next().await {
-        buf.push(row_values(&row?));
+        buf.push(row_values(&row?, None));
         if buf.len() >= chunk {
             total += buf.len() as u64;
             sink(&buf)?;
@@ -247,7 +247,7 @@ pub async fn page(
     .fetch_all(pool)
     .await?;
     Ok(Page {
-        rows: rows.iter().map(row_values).collect(),
+        rows: rows.iter().map(|r| row_values(r, SHOWN)).collect(),
         total,
     })
 }
@@ -335,10 +335,11 @@ pub async fn run_from(
                     skipped += 1;
                     continue;
                 }
-                let values = row_values(&row);
+                let values = row_values(&row, SHOWN);
                 bytes += crate::db::row_bytes(&values);
                 // Stop at the row count, or at the byte cap (always keeping one row).
-                if rows.len() >= fetch_size || (bytes > crate::db::MAX_RESULT_BYTES && !rows.is_empty())
+                if rows.len() >= fetch_size
+                    || (bytes > crate::db::MAX_RESULT_BYTES && !rows.is_empty())
                 {
                     truncated = true;
                     break;
@@ -398,13 +399,16 @@ fn to_query_error(e: sqlx::Error, sql: &str) -> QueryError {
     }
 }
 
-fn row_values(row: &SqliteRow) -> Vec<Value> {
-    (0..row.len()).map(|i| cell(row, i)).collect()
+/// What the window shows: long binary values carry only their length.
+const SHOWN: Option<usize> = Some(binary::SHOWN_LIMIT);
+
+fn row_values(row: &SqliteRow, limit: Option<usize>) -> Vec<Value> {
+    (0..row.len()).map(|i| cell(row, i, limit)).collect()
 }
 
 /// SQLite is dynamically typed: a column's declared type says little about
 /// what a cell holds, so decode by what is actually stored.
-fn cell(row: &SqliteRow, i: usize) -> Value {
+fn cell(row: &SqliteRow, i: usize, limit: Option<usize>) -> Value {
     match row.try_get_raw(i) {
         Ok(raw) if raw.is_null() => return Value::Null,
         Err(_) => return Value::Null,
@@ -424,7 +428,7 @@ fn cell(row: &SqliteRow, i: usize) -> Value {
         return Value::String(v);
     }
     if let Ok(v) = row.try_get::<Vec<u8>, _>(i) {
-        return Value::String(format!("<blob {} bytes>", v.len()));
+        return binary::cell(&v, limit);
     }
     Value::Null
 }

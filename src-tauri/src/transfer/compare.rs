@@ -7,17 +7,47 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::connection::config::Driver;
+use crate::db::binary;
 use crate::db::quote::{literal, q};
 use crate::error::{AppError, AppResult};
 
-/// Cells arrive as text from every driver, so they are compared as text.
-type Cell = Option<String>;
+/// Text as the driver gave it, or the hex of binary data. They are never equal
+/// to each other, and only the second is written as a binary literal.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Datum {
+    Text(String),
+    Binary(String),
+}
+
+impl Datum {
+    fn shown(&self) -> String {
+        match self {
+            Datum::Text(t) => t.clone(),
+            Datum::Binary(hex) => format!("0x{hex}"),
+        }
+    }
+}
+
+impl Serialize for Datum {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.shown())
+    }
+}
+
+type Cell = Option<Datum>;
 
 fn cell(v: &Value) -> Cell {
     match v {
         Value::Null => None,
-        Value::String(s) => Some(s.clone()),
-        other => Some(other.to_string()),
+        Value::String(s) => Some(Datum::Text(s.clone())),
+        other => Some(match binary::parts(other) {
+            Some((length, hex)) => match hex {
+                Some(h) => Datum::Binary(h.to_string()),
+                // Tables are read in full, so this does not happen here.
+                None => Datum::Text(binary::text(length, None)),
+            },
+            None => Datum::Text(other.to_string()),
+        }),
     }
 }
 
@@ -115,7 +145,10 @@ pub fn compare(left: Table, right: Table, key: &[String]) -> AppResult<Diff> {
                 )));
             }
             if seen.insert(k.clone(), rows.len()).is_some() {
-                let shown: Vec<String> = k.iter().map(|c| c.clone().unwrap_or_default()).collect();
+                let shown: Vec<String> = k
+                    .iter()
+                    .map(|c| c.as_ref().map(Datum::shown).unwrap_or_default())
+                    .collect();
                 return Err(AppError::Invalid(format!(
                     "The key ({}) is not unique in the {side} table: {} appears more than once. Choose a different key.",
                     key.join(", "),
@@ -204,7 +237,10 @@ const MAX_SCRIPT_STATEMENTS: usize = 5000;
 fn value_sql(driver: Driver, v: &Cell) -> String {
     match v {
         None => "NULL".into(),
-        Some(s) => literal(driver, &s.replace('\0', "")),
+        Some(Datum::Text(s)) => literal(driver, &s.replace('\0', "")),
+        Some(Datum::Binary(hex)) => {
+            binary::literal(driver, hex).unwrap_or_else(|| literal(driver, &format!("\\x{hex}")))
+        }
     }
 }
 

@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::connection::config::Driver;
+use crate::db::binary;
 use crate::db::quote::{literal, q};
 use crate::error::{AppError, AppResult};
 
@@ -86,8 +87,26 @@ fn text_of(v: &Value) -> Option<String> {
     match v {
         Value::Null => None,
         Value::String(s) => Some(s.clone()),
-        other => Some(other.to_string()),
+        other => Some(match binary::parts(other) {
+            Some((length, hex)) => binary::text(length, hex),
+            None => other.to_string(),
+        }),
     }
+}
+
+/// Refuses rows from the window that hold a binary value too long to have been
+/// sent, rather than writing something that stands in for it.
+pub fn check_complete(rows: &[Vec<Value>]) -> AppResult<()> {
+    let cut = rows
+        .iter()
+        .flatten()
+        .any(|v| matches!(binary::parts(v), Some((_, None))));
+    if cut {
+        return Err(AppError::Invalid(
+            "These rows hold binary values too large to export from a result. Export the table itself instead.".into(),
+        ));
+    }
+    Ok(())
 }
 
 impl Exporter {
@@ -189,7 +208,10 @@ impl Exporter {
                         .columns
                         .iter()
                         .cloned()
-                        .zip(row.iter().cloned())
+                        .zip(row.iter().map(|v| match binary::parts(v) {
+                            Some((length, hex)) => Value::String(binary::text(length, hex)),
+                            None => v.clone(),
+                        }))
                         .collect();
                     out.push_str(if self.wrote_row { ",\n  " } else { "\n  " });
                     out.push_str(&serde_json::to_string(&object).unwrap_or_else(|_| "{}".into()));
@@ -239,7 +261,14 @@ impl Exporter {
             Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
             Value::Number(n) => n.to_string(),
             Value::String(s) => literal(self.driver, &s.replace('\0', "")),
-            other => literal(self.driver, &other.to_string()),
+            other => match binary::parts(other) {
+                // Every row written as SQL holds its bytes (`check_complete`,
+                // and whole-table reads have no limit).
+                Some((length, hex)) => hex
+                    .and_then(|h| binary::literal(self.driver, h))
+                    .unwrap_or_else(|| binary::text(length, hex)),
+                None => literal(self.driver, &other.to_string()),
+            },
         }
     }
 }

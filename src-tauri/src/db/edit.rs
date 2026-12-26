@@ -5,6 +5,7 @@
 
 use serde::Deserialize;
 
+use super::binary;
 use super::change::{Planned, check_name, invalid};
 use super::detail::{ColumnDetail, TableDetail};
 use super::quote::{literal, q, qualified};
@@ -13,9 +14,50 @@ use crate::error::AppResult;
 
 /// One column's value. `None` is NULL.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(from = "Sent")]
 pub struct Value {
     pub column: String,
     pub value: Option<String>,
+    /// `value` is the hex of binary data, not text.
+    pub binary: bool,
+}
+
+/// As the window sends it: text, or a binary cell as it was given one.
+#[derive(Deserialize)]
+struct Sent {
+    column: String,
+    value: Option<SentValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SentValue {
+    Text(String),
+    Binary {
+        #[serde(rename = "$binary")]
+        _length: u64,
+        #[serde(rename = "$hex")]
+        hex: Option<String>,
+    },
+}
+
+/// Stands for a binary value too long to have been sent: it is not hex, so no
+/// statement can be written with it.
+const NOT_SENT: &str = "?";
+
+impl From<Sent> for Value {
+    fn from(sent: Sent) -> Self {
+        let binary = matches!(sent.value, Some(SentValue::Binary { .. }));
+        let value = sent.value.map(|v| match v {
+            SentValue::Text(t) => t,
+            SentValue::Binary { hex, .. } => hex.unwrap_or_else(|| NOT_SENT.into()),
+        });
+        Self {
+            column: sent.column,
+            value,
+            binary,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -36,9 +78,9 @@ pub enum RowEdit {
 }
 
 /// What the database says about a statement's row count. An UPDATE or DELETE
-/// must touch exactly one row; MySQL reports 0 for an UPDATE that changed
-/// nothing, which is fine.
-pub fn row_count_problem(label: &str, affected: u64, mysql: bool) -> Option<String> {
+/// must match exactly one row. The MySQL driver asks for matched rows rather
+/// than changed ones, so 0 means the row is not there on every database.
+pub fn row_count_problem(label: &str, affected: u64) -> Option<String> {
     if !matches!(label, "UPDATE" | "DELETE") {
         return None;
     }
@@ -47,7 +89,7 @@ pub fn row_count_problem(label: &str, affected: u64, mysql: bool) -> Option<Stri
             "The statement matched {affected} rows, but only one was expected. Nothing should be changed by it."
         ));
     }
-    if affected == 0 && !(mysql && label == "UPDATE") {
+    if affected == 0 {
         return Some(
             "The statement matched no row. It may have been changed or deleted since it was loaded."
                 .into(),
@@ -70,9 +112,16 @@ fn column<'a>(driver: Driver, d: &'a TableDetail, name: &str) -> AppResult<&'a C
     }
 }
 
-fn value_sql(driver: Driver, v: &Option<String>) -> AppResult<String> {
-    match v {
+fn value_sql(driver: Driver, v: &Value) -> AppResult<String> {
+    match &v.value {
         None => Ok("NULL".into()),
+        Some(hex) if v.binary => match binary::literal(driver, hex) {
+            Some(sql) => Ok(sql),
+            None => invalid(format!(
+                "The binary value in {} is too large to copy or match here",
+                v.column
+            )),
+        },
         Some(text) if text.contains('\0') => invalid("A value cannot contain a NUL character"),
         Some(text) => Ok(literal(driver, text)),
     }
@@ -99,13 +148,13 @@ fn where_key(driver: Driver, d: &TableDetail, key: &[Value]) -> AppResult<String
         let Some(v) = key.iter().find(|k| k.column.eq_ignore_ascii_case(&pk.name)) else {
             return invalid(format!("The primary key column {} is missing", pk.name));
         };
-        let Some(text) = &v.value else {
+        if v.value.is_none() {
             return invalid(format!("The primary key column {} cannot be NULL", pk.name));
-        };
+        }
         parts.push(format!(
             "{} = {}",
             q(driver, &pk.name),
-            value_sql(driver, &Some(text.clone()))?
+            value_sql(driver, v)?
         ));
     }
     if key.len() != pks.len() {
@@ -121,7 +170,7 @@ fn assignments(driver: Driver, d: &TableDetail, set: &[Value]) -> AppResult<Vec<
         if out.iter().any(|(n, _)| n.eq_ignore_ascii_case(&c.name)) {
             return invalid(format!("Column {} is set twice", c.name));
         }
-        out.push((c.name.clone(), value_sql(driver, &v.value)?));
+        out.push((c.name.clone(), value_sql(driver, v)?));
     }
     Ok(out)
 }

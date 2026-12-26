@@ -68,7 +68,13 @@ export interface Opened {
   schema: Schema;
 }
 
-export type Cell = string | number | boolean | null;
+/** Bytes. `$hex` is left out when the value is too long to send. */
+export interface Binary {
+  $binary: number;
+  $hex?: string;
+}
+
+export type Cell = string | number | boolean | Binary | null;
 
 export interface Page {
   rows: Cell[][];
@@ -350,7 +356,7 @@ export type Change = AddColumn | AddIndex | DropColumn | DropIndex | RenameColum
 export interface Value {
   column: string;
   /** `null` is NULL. */
-  value: string | null;
+  value: string | Binary | null;
 }
 
 export type RowEdit =

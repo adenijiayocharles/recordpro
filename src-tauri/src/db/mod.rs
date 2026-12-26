@@ -1,6 +1,7 @@
 //! Database layer. Each driver module has the same functions; `Db` picks one.
 //! Table data and editor results use the same row format, so one grid shows both.
 
+pub mod binary;
 pub mod change;
 pub mod detail;
 pub mod drivers;
@@ -11,6 +12,9 @@ pub mod sample;
 
 use drivers::{mongo, mysql, postgres, redis_console, redisdb, sqlite};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use sqlx::{MySqlPool, PgPool, SqlitePool};
 
 use crate::error::{AppError, AppResult};
@@ -136,7 +140,8 @@ pub enum QueryRun {
 /// dropped, so an open transaction or a changed setting cannot leak to the
 /// next user of the pool.
 pub enum Session {
-    Sqlite(sqlx::pool::PoolConnection<sqlx::Sqlite>),
+    /// With the flag that stops what it is running: SQLite has no server to ask.
+    Sqlite(sqlx::pool::PoolConnection<sqlx::Sqlite>, Arc<AtomicBool>),
     Postgres(sqlx::pool::PoolConnection<sqlx::Postgres>),
     MySql(sqlx::pool::PoolConnection<sqlx::MySql>),
 }
@@ -159,7 +164,15 @@ impl Session {
                 .ok()?
                 .try_get(0)
                 .ok(),
-            Session::Sqlite(_) => None,
+            Session::Sqlite(..) => None,
+        }
+    }
+
+    /// Setting this stops the statement a SQLite session is running.
+    pub fn stopper(&self) -> Option<Arc<AtomicBool>> {
+        match self {
+            Session::Sqlite(_, stop) => Some(stop.clone()),
+            Session::Postgres(_) | Session::MySql(_) => None,
         }
     }
 
@@ -181,7 +194,13 @@ impl Session {
     /// `run`, leaving out the first `skip` rows.
     pub async fn run_from(&mut self, sql: &str, skip: u64, fetch_size: usize) -> QueryRun {
         let outcome = match self {
-            Session::Sqlite(c) => sqlite::run_from(c, sql, skip, fetch_size).await,
+            Session::Sqlite(c, stop) => {
+                // Waits for a statement still being stopped, so that lowering
+                // the flag cannot let it carry on.
+                let _ = c.lock_handle().await;
+                stop.store(false, Ordering::SeqCst);
+                sqlite::run_from(c, sql, skip, fetch_size).await
+            }
             Session::Postgres(c) => postgres::run_from(c, sql, skip, fetch_size).await,
             Session::MySql(c) => mysql::run_from(c, sql, skip, fetch_size).await,
         };
@@ -195,7 +214,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         match self {
-            Session::Sqlite(c) => c.close_on_drop(),
+            Session::Sqlite(c, _) => c.close_on_drop(),
             Session::Postgres(c) => c.close_on_drop(),
             Session::MySql(c) => c.close_on_drop(),
         }
@@ -269,7 +288,7 @@ pub enum Db {
     MySql(MySqlPool),
     Mongo(mongo::Mongo),
     /// Behind an `Arc` because it holds the login and certificates, which would make every variant large.
-    Redis(std::sync::Arc<redisdb::Redis>),
+    Redis(Arc<redisdb::Redis>),
 }
 
 /// What SQL-only operations say about a MongoDB or Redis data source.
@@ -372,7 +391,16 @@ impl Db {
     /// tables last from one run to the next.
     pub async fn open_session(&self) -> AppResult<Session> {
         Ok(match self {
-            Db::Sqlite(p) => Session::Sqlite(p.acquire().await?),
+            Db::Sqlite(p) => {
+                let mut conn = p.acquire().await?;
+                let stop = Arc::new(AtomicBool::new(false));
+                let asked = stop.clone();
+                // Returning false interrupts the statement, which undoes it.
+                conn.lock_handle()
+                    .await?
+                    .set_progress_handler(1000, move || !asked.load(Ordering::SeqCst));
+                Session::Sqlite(conn, stop)
+            }
             Db::Postgres(p) => Session::Postgres(p.acquire().await?),
             Db::MySql(p) => Session::MySql(p.acquire().await?),
             Db::Mongo(_) | Db::Redis(_) => return Err(not_sql()),

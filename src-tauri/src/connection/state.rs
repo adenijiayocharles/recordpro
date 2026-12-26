@@ -8,12 +8,12 @@ use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 
 use crate::connection::config::{ConnectionConfig, Driver};
+use crate::connection::tunnel::{self, Tunnel};
 use crate::db::{self, Db};
 use crate::error::{AppError, AppResult};
 use crate::storage::history::History;
 use crate::storage::secrets::SecretStore;
 use crate::storage::store::ConnectionStore;
-use crate::connection::tunnel::{self, Tunnel};
 
 /// Everything the commands share.
 pub struct AppState {
@@ -172,7 +172,9 @@ pub async fn open(
                 .await?,
             )
         }
-        Driver::Postgres => Db::Postgres(db::drivers::postgres::connect(config, password, port).await?),
+        Driver::Postgres => {
+            Db::Postgres(db::drivers::postgres::connect(config, password, port).await?)
+        }
         Driver::Mysql => Db::MySql(db::drivers::mysql::connect(config, password, port).await?),
         Driver::Mongodb => Db::Mongo(db::drivers::mongo::connect(config, password, port).await?),
         Driver::Redis => Db::Redis(std::sync::Arc::new(
@@ -234,6 +236,8 @@ pub struct Connections {
     /// The server's id for each session's connection, kept apart from the
     /// session itself so a running query (which holds the session) can be stopped.
     backends: tokio::sync::Mutex<HashMap<(String, String), i64>>,
+    /// The same for SQLite sessions, which are stopped from inside the process.
+    stops: tokio::sync::Mutex<HashMap<(String, String), Arc<AtomicBool>>>,
 }
 
 impl Connections {
@@ -241,6 +245,7 @@ impl Connections {
     pub async fn insert(&self, id: String, conn: OpenConn) {
         self.sessions.lock().await.retain(|(c, _), _| c != &id);
         self.backends.lock().await.retain(|(c, _), _| c != &id);
+        self.stops.lock().await.retain(|(c, _), _| c != &id);
         let previous = self.map.write().await.insert(id, Arc::new(conn));
         if let Some(old) = previous {
             old.db.close().await;
@@ -263,6 +268,9 @@ impl Connections {
         if let Some(backend) = session.backend_id().await {
             self.backends.lock().await.insert(key.clone(), backend);
         }
+        if let Some(stop) = session.stopper() {
+            self.stops.lock().await.insert(key.clone(), stop);
+        }
         let s = Arc::new(tokio::sync::Mutex::new(session));
         sessions.insert(key, s.clone());
         Ok(s)
@@ -273,12 +281,17 @@ impl Connections {
         let key = (id.to_string(), console.to_string());
         self.sessions.lock().await.remove(&key);
         self.backends.lock().await.remove(&key);
+        self.stops.lock().await.remove(&key);
     }
 
     /// Stop the statement a console is running, if the server can. The session
     /// stays open. Returns whether a stop was asked for.
     pub async fn cancel(&self, id: &str, console: &str) -> AppResult<bool> {
         let key = (id.to_string(), console.to_string());
+        if let Some(stop) = self.stops.lock().await.get(&key) {
+            stop.store(true, Ordering::SeqCst);
+            return Ok(true);
+        }
         let backend = self.backends.lock().await.get(&key).copied();
         match backend {
             Some(b) => {
@@ -301,6 +314,7 @@ impl Connections {
     pub async fn remove(&self, id: &str) {
         self.sessions.lock().await.retain(|(conn, _), _| conn != id);
         self.backends.lock().await.retain(|(conn, _), _| conn != id);
+        self.stops.lock().await.retain(|(conn, _), _| conn != id);
         let conn = self.map.write().await.remove(id);
         if let Some(conn) = conn {
             conn.db.close().await;

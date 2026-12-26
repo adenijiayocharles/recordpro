@@ -25,7 +25,7 @@ const MYSQL_SHORT_WAIT: &str = "SET SESSION lock_wait_timeout = 10";
 const MYSQL_USUAL_WAIT: &str = "SET SESSION lock_wait_timeout = DEFAULT";
 
 macro_rules! run_on {
-    ($pool:expr, $planned:expr, $one_tx:expr, $begin:expr, $mysql:expr, $before:expr, $after:expr) => {{
+    ($pool:expr, $planned:expr, $one_tx:expr, $begin:expr, $before:expr, $after:expr) => {{
         let planned: &[Planned] = $planned;
         let mut report = ApplyReport {
             statements: outcomes(planned),
@@ -47,8 +47,7 @@ macro_rules! run_on {
                 .await
             {
                 Ok(done) => {
-                    match crate::db::edit::row_count_problem(&p.label, done.rows_affected(), $mysql)
-                    {
+                    match crate::db::edit::row_count_problem(&p.label, done.rows_affected()) {
                         None => report.statements[i].ran = true,
                         Some(problem) => {
                             report.statements[i].error = Some(problem);
@@ -102,7 +101,6 @@ pub async fn apply_pg(pool: &PgPool, planned: &[Planned], one_tx: bool) -> AppRe
         planned,
         one_tx,
         PG_BEGIN,
-        false,
         limit.then_some(PG_SHORT_WAIT),
         limit.then_some(PG_USUAL_WAIT)
     ))
@@ -118,7 +116,6 @@ pub async fn apply_sqlite(
         planned,
         one_tx,
         "BEGIN",
-        false,
         None::<&str>,
         None::<&str>
     ))
@@ -140,7 +137,6 @@ pub async fn apply_mysql(
         planned,
         one_tx && only_rows,
         "START TRANSACTION",
-        true,
         Some(MYSQL_SHORT_WAIT),
         Some(MYSQL_USUAL_WAIT)
     );

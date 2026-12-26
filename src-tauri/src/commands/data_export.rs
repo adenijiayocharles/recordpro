@@ -137,6 +137,7 @@ pub async fn export_rows(
     to: Destination,
     state: State<'_, AppState>,
 ) -> AppResult<ExportOutcome> {
+    export::check_complete(&rows)?;
     let driver = state.conns.get(&id).await?.config.driver;
     let mut exporter = Exporter::new(
         options.clone(),
@@ -167,7 +168,6 @@ pub async fn export_preview(
     text.push_str(&exporter.end());
     Ok(text)
 }
-
 
 /// Save text the user asked to save (a table's DDL, for one), to a path they chose.
 #[tauri::command]
