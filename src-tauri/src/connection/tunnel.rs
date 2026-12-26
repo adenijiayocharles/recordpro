@@ -22,7 +22,7 @@ const SECRET_ENV: &str = "RECORDPRO_SSH_SECRET";
 
 pub struct Tunnel {
     /// Held so the process is killed when the tunnel is dropped.
-    _child: Child,
+    child: Mutex<Child>,
     pub local_port: u16,
 }
 
@@ -160,6 +160,26 @@ fn only_listener(found: Option<Vec<u32>>, ssh_pid: Option<u32>) -> bool {
     }
 }
 
+impl Tunnel {
+    #[cfg(test)]
+    pub fn over(child: Child, local_port: u16) -> Self {
+        Self {
+            child: Mutex::new(child),
+            local_port,
+        }
+    }
+
+    /// Whether `ssh` is still running. It exits when the server stops answering
+    /// (`ServerAliveInterval`), and the forwarded port goes with it.
+    pub fn is_open(&self) -> bool {
+        let mut child = self
+            .child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !matches!(child.try_wait(), Ok(Some(_)))
+    }
+}
+
 pub async fn open(
     ssh: &SshConfig,
     remote_host: &str,
@@ -235,7 +255,7 @@ pub async fn open(
                 )));
             }
             return Ok(Tunnel {
-                _child: child,
+                child: Mutex::new(child),
                 local_port,
             });
         }

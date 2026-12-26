@@ -945,3 +945,77 @@ async fn generated_columns_and_myisam_on_mysql() {
     assert!(report.statements[0].ran);
     ran(db, "DROP DATABASE rp_replay").await;
 }
+
+#[tokio::test]
+async fn a_source_whose_tunnel_died_says_so() {
+    let child = tokio::process::Command::new("true").spawn().unwrap();
+    let conns = Connections::default();
+    let mut conn = memory_conn("t").await;
+    conn._tunnel = Some(crate::connection::tunnel::Tunnel::over(child, 1));
+    conns.insert("t".into(), conn).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let Err(e) = conns.get("t").await else {
+        panic!("the source still looks connected")
+    };
+    assert!(e.to_string().contains("SSH tunnel"), "{e}");
+}
+
+#[tokio::test]
+async fn disconnecting_stops_a_console_and_does_not_wait_for_queries() {
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = conns.get("s").await.unwrap().db.clone();
+    ran(&db, "CREATE TABLE t (x INTEGER)").await;
+    let session = conns.session("s", "c").await.unwrap();
+    let long = "INSERT INTO t WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<6000000) SELECT x FROM c";
+    let console = tokio::spawn(async move { session.lock().await.run_from(long, 0, 1).await });
+    let beside = tokio::spawn({
+        let db = db.clone();
+        let read = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<3000000) SELECT count(*) FROM c";
+        async move { db.run(read, 1).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let asked = std::time::Instant::now();
+    conns.remove("s").await;
+    assert!(
+        asked.elapsed() < Duration::from_millis(500),
+        "waited {:?}",
+        asked.elapsed()
+    );
+    let outcome = soon("the console statement", console).await.unwrap();
+    assert!(
+        matches!(outcome, crate::db::QueryRun::Error { .. }),
+        "it was not stopped"
+    );
+    beside.await.unwrap();
+}
+
+#[tokio::test]
+async fn too_many_rows_without_a_transaction_does_not_claim_nothing_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = &conns.get("s").await.unwrap().db;
+    ran(db, "CREATE TABLE t (x INTEGER)").await;
+    ran(db, "INSERT INTO t VALUES (1), (1)").await;
+    let planned = [crate::db::change::Planned {
+        sql: "UPDATE t SET x = 2".into(),
+        label: "UPDATE".into(),
+        change: 0,
+        no_transaction: false,
+        destructive: false,
+    }];
+    let report = db.apply_planned(&planned, false).await.unwrap();
+    let error = report.statements[0].error.clone().unwrap();
+    assert!(
+        error.contains("cannot be undone") && !error.contains("Nothing should"),
+        "{error}"
+    );
+    let report = db.apply_planned(&planned, true).await.unwrap();
+    assert!(
+        !report.statements[0]
+            .error
+            .clone()
+            .unwrap()
+            .contains("cannot be undone")
+    );
+}

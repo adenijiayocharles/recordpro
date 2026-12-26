@@ -234,6 +234,16 @@ struct Pinned {
     stop: Option<Arc<AtomicBool>>,
 }
 
+const STOP_LIMIT: Duration = Duration::from_secs(3);
+
+/// Close a connection, waiting only a moment: closing a pool waits for its
+/// queries, which nobody should have to. A busy one finishes in the background.
+async fn close(conn: Arc<OpenConn>) {
+    let closing = tokio::spawn(async move { conn.db.close().await });
+    // Dropping the handle leaves the task running.
+    let _ = tokio::time::timeout(Duration::from_millis(200), closing).await;
+}
+
 /// Empty while the connection is being opened.
 type Slot = Arc<tokio::sync::OnceCell<Pinned>>;
 
@@ -254,7 +264,7 @@ impl Connections {
         let previous = self.map.write().await.insert(id.clone(), Arc::new(conn));
         self.sessions.lock().await.retain(|(c, _), _| c != &id);
         if let Some(old) = previous {
-            old.db.close().await;
+            close(old).await;
         }
     }
 
@@ -324,19 +334,48 @@ impl Connections {
     }
 
     pub async fn get(&self, id: &str) -> AppResult<Arc<OpenConn>> {
-        self.map
+        let conn = self
+            .map
             .read()
             .await
             .get(id)
             .cloned()
-            .ok_or_else(|| AppError::UnknownConnection(id.to_string()))
+            .ok_or_else(|| AppError::UnknownConnection(id.to_string()))?;
+        if conn._tunnel.as_ref().is_some_and(|t| !t.is_open()) {
+            return Err(AppError::Tunnel(
+                "the SSH tunnel closed. Disconnect this data source and connect it again.".into(),
+            ));
+        }
+        Ok(conn)
     }
 
+    /// Disconnect. Console statements are stopped. Other queries run to their
+    /// end in the background: the pool, and the tunnel they go through, close
+    /// after them.
     pub async fn remove(&self, id: &str) {
+        self.stop_consoles(id).await;
         let conn = self.map.write().await.remove(id);
         self.sessions.lock().await.retain(|(conn, _), _| conn != id);
         if let Some(conn) = conn {
-            conn.db.close().await;
+            close(conn).await;
+        }
+    }
+
+    /// Ask every console of a source that is running something to stop it.
+    async fn stop_consoles(&self, id: &str) {
+        let running: Vec<String> = self
+            .sessions
+            .lock()
+            .await
+            .iter()
+            .filter(|((c, _), slot)| {
+                c == id && slot.get().is_some_and(|p| p.session.try_lock().is_err())
+            })
+            .map(|((_, console), _)| console.clone())
+            .collect();
+        for console in running {
+            // A server that cannot be reached is being disconnected from anyway.
+            let _ = tokio::time::timeout(STOP_LIMIT, self.cancel(id, &console)).await;
         }
     }
 }

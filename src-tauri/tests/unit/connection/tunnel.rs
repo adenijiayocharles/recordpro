@@ -67,12 +67,10 @@ fn password_auth_disables_keys() {
 #[test]
 fn batch_mode_only_when_there_is_no_secret_to_give() {
     assert!(
-        build_args(&ssh(SshAuth::Key), 1, "h", 1, false, 10)
-            .contains(&"BatchMode=yes".to_string())
+        build_args(&ssh(SshAuth::Key), 1, "h", 1, false, 10).contains(&"BatchMode=yes".to_string())
     );
     assert!(
-        !build_args(&ssh(SshAuth::Key), 1, "h", 1, true, 10)
-            .contains(&"BatchMode=yes".to_string())
+        !build_args(&ssh(SshAuth::Key), 1, "h", 1, true, 10).contains(&"BatchMode=yes".to_string())
     );
 }
 
@@ -203,4 +201,27 @@ async fn live_tunnel_forwards_to_the_remote_side() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn a_tunnel_whose_ssh_has_exited_is_not_open() {
+    let child = Command::new("sleep")
+        .arg("30")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = child.id().unwrap().to_string();
+    let tunnel = Tunnel::over(child, 1);
+    assert!(tunnel.is_open());
+    std::process::Command::new("kill")
+        .arg(&pid)
+        .status()
+        .unwrap();
+    for _ in 0..50 {
+        if !tunnel.is_open() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the dead tunnel still counts as open");
 }

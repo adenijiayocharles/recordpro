@@ -50,7 +50,14 @@ macro_rules! run_on {
                     match crate::db::edit::row_count_problem(&p.label, done.rows_affected()) {
                         None => report.statements[i].ran = true,
                         Some(problem) => {
-                            report.statements[i].error = Some(problem);
+                            let outcome = match (done.rows_affected(), $one_tx) {
+                                (0, _) => "",
+                                (_, true) => " Nothing was changed by it.",
+                                (_, false) => {
+                                    " They have been changed, and this cannot be undone."
+                                }
+                            };
+                            report.statements[i].error = Some(format!("{problem}{outcome}"));
                             failed = true;
                             break;
                         }

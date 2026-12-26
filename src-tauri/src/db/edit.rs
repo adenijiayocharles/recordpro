@@ -103,7 +103,7 @@ pub fn row_count_problem(label: &str, affected: u64) -> Option<String> {
     }
     if affected > 1 {
         return Some(format!(
-            "The statement matched {affected} rows, but only one was expected. Nothing should be changed by it."
+            "The statement matched {affected} rows, but only one was expected."
         ));
     }
     if affected == 0 {
