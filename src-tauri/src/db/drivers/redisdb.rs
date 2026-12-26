@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use redis::aio::MultiplexedConnection;
@@ -45,6 +46,8 @@ pub struct Redis {
     production: bool,
     /// One multiplexed connection per logical database, opened on first use.
     conns: Arc<tokio::sync::Mutex<HashMap<i64, MultiplexedConnection>>>,
+    /// Set by `close`, after which nothing is dialled again.
+    closed: Arc<AtomicBool>,
 }
 
 fn failed(e: redis::RedisError) -> AppError {
@@ -144,6 +147,7 @@ pub async fn connect(
         read_only: config.advanced.read_only,
         production: config.advanced.production,
         conns: Arc::default(),
+        closed: Arc::default(),
     };
     // The client connects lazily; a PING makes a bad host or login fail now.
     r.ping().await?;
@@ -239,6 +243,9 @@ impl Redis {
             return Err(AppError::Invalid("No such Redis database".into()));
         }
         let mut map = self.conns.lock().await;
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(AppError::Invalid("This data source is disconnected.".into()));
+        }
         if let Some(c) = map.get(&db) {
             return Ok(c.clone());
         }
@@ -264,7 +271,9 @@ impl Redis {
     }
 
     pub async fn close(&self) {
-        self.conns.lock().await.clear();
+        let mut conns = self.conns.lock().await;
+        self.closed.store(true, Ordering::SeqCst);
+        conns.clear();
     }
 
     async fn info(&self, section: &str) -> AppResult<String> {

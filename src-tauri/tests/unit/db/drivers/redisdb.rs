@@ -477,3 +477,10 @@ async fn live_a_name_that_is_not_text_is_not_added_a_second_time() {
         .unwrap();
     assert_eq!((fields, members), (2, 1));
 }
+
+#[tokio::test]
+async fn live_a_closed_client_never_connects_again() {
+    let Some(r) = live().await else { return };
+    r.close().await;
+    assert!(r.version().await.is_err(), "it opened a new connection");
+}
