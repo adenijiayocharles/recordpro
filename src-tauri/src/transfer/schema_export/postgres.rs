@@ -125,6 +125,69 @@ pub async fn unsupported(pool: &PgPool, schema: &str) -> AppResult<Vec<String>> 
     Ok(found)
 }
 
+pub async fn counts(pool: &PgPool, schema: &str) -> AppResult<Vec<(ObjectKind, u64)>> {
+    let oid = schema_oid(pool, schema).await?;
+    let relations = relations(pool, oid).await?;
+    let of = |kind: &str| relations.iter().filter(|r| r.kind == kind).count() as u64;
+    let triggers = query(
+        pool,
+        "SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relnamespace = $1::oid AND NOT t.tgisinternal",
+        oid,
+    )
+    .await?
+    .len() as u64;
+    Ok(vec![
+        (ObjectKind::Tables, of("r")),
+        (ObjectKind::Views, of("v")),
+        (ObjectKind::MaterializedViews, of("m")),
+        (ObjectKind::Functions, functions(pool, oid).await?.len() as u64),
+        (ObjectKind::Triggers, triggers),
+        (ObjectKind::Types, types(pool, oid).await?.len() as u64),
+        (ObjectKind::Sequences, sequences(pool, oid).await?.len() as u64),
+        // Always a choice: there is something to own.
+        (ObjectKind::Grants, 1),
+    ])
+}
+
+/// Which kinds use which, from the objects' real dependencies.
+pub async fn needs(pool: &PgPool, schema: &str) -> AppResult<Vec<(ObjectKind, ObjectKind)>> {
+    let oid = schema_oid(pool, schema).await?;
+    let mut kinds: HashMap<Key, ObjectKind> = HashMap::new();
+    for r in relations(pool, oid).await? {
+        let kind = match r.kind.as_str() {
+            "r" => ObjectKind::Tables,
+            "v" => ObjectKind::Views,
+            _ => ObjectKind::MaterializedViews,
+        };
+        kinds.insert(('r', r.oid), kind);
+    }
+    kinds.extend(sequences(pool, oid).await?.iter().map(|s| (('r', s.0), ObjectKind::Sequences)));
+    kinds.extend(types(pool, oid).await?.iter().map(|t| (('t', t.0), ObjectKind::Types)));
+    kinds.extend(functions(pool, oid).await?.iter().map(|f| (('p', f.0), ObjectKind::Functions)));
+    let mut found = std::collections::BTreeSet::new();
+    for (a, b) in dependencies(pool, oid).await? {
+        if let (Some(&a), Some(&b)) = (kinds.get(&a), kinds.get(&b))
+            && a != b
+        {
+            found.insert((a, b));
+        }
+    }
+    let triggers = query(
+        pool,
+        "SELECT t.tgfoid::int8, c.relkind::text FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relnamespace = $1::oid AND NOT t.tgisinternal",
+        oid,
+    )
+    .await?;
+    for r in &triggers {
+        if kinds.contains_key(&('p', get(r, 0)?)) {
+            found.insert((ObjectKind::Triggers, ObjectKind::Functions));
+        }
+        let on = if get::<String>(r, 1)? == "v" { ObjectKind::Views } else { ObjectKind::Tables };
+        found.insert((ObjectKind::Triggers, on));
+    }
+    Ok(found.into_iter().collect())
+}
+
 pub async fn export(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResult<()> {
     // A replacement connection would be outside the transaction, so there is
     // only ever the one.

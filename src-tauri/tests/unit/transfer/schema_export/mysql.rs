@@ -150,6 +150,15 @@ fn what_the_mysql_client_would_obey_is_found() {
     ] {
         assert!(!client_would_obey(fine, ""), "{fine}");
     }
+    // Only ASCII space makes `--` a comment to the client.
+    assert!(client_would_obey("SELECT 1 --\u{1} \\! id", ""));
+    assert!(client_would_obey("SELECT 1 --\u{a0}\\! id", ""));
+    // Optimizer hints and nested comments are read differently by the two.
+    assert!(client_would_obey("SELECT /*+ ' \\! id ' */ 1", ""));
+    assert!(client_would_obey("SELECT /*+ ' */ '\\! id ' FROM t", ""));
+    assert!(client_would_obey("SELECT /*! 1 /* x */ */ 1", ""));
+    assert!(!client_would_obey("SELECT /*+ MAX_EXECUTION_TIME(5) */ 1", ""));
+    assert!(client_would_obey("SELECT \"a\\b\"", "REAL_AS_FLOAT,ANSI_QUOTES"));
     // Under this mode a backslash does not escape, so the string ends at the next quote.
     assert!(client_would_obey("SELECT 'a\\' \\! id -- '", "NO_BACKSLASH_ESCAPES"));
 }

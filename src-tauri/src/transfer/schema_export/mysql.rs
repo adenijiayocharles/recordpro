@@ -53,11 +53,8 @@ pub fn strip_definer(sql: &str) -> String {
     let mut quote = None;
     for (i, c) in sql.char_indices() {
         match quote {
-            Some(q) => {
-                if c == q {
-                    quote = None;
-                }
-            }
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
             None if matches!(c, '\'' | '"' | '`') => quote = Some(c),
             None if sql[i..].starts_with("DEFINER=") => {
                 let account = &sql[i + "DEFINER=".len()..];
@@ -134,6 +131,34 @@ pub async fn unsupported(pool: &MySqlPool, schema: &str) -> AppResult<Vec<String
     Ok(found)
 }
 
+/// What uses what, when both are there.
+pub const NEEDS: [(ObjectKind, ObjectKind); 3] = [
+    (ObjectKind::Views, ObjectKind::Tables),
+    (ObjectKind::Views, ObjectKind::Functions),
+    (ObjectKind::Triggers, ObjectKind::Tables),
+];
+
+pub async fn counts(pool: &MySqlPool, schema: &str) -> AppResult<Vec<(ObjectKind, u64)>> {
+    let mut found = Vec::new();
+    for (kind, sql) in [
+        (ObjectKind::Tables, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE <> 'VIEW'"),
+        (ObjectKind::Views, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'VIEW'"),
+        (ObjectKind::Functions, "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ?"),
+        (ObjectKind::Triggers, "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ?"),
+        (ObjectKind::Events, "SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ?"),
+    ] {
+        let count: i64 = sqlx::query(sql)
+            .bind(schema)
+            .fetch_one(pool)
+            .await?
+            .try_get(0)?;
+        found.push((kind, count.unsigned_abs()));
+    }
+    // Always a choice: there is something to own.
+    found.push((ObjectKind::Grants, 1));
+    Ok(found)
+}
+
 pub async fn export(pool: &MySqlPool, req: &ExportRequest, out: &mut Output) -> AppResult<()> {
     // A replacement connection would be outside the transaction, so there is
     // only ever the one.
@@ -203,15 +228,20 @@ async fn stored(pool: &MySqlPool, kind: &str, schema: &str, name: &str, mode: us
 /// counts too.
 pub fn client_would_obey(sql: &str, mode: &str) -> bool {
     let escapes = !mode.contains("NO_BACKSLASH_ESCAPES");
+    // Double quotes then hold names, and clients differ over a backslash in one.
+    let ansi = mode.contains("ANSI_QUOTES");
     let mut chars = sql.char_indices().peekable();
     let mut quote = None;
-    // Inside `/*!` or `/*+`, which is read as SQL.
+    // Inside `/*!`, which is read as SQL.
     let mut special = false;
     let mut line_start = true;
     while let Some((i, c)) = chars.next() {
         let at_start = line_start;
         line_start = c == '\n' || (at_start && c.is_whitespace());
         if let Some(q) = quote {
+            if c == '\\' && q == '"' && ansi {
+                return true;
+            }
             if c == '\\' && escapes && q != '`' {
                 chars.next();
             } else if c == q {
@@ -226,6 +256,8 @@ pub fn client_would_obey(sql: &str, mode: &str) -> bool {
                 return true;
             }
         }
+        // The client's idea of a space after `--`.
+        let spaced = |n: char| n.is_ascii_whitespace() || n == '\u{b}';
         match c {
             '\\' => return true,
             '\'' | '"' | '`' => quote = Some(c),
@@ -234,10 +266,12 @@ pub fn client_would_obey(sql: &str, mode: &str) -> bool {
                 chars.next();
             }
             '#' => while chars.next_if(|&(_, n)| n != '\n').is_some() {},
-            '-' if rest.starts_with("--") && rest[2..].chars().next().is_none_or(|n| n.is_whitespace() || n.is_control()) => {
+            '-' if rest.starts_with("--") && rest[2..].chars().next().is_none_or(spaced) => {
                 while chars.next_if(|&(_, n)| n != '\n').is_some() {}
             }
-            '/' if rest.starts_with("/*!") || rest.starts_with("/*+") => {
+            // Comments inside comments end at different places for each reader.
+            '/' if special && rest.starts_with("/*") => return true,
+            '/' if rest.starts_with("/*!") => {
                 special = true;
                 chars.next();
             }
@@ -245,6 +279,10 @@ pub fn client_would_obey(sql: &str, mode: &str) -> bool {
                 let Some(end) = rest[2..].find("*/") else {
                     return true;
                 };
+                // A hint may or may not be read for strings, so it may hold neither.
+                if rest.starts_with("/*+") && rest[..end + 2].contains(['\\', '\'', '"', '`']) {
+                    return true;
+                }
                 let after = i + end + 4;
                 while chars.next_if(|&(n, _)| n < after).is_some() {}
             }

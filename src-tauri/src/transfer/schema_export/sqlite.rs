@@ -42,6 +42,32 @@ pub async fn unsupported(pool: &SqlitePool) -> AppResult<Vec<String>> {
     Ok(left_out(&special(&mut conn).await?))
 }
 
+/// What uses what, when both are there.
+pub const NEEDS: [(ObjectKind, ObjectKind); 2] = [
+    (ObjectKind::Views, ObjectKind::Tables),
+    (ObjectKind::Triggers, ObjectKind::Tables),
+];
+
+pub async fn counts(pool: &SqlitePool) -> AppResult<Vec<(ObjectKind, u64)>> {
+    let mut found = Vec::new();
+    for (kind, sqlite_type) in [
+        (ObjectKind::Tables, "table"),
+        (ObjectKind::Views, "view"),
+        (ObjectKind::Triggers, "trigger"),
+    ] {
+        let count: i64 = sqlx::query(
+            r"SELECT count(*) FROM sqlite_master WHERE type = ?1 AND name NOT LIKE 'sqlite\_%' ESCAPE '\'
+              AND name NOT IN (SELECT name FROM pragma_table_list WHERE schema = 'main' AND type IN ('virtual', 'shadow'))",
+        )
+        .bind(sqlite_type)
+        .fetch_one(pool)
+        .await?
+        .try_get(0)?;
+        found.push((kind, count.unsigned_abs()));
+    }
+    Ok(found)
+}
+
 pub async fn export(pool: &SqlitePool, req: &ExportRequest, out: &mut Output) -> AppResult<()> {
     // One transaction, so every table is read as of the same moment. It is
     // rolled back when dropped: nothing is changed.
