@@ -345,16 +345,18 @@ impl Db {
 /// own touches every row. A WHERE in a comment, a string or a subquery is not
 /// its own.
 pub fn destructive_reason(driver: Driver, sql: &str) -> Option<&'static str> {
-    let statements = words::statements(driver, sql);
-    // With a conditional comment there is no telling what the server will read,
-    // not even where one statement ends, so any of the words is enough.
-    let tokens = || statements.iter().flatten();
-    if tokens().any(|t| *t == Token::Conditional)
-        && tokens().any(|t| matches!(t, Token::Word(w) if CHANGING.contains(&w.as_str())))
+    // MySQL runs or skips the inside of `/*! … */` by its version, and a
+    // skipped one can hold quotes and comment marks that change how everything
+    // after it reads. So it is not parsed: any of the words is enough.
+    if driver == Driver::Mysql
+        && (sql.contains("/*!") || sql.contains("/*M!"))
+        && sql
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|w| CHANGING.iter().any(|v| w.eq_ignore_ascii_case(v)))
     {
         return Some("A /*! */ comment hides what this statement will change or remove.");
     }
-    statements
+    words::statements(driver, sql)
         .iter()
         .find_map(|s| destructive_statement(driver, s))
 }

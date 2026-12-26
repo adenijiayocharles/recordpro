@@ -1,3 +1,6 @@
+//! MySQL's `/*! … */` reads here as a comment; a caller that cares about what
+//! it holds must look at the text itself.
+//!
 //! A statement as words and brackets, with comments and quoted text read the
 //! way the database reads them, so that a word inside them is never taken for
 //! part of the statement. It is not a parser: it only serves questions about
@@ -13,9 +16,6 @@ pub enum Token {
     Close,
     /// A string (including `$tag$ … $tag$`) or a quoted name.
     Quoted,
-    /// The start of MySQL's `/*! … */`: the server runs or skips what follows
-    /// depending on its version, so neither reading can be relied on.
-    Conditional,
     Other,
 }
 
@@ -29,30 +29,14 @@ pub fn statements(driver: Driver, sql: &str) -> Vec<Vec<Token>> {
     let mut all = Vec::new();
     let mut now = Vec::new();
     let mut i = 0;
-    // Inside MySQL's `/*! … */`, which the server runs.
-    let mut executable = false;
     while i < chars.len() {
         let c = chars[i];
         let line_comment =
             (c == '-' && at(i + 1) == '-' && (!mysql || at(i + 2) <= ' ')) || (mysql && c == '#');
         if line_comment {
-            while i < chars.len() && chars[i] != '\n' {
+            while i < chars.len() && chars[i] != '\n' && !(postgres && chars[i] == '\r') {
                 i += 1;
             }
-        } else if mysql
-            && c == '/'
-            && at(i + 1) == '*'
-            && (at(i + 2) == '!' || at(i + 2) == 'M' && at(i + 3) == '!')
-        {
-            executable = true;
-            now.push(Token::Conditional);
-            i += if at(i + 2) == 'M' { 4 } else { 3 };
-            while at(i).is_ascii_digit() {
-                i += 1;
-            }
-        } else if executable && c == '*' && at(i + 1) == '/' {
-            executable = false;
-            i += 2;
         } else if c == '/' && at(i + 1) == '*' {
             let mut depth = 1;
             i += 2;

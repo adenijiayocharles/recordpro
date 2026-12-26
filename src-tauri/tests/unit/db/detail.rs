@@ -308,3 +308,20 @@ fn a_mysql_conditional_comment_that_the_server_may_skip_is_not_trusted() {
     assert!(!asks("/*!40101 SET NAMES utf8mb4 */")[1]);
     assert!(!asks("SELECT /*+ MAX_EXECUTION_TIME(1) */ * FROM t")[1]);
 }
+
+#[test]
+fn nothing_inside_a_conditional_comment_can_hide_what_follows_it() {
+    for sql in [
+        "/*!99999 # */ DROP TABLE t",
+        "/*!99999 -- */ DELETE FROM t",
+        "/*!99999 ' */ DROP TABLE t -- '",
+        "/*!99999 /* */ UPDATE t SET a = 1",
+    ] {
+        assert!(asks(sql)[1], "{sql}");
+    }
+}
+
+#[test]
+fn a_carriage_return_ends_a_postgres_line_comment() {
+    assert!(asks("SELECT 1; -- note\rDELETE FROM t")[0]);
+}
