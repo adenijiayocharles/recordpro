@@ -365,7 +365,8 @@ export interface Value {
 }
 
 export type RowEdit =
-  | { kind: "update"; key: Value[]; set: Value[] }
+  /** `expect` is what the changed cells held when loaded, so a later change by someone else is not overwritten. */
+  | { kind: "update"; key: Value[]; set: Value[]; expect: { column: string; cell: Cell }[] }
   | { kind: "insert"; values: Value[] }
   | { kind: "delete"; key: Value[] };
 

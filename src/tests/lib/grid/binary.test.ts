@@ -36,7 +36,7 @@ describe("binary cells", () => {
     expect(cellText(bytes)).toEqual(bytes);
     const key = [{ column: "id", value: cellText(bytes) }];
     expect(keyOf(key)).not.toBe(keyOf([{ column: "id", value: cellText({ $binary: 2, $hex: "0000" }) }]));
-    expect(editCell([], key, "n", "a", "b")).toEqual([{ kind: "update", key, set: [{ column: "n", value: "b" }] }]);
+    expect(editCell([], key, "n", "a", "b")).toEqual([{ kind: "update", key, set: [{ column: "n", value: "b" }], expect: [{ column: "n", cell: "a" }] }]);
   });
 });
 

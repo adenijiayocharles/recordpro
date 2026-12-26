@@ -460,6 +460,7 @@ async fn sqlite_applies_in_one_transaction_and_rolls_everything_back_on_failure(
             label: "ALTER TABLE".into(),
             change: 0,
             no_transaction: false,
+            guard: None,
             destructive: false,
         },
         Planned {
@@ -467,6 +468,7 @@ async fn sqlite_applies_in_one_transaction_and_rolls_everything_back_on_failure(
             label: "CREATE INDEX".into(),
             change: 1,
             no_transaction: false,
+            guard: None,
             destructive: false,
         },
     ];
@@ -493,6 +495,7 @@ async fn without_a_transaction_earlier_statements_stay_and_the_run_stops() {
             label: "ALTER TABLE".into(),
             change: 0,
             no_transaction: false,
+            guard: None,
             destructive: false,
         },
         Planned {
@@ -500,6 +503,7 @@ async fn without_a_transaction_earlier_statements_stay_and_the_run_stops() {
             label: "ALTER TABLE".into(),
             change: 1,
             no_transaction: false,
+            guard: None,
             destructive: false,
         },
         Planned {
@@ -507,6 +511,7 @@ async fn without_a_transaction_earlier_statements_stay_and_the_run_stops() {
             label: "ALTER TABLE".into(),
             change: 2,
             no_transaction: false,
+            guard: None,
             destructive: false,
         },
     ];
@@ -600,6 +605,7 @@ async fn live_postgres_apply() {
             label: "ALTER TABLE".into(),
             change: 0,
             no_transaction: false,
+            guard: None,
             destructive: false,
         },
         Planned {
@@ -607,6 +613,7 @@ async fn live_postgres_apply() {
             label: "ALTER TABLE".into(),
             change: 1,
             no_transaction: false,
+            guard: None,
             destructive: false,
         },
     ];
@@ -721,6 +728,7 @@ async fn live_mysql_apply() {
             label: "ALTER TABLE".into(),
             change: 0,
             no_transaction: false,
+            guard: None,
             destructive: false,
         },
         Planned {
@@ -728,6 +736,7 @@ async fn live_mysql_apply() {
             label: "ALTER TABLE".into(),
             change: 1,
             no_transaction: false,
+            guard: None,
             destructive: false,
         },
     ];
@@ -1108,6 +1117,7 @@ async fn exercise_edits(db: &crate::db::Db, driver: Driver, schema: &str, table:
         RowEdit::Update {
             key: id("2"),
             set: vec![val("name", Some("two"))],
+            expect: vec![],
         },
         RowEdit::Delete { key: id("1") },
     ];
@@ -1134,6 +1144,7 @@ async fn exercise_edits(db: &crate::db::Db, driver: Driver, schema: &str, table:
         &[RowEdit::Update {
             key: id("2"),
             set: vec![val("name", Some("it's \\ me"))],
+            expect: vec![],
         }],
     )
     .unwrap();
@@ -1642,6 +1653,7 @@ fn drop_of(table: &str) -> Vec<Planned> {
         label: "DROP TABLE".into(),
         change: 0,
         no_transaction: false,
+        guard: None,
         destructive: true,
     }]
 }

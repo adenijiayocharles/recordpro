@@ -348,6 +348,20 @@ pub async fn page(
     })
 }
 
+/// The only row a query finds, as `page` would give it.
+pub async fn read_one(
+    conn: &mut sqlx::PgConnection,
+    sql: &str,
+) -> Result<Option<Vec<Value>>, sqlx::Error> {
+    let rows = sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
+        .fetch_all(conn)
+        .await?;
+    Ok(match rows.as_slice() {
+        [r] => Some(row_values(r)),
+        _ => None,
+    })
+}
+
 /// Every row of a table in a fixed order, chunk by chunk. See `Db::stream_table`.
 pub async fn stream_table(
     pool: &PgPool,

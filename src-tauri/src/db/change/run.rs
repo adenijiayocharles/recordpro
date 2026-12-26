@@ -25,7 +25,7 @@ const MYSQL_SHORT_WAIT: &str = "SET SESSION lock_wait_timeout = 10";
 const MYSQL_USUAL_WAIT: &str = "SET SESSION lock_wait_timeout = DEFAULT";
 
 macro_rules! run_on {
-    ($pool:expr, $planned:expr, $one_tx:expr, $begin:expr, $before:expr, $after:expr, $kept:expr) => {{
+    ($pool:expr, $planned:expr, $one_tx:expr, $begin:expr, $before:expr, $after:expr, $kept:expr, $read:path) => {{
         let planned: &[Planned] = $planned;
         let mut report = ApplyReport {
             statements: outcomes(planned),
@@ -42,6 +42,19 @@ macro_rules! run_on {
         }
         let mut failed = false;
         for (i, p) in planned.iter().enumerate() {
+            if let Some(guard) = &p.guard {
+                let problem = match $read(&mut conn, &guard.sql).await {
+                    Ok(Some(now)) => crate::db::edit::stale(&guard.expected, &now),
+                    // Gone, or not one row: the statement's own count says so.
+                    Ok(None) => None,
+                    Err(e) => Some(e.to_string()),
+                };
+                if let Some(problem) = problem {
+                    report.statements[i].error = Some(problem);
+                    failed = true;
+                    break;
+                }
+            }
             match sqlx::raw_sql(AssertSqlSafe(p.sql.clone()))
                 .execute(&mut *conn)
                 .await
@@ -122,7 +135,8 @@ pub async fn apply_pg(pool: &PgPool, planned: &[Planned], one_tx: bool) -> AppRe
         PG_BEGIN,
         limit.then_some(PG_SHORT_WAIT),
         limit.then_some(PG_USUAL_WAIT),
-        None::<&str>
+        None::<&str>,
+        crate::db::drivers::postgres::read_one
     ))
 }
 
@@ -138,7 +152,8 @@ pub async fn apply_sqlite(
         "BEGIN",
         None::<&str>,
         None::<&str>,
-        None::<&str>
+        None::<&str>,
+        crate::db::drivers::sqlite::read_one
     ))
 }
 
@@ -160,7 +175,8 @@ pub async fn apply_mysql(
         "START TRANSACTION",
         Some(MYSQL_SHORT_WAIT),
         Some(MYSQL_USUAL_WAIT),
-        Some("SHOW WARNINGS")
+        Some("SHOW WARNINGS"),
+        crate::db::drivers::mysql::read_one
     );
     if one_tx && !only_rows && planned.len() > 1 {
         report.note = Some("MySQL commits each statement on its own, so statements that ran before a failure stay applied.".into());

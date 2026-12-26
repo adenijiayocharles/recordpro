@@ -131,6 +131,18 @@ pub struct Planned {
     pub no_transaction: bool,
     /// Loses data or cannot be undone by running the opposite change.
     pub destructive: bool,
+    /// For a row edit: what the row held when it was loaded.
+    #[serde(skip)]
+    pub guard: Option<Guard>,
+}
+
+/// Read before an UPDATE runs, in the same transaction, to see that nobody has
+/// changed the values it replaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Guard {
+    pub sql: String,
+    /// By column, as the window was given them.
+    pub expected: Vec<(String, serde_json::Value)>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

@@ -1002,6 +1002,7 @@ async fn too_many_rows_without_a_transaction_does_not_claim_nothing_changed() {
         label: "UPDATE".into(),
         change: 0,
         no_transaction: false,
+        guard: None,
         destructive: false,
     }];
     let report = db.apply_planned(&planned, false).await.unwrap();
@@ -1018,4 +1019,130 @@ async fn too_many_rows_without_a_transaction_does_not_claim_nothing_changed() {
             .unwrap()
             .contains("cannot be undone")
     );
+}
+
+// ---- a row someone else changed ----
+
+/// Load the first row of `t`, change it underneath, then save an edit made
+/// from what was loaded. Returns the columns that are wrongly seen as changed.
+async fn edits_are_refused_only_over_changes(
+    db: &Db,
+    driver: Driver,
+    schema: &str,
+    elsewhere: &str,
+) {
+    let detail = db.table_detail(schema, "t").await.unwrap();
+    let load = || async {
+        let page = db.page(schema, "t", None, 0, 1, None, None).await.unwrap();
+        // Through text, as the window does.
+        let row: Vec<serde_json::Value> =
+            serde_json::from_str(&serde_json::to_string(&page.rows[0]).unwrap()).unwrap();
+        row
+    };
+    let apply = |row: Vec<serde_json::Value>| {
+        let detail = detail.clone();
+        async move {
+            let columns: Vec<_> = detail.columns.iter().map(|c| c.name.clone()).collect();
+            let expect: Vec<_> = columns
+                .iter()
+                .zip(&row)
+                .map(|(c, v)| serde_json::json!({"column": c, "cell": v}))
+                .collect();
+            // Every column but the key is set to NULL, so each one is compared.
+            let set: Vec<_> = columns
+                .iter()
+                .skip(1)
+                .map(|c| serde_json::json!({"column": c, "value": null}))
+                .collect();
+            let edit: crate::db::edit::RowEdit = serde_json::from_value(serde_json::json!({
+                "kind": "update", "key": [{"column": "id", "value": "1"}], "set": set, "expect": expect,
+            }))
+            .unwrap();
+            let planned =
+                crate::db::edit::plan_edits(driver, schema, "t", &detail, &[edit]).unwrap();
+            db.apply_planned(&planned, true).await.unwrap()
+        }
+    };
+
+    let loaded = load().await;
+    ran(db, elsewhere).await;
+    let report = apply(loaded).await;
+    let error = report.statements[0].error.clone().unwrap_or_default();
+    assert!(
+        !report.committed && error.contains("changed") && error.contains('n'),
+        "{error}"
+    );
+    assert!(
+        load().await.iter().all(|v| !v.is_null()),
+        "the other change was overwritten"
+    );
+
+    // Values of every type are recognised as the same when nothing changed.
+    let report = apply(load().await).await;
+    assert!(report.committed, "{:?}", report.statements[0].error);
+}
+
+#[tokio::test]
+async fn a_row_changed_elsewhere_is_not_overwritten_on_sqlite() {
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = &conns.get("s").await.unwrap().db;
+    ran(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, n TEXT, r REAL, whole REAL, big INTEGER, b BLOB, inf REAL)").await;
+    ran(
+        db,
+        "INSERT INTO t VALUES (1, 'a', 1.1, 2.0, 9007199254740993, x'00FF', 9e999)",
+    )
+    .await;
+    edits_are_refused_only_over_changes(db, Driver::Sqlite, "main", "UPDATE t SET n = 'theirs'")
+        .await;
+}
+
+#[tokio::test]
+async fn a_row_changed_elsewhere_is_not_overwritten_on_postgres() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(conn) = live(Driver::Postgres, "PG", "5432", dir.path()).await else {
+        return;
+    };
+    let db = &conn.db;
+    for sql in [
+        "DROP SCHEMA IF EXISTS rp_stale CASCADE",
+        "CREATE SCHEMA rp_stale",
+        "CREATE TABLE rp_stale.t (id int PRIMARY KEY, n text, r real, at timestamptz, j json, y bytea, ok boolean, d numeric(8,3), a int[])",
+        "INSERT INTO rp_stale.t VALUES (1, 'a', 1.1, '2026-01-02 03:04:05.6+01', '{\"b\": 1}', '\\x00ff', true, 1.5, '{1,2}')",
+    ] {
+        ran(db, sql).await;
+    }
+    edits_are_refused_only_over_changes(
+        db,
+        Driver::Postgres,
+        "rp_stale",
+        "UPDATE rp_stale.t SET n = 'theirs'",
+    )
+    .await;
+    ran(db, "DROP SCHEMA rp_stale CASCADE").await;
+}
+
+#[tokio::test]
+async fn a_row_changed_elsewhere_is_not_overwritten_on_mysql() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(conn) = live(Driver::Mysql, "MYSQL", "3306", dir.path()).await else {
+        return;
+    };
+    let db = &conn.db;
+    for sql in [
+        "DROP DATABASE IF EXISTS rp_stale",
+        "CREATE DATABASE rp_stale",
+        "CREATE TABLE rp_stale.t (id int PRIMARY KEY, n text, r float, at datetime(3), j json, y varbinary(4), d decimal(8,3), bit1 bit(1))",
+        "INSERT INTO rp_stale.t VALUES (1, 'a', 1.1, '2026-01-02 03:04:05.6', '{\"b\": 1}', x'00ff', 1.5, b'1')",
+    ] {
+        ran(db, sql).await;
+    }
+    edits_are_refused_only_over_changes(
+        db,
+        Driver::Mysql,
+        "rp_stale",
+        "UPDATE rp_stale.t SET n = 'theirs'",
+    )
+    .await;
+    ran(db, "DROP DATABASE rp_stale").await;
 }

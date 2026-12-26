@@ -51,6 +51,7 @@ fn writes_update_insert_and_delete_by_primary_key() {
             RowEdit::Update {
                 key: vec![v("id", Some("7"))],
                 set: vec![v("name", Some("O'Neil")), v("tenant", None)],
+                expect: vec![],
             },
             RowEdit::Insert {
                 values: vec![v("name", Some("Ann"))],
@@ -137,7 +138,8 @@ fn refuses_what_it_cannot_identify_or_validate() {
             &none,
             RowEdit::Update {
                 key: vec![],
-                set: vec![v("name", Some("x"))]
+                set: vec![v("name", Some("x"))],
+                expect: vec![],
             }
         )
         .contains("no primary key")
@@ -161,7 +163,8 @@ fn refuses_what_it_cannot_identify_or_validate() {
             &d,
             RowEdit::Update {
                 key: vec![v("id", Some("1"))],
-                set: vec![v("zzz", Some("x"))]
+                set: vec![v("zzz", Some("x"))],
+                expect: vec![],
             }
         )
         .contains("no column zzz")
@@ -171,7 +174,8 @@ fn refuses_what_it_cannot_identify_or_validate() {
             &d,
             RowEdit::Update {
                 key: vec![v("id", Some("1"))],
-                set: vec![]
+                set: vec![],
+                expect: vec![],
             }
         )
         .contains("nothing to update")
@@ -181,7 +185,8 @@ fn refuses_what_it_cannot_identify_or_validate() {
             &d,
             RowEdit::Update {
                 key: vec![v("id", Some("1"))],
-                set: vec![v("name", Some("a")), v("name", Some("b"))]
+                set: vec![v("name", Some("a")), v("name", Some("b"))],
+                expect: vec![],
             }
         )
         .contains("twice")
@@ -236,6 +241,7 @@ fn values_are_escaped_for_each_dialect() {
         vec![RowEdit::Update {
             key: vec![v("id", Some("1' OR '1'='1"))],
             set: vec![v("name", Some("x'; DROP TABLE customers; --"))],
+            expect: vec![],
         }],
     );
     assert_eq!(

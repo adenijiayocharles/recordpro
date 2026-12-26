@@ -193,8 +193,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
           setRowEdits((e) => editInsertCell(e, row - loaded.length, column, text));
           return;
         }
-        const original = cellText(loaded[row][at] ?? null);
-        setRowEdits((e) => editCell(e, keyAt(row), column, original, text));
+        setRowEdits((e) => editCell(e, keyAt(row), column, loaded[row][at] ?? null, text));
       },
       selection: picked,
       onSelect: setPicked,
