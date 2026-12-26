@@ -58,3 +58,22 @@ describe("text typed over binary", () => {
     expect(editCell([], key, "b", bytes, { $binary: 2, $hex: "0AFF" })).toEqual([]);
   });
 });
+
+describe("infinite numbers", () => {
+  const inf: Cell = { $real: "-Infinity" };
+  const column: ColumnInfo = { ...col("r"), data_type: "REAL" };
+
+  it("shows and copies them by name, and as a number in SQLite", () => {
+    expect(shown(inf, "money", column, DEFAULTS)).toBe("-Infinity");
+    expect(toTsv({ columns: [column], rows: [[inf]] })).toBe("r\n-Infinity");
+    expect(JSON.parse(toJson({ columns: [column], rows: [[inf]] }))).toEqual([{ r: "-Infinity" }]);
+    expect(quickCondition("sqlite", column, "eq", inf)).toBe('"r" = -9e999');
+  });
+
+  it("keeps them as numbers in edits", () => {
+    expect(cellText(inf)).toEqual(inf);
+    expect(fromText("-Infinity", "REAL", inf)).toEqual(inf);
+    expect(fromText("-Infinity", "TEXT", "a")).toBe("-Infinity");
+    expect(editCell([], [{ column: "id", value: "1" }], "r", inf, { $real: "-Infinity" })).toEqual([]);
+  });
+});

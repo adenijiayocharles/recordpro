@@ -30,6 +30,25 @@ pub fn cell(bytes: &[u8], limit: Option<usize>) -> Value {
     }
 }
 
+/// An infinite number, which JSON cannot hold: `{"$real": "-Infinity"}`.
+/// Only SQLite returns one as a number.
+pub fn infinite(v: f64) -> Value {
+    json!({ "$real": if v > 0.0 { "Infinity" } else { "-Infinity" } })
+}
+
+/// The name of an infinite number, and how SQLite writes it.
+pub fn real(name: &str) -> Option<(&'static str, &'static str)> {
+    match name {
+        "Infinity" => Some(("Infinity", "9e999")),
+        "-Infinity" => Some(("-Infinity", "-9e999")),
+        _ => None,
+    }
+}
+
+pub fn real_parts(v: &Value) -> Option<(&'static str, &'static str)> {
+    real(v.as_object()?.get("$real")?.as_str()?)
+}
+
 /// The hex of a binary cell: `Some(None)` when it was too long to be sent.
 pub fn parts(v: &Value) -> Option<(u64, Option<&str>)> {
     let o = v.as_object()?;

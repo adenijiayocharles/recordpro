@@ -1,5 +1,5 @@
 import type { Cell, RowEdit, Value } from "@/lib/api";
-import { isBinary } from "@/lib/grid/binary";
+import { isBinary, isInfinite } from "@/lib/grid/binary";
 
 type Update = Extract<RowEdit, { kind: "update" }>;
 type Insert = Extract<RowEdit, { kind: "insert" }>;
@@ -8,9 +8,13 @@ type Insert = Extract<RowEdit, { kind: "insert" }>;
 export const keyOf = (key: Value[]): string => JSON.stringify(key.map((v) => [v.column, v.value]));
 
 /** A cell as it goes back in a key or an edit: text, or the bytes themselves. */
-export const cellText = (c: Cell): Value["value"] => (c === null || isBinary(c) ? c : String(c));
+export const cellText = (c: Cell): Value["value"] => (c === null || isBinary(c) || isInfinite(c) ? c : String(c));
 
-const sameValue = (a: Value["value"], b: Value["value"]) => (isBinary(a) && isBinary(b) ? a.$hex !== undefined && a.$hex === b.$hex : a === b);
+const sameValue = (a: Value["value"], b: Value["value"]) => {
+  if (isBinary(a) && isBinary(b)) return a.$hex !== undefined && a.$hex === b.$hex;
+  if (isInfinite(a) && isInfinite(b)) return a.$real === b.$real;
+  return a === b;
+};
 
 const sameKey = (e: RowEdit, k: string) => e.kind !== "insert" && keyOf(e.key) === k;
 

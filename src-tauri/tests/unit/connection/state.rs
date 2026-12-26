@@ -325,6 +325,7 @@ async fn insert_script(db: &Db, driver: Driver, schema: &str, table: &str) -> St
         crate::db::quote::qualified(driver, schema, table),
     )
     .unwrap();
+    exporter.match_table(&detail);
     let mut out = String::new();
     db.stream_table(schema, table, 100, &mut |rows| {
         out.push_str(&exporter.rows(rows));
@@ -754,4 +755,193 @@ fn live_tests_are_not_skipped_where_they_are_required() {
         let name = format!("RECORDPRO_TEST_{server}_HOST");
         assert!(std::env::var_os(&name).is_some(), "{name} is not set");
     }
+}
+
+// ---- columns the database fills in, infinity, and tables without transactions ----
+
+/// Export `a` as INSERTs and run them against an empty `copy` of it.
+async fn replay(db: &Db, driver: Driver, schema: &str) {
+    let script = insert_script(db, driver, schema, "a").await;
+    let from = crate::db::quote::qualified(driver, schema, "a");
+    let to = crate::db::quote::qualified(driver, schema, "copy");
+    for line in script.lines() {
+        ran(db, line.replacen(&from, &to, 1).trim_end_matches(';')).await;
+    }
+}
+
+#[tokio::test]
+async fn generated_columns_do_not_break_a_sqlite_table_or_its_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = &conns.get("s").await.unwrap().db;
+    let columns = "(id INTEGER PRIMARY KEY, twice INT GENERATED ALWAYS AS (id * 2), n TEXT, v INT AS (id + 1) STORED)";
+    for t in ["a", "copy"] {
+        ran(db, &format!("CREATE TABLE {t} {columns}")).await;
+    }
+    ran(db, "INSERT INTO a (id, n) VALUES (1, 'x')").await;
+
+    let detail = db.table_detail("main", "a").await.unwrap();
+    let page = db.page("main", "a", None, 0, 10, None, None).await.unwrap();
+    let Db::Sqlite(pool) = db else {
+        panic!("sqlite")
+    };
+    let schema = crate::db::drivers::sqlite::schema(pool).await.unwrap();
+    let listed = schema.schemas[0]
+        .tables
+        .iter()
+        .find(|t| t.name == "a")
+        .unwrap()
+        .columns
+        .len();
+    assert_eq!(
+        (detail.columns.len(), listed),
+        (page.rows[0].len(), page.rows[0].len())
+    );
+
+    replay(db, Driver::Sqlite, "main").await;
+    assert_eq!(
+        serde_json::json!(ran(db, "SELECT id, twice, n, v FROM copy").await),
+        serde_json::json!([[1, 2, "x", 2]])
+    );
+}
+
+#[tokio::test]
+async fn infinity_is_not_turned_into_null_on_sqlite() {
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = &conns.get("s").await.unwrap().db;
+    for t in ["a", "copy", "z"] {
+        ran(
+            db,
+            &format!("CREATE TABLE {t} (id INTEGER PRIMARY KEY, b REAL)"),
+        )
+        .await;
+    }
+    ran(db, "INSERT INTO a VALUES (1, 9e999), (2, -9e999)").await;
+    ran(db, "INSERT INTO z VALUES (1, NULL), (2, -9e999)").await;
+
+    let page = db.page("main", "a", None, 0, 10, None, None).await.unwrap();
+    assert_eq!(page.rows[0][1], serde_json::json!({"$real": "Infinity"}));
+    assert_eq!(page.rows[1][1], serde_json::json!({"$real": "-Infinity"}));
+    replay(db, Driver::Sqlite, "main").await;
+    let got = ran(
+        db,
+        "SELECT typeof(b), b > 1e308, b < -1e308 FROM copy ORDER BY id",
+    )
+    .await;
+    assert_eq!(
+        serde_json::json!(got),
+        serde_json::json!([["real", 1, 0], ["real", 0, 1]])
+    );
+    assert_eq!(compared(db, "main", "a", "z").await, (1, 1));
+
+    // As the window sends it back in an edit.
+    let edit: crate::db::edit::RowEdit = serde_json::from_value(serde_json::json!({
+        "kind": "update",
+        "key": [{"column": "id", "value": "1"}],
+        "set": [{"column": "b", "value": {"$real": "-Infinity"}}],
+    }))
+    .unwrap();
+    let detail = db.table_detail("main", "a").await.unwrap();
+    let planned =
+        crate::db::edit::plan_edits(Driver::Sqlite, "main", "a", &detail, &[edit]).unwrap();
+    assert!(db.apply_planned(&planned, true).await.unwrap().committed);
+    assert_eq!(
+        serde_json::json!(ran(db, "SELECT b < -1e308 FROM a WHERE id = 1").await),
+        serde_json::json!([[1]])
+    );
+}
+
+/// A scratch database on a live server, or `None` when none is named.
+async fn live(driver: Driver, prefix: &str, port: &str, dir: &std::path::Path) -> Option<OpenConn> {
+    let host = std::env::var(format!("RECORDPRO_TEST_{prefix}_HOST")).ok()?;
+    let var = |k: &str, d: &str| {
+        std::env::var(format!("RECORDPRO_TEST_{prefix}_{k}")).unwrap_or_else(|_| d.into())
+    };
+    let mut cfg = ConnectionConfig::sqlite("l".into(), "l".into(), String::new());
+    cfg.driver = driver;
+    cfg.file = None;
+    cfg.host = host;
+    cfg.port = var("PORT", port).parse().unwrap();
+    cfg.user = var("USER", "root");
+    cfg.database = var("DB", "");
+    let password = std::env::var(format!("RECORDPRO_TEST_{prefix}_PASSWORD")).ok();
+    Some(open(&cfg, password.as_deref(), None, dir).await.unwrap())
+}
+
+#[tokio::test]
+async fn an_exported_postgres_table_with_identity_and_generated_columns_loads_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(conn) = live(Driver::Postgres, "PG", "5432", dir.path()).await else {
+        return;
+    };
+    let db = &conn.db;
+    for sql in [
+        "DROP SCHEMA IF EXISTS rp_replay CASCADE",
+        "CREATE SCHEMA rp_replay",
+        "CREATE TABLE rp_replay.a (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, n text, twice int GENERATED ALWAYS AS (id * 2) STORED)",
+        "CREATE TABLE rp_replay.copy (LIKE rp_replay.a INCLUDING ALL)",
+        "INSERT INTO rp_replay.a (n) VALUES ('x')",
+    ] {
+        ran(db, sql).await;
+    }
+    replay(db, Driver::Postgres, "rp_replay").await;
+    let got = ran(db, "SELECT id, n, twice FROM rp_replay.copy").await;
+    assert_eq!(serde_json::json!(got), serde_json::json!([["1", "x", "2"]]));
+    ran(db, "DROP SCHEMA rp_replay CASCADE").await;
+}
+
+#[tokio::test]
+async fn generated_columns_and_myisam_on_mysql() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(admin) = live(Driver::Mysql, "MYSQL", "3306", dir.path()).await else {
+        return;
+    };
+    ran(&admin.db, "DROP DATABASE IF EXISTS rp_replay").await;
+    ran(&admin.db, "CREATE DATABASE rp_replay").await;
+    let db = &admin.db;
+    for sql in [
+        "CREATE TABLE rp_replay.a (id int PRIMARY KEY, n varchar(8), twice int AS (id * 2))",
+        "CREATE TABLE rp_replay.copy LIKE rp_replay.a",
+        "INSERT INTO rp_replay.a (id, n) VALUES (1, 'x')",
+        "CREATE TABLE rp_replay.m (id int PRIMARY KEY) ENGINE = MyISAM",
+    ] {
+        ran(db, sql).await;
+    }
+    replay(db, Driver::Mysql, "rp_replay").await;
+    assert_eq!(
+        serde_json::json!(ran(db, "SELECT * FROM rp_replay.copy").await),
+        serde_json::json!([["1", "x", "2"]])
+    );
+
+    // The second insert fails, and MyISAM cannot take the first one back.
+    let edit: crate::db::edit::RowEdit = serde_json::from_value(
+        serde_json::json!({"kind": "insert", "values": [{"column": "id", "value": "1"}]}),
+    )
+    .unwrap();
+    let detail = db.table_detail("rp_replay", "m").await.unwrap();
+    let planned = crate::db::edit::plan_edits(
+        Driver::Mysql,
+        "rp_replay",
+        "m",
+        &detail,
+        &[edit.clone(), edit],
+    )
+    .unwrap();
+    let report = db.apply_planned(&planned, true).await.unwrap();
+    assert!(
+        !report.committed && !report.rolled_back,
+        "it cannot claim to have rolled back"
+    );
+    assert!(
+        report
+            .note
+            .as_deref()
+            .unwrap_or("")
+            .contains("cannot be undone"),
+        "{:?}",
+        report.note
+    );
+    assert!(report.statements[0].ran);
+    ran(db, "DROP DATABASE rp_replay").await;
 }

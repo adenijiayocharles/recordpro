@@ -75,6 +75,7 @@ pub async fn export_table(
         driver,
         crate::db::quote::qualified(driver, &schema, &table),
     )?;
+    exporter.match_table(&detail);
     const CHUNK: usize = 1000;
     match &to {
         Destination::File { path, overwrite } => {

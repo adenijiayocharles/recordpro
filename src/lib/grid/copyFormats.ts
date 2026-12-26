@@ -1,5 +1,5 @@
 import type { Cell, ColumnInfo, Driver } from "@/lib/api";
-import { binaryText, isBinary, plainText } from "@/lib/grid/binary";
+import { binaryText, isBinary, isInfinite, plainText } from "@/lib/grid/binary";
 import { isNumericColumn, literalFor } from "@/lib/db/quickFilter";
 import { quoteIdent } from "@/lib/db/sql";
 
@@ -13,7 +13,7 @@ const PLAIN_NUMBER = /^[-+]?\d+(\.\d+)?([eE][-+]?\d+)?$/;
 
 /** A spreadsheet runs text that starts with these as a formula, so such text gets a leading quote. */
 function guardFormula(text: string): string {
-  return /^[=+\-@\t\r]/.test(text) && !PLAIN_NUMBER.test(text) ? `'${text}` : text;
+  return /^[=+\-@\t\r]/.test(text) && !PLAIN_NUMBER.test(text) && text !== "-Infinity" ? `'${text}` : text;
 }
 
 const text = (c: Cell): string => (c === null ? "" : plainText(c));
@@ -31,6 +31,7 @@ export function toTsv({ columns, rows }: Block): string {
 function jsonValue(c: ColumnInfo, v: Cell): unknown {
   if (v === null) return null;
   if (isBinary(v)) return binaryText(v);
+  if (isInfinite(v)) return v.$real;
   if (typeof v !== "string") return v;
   // Only what survives the trip back to the same text becomes a number.
   if (isNumericColumn(c) && PLAIN_NUMBER.test(v) && String(Number(v)) === v) return Number(v);

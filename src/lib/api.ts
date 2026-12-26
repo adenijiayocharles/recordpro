@@ -74,7 +74,12 @@ export interface Binary {
   $hex?: string;
 }
 
-export type Cell = string | number | boolean | Binary | null;
+/** An infinite number, which JSON cannot hold. */
+export interface Infinite {
+  $real: "Infinity" | "-Infinity";
+}
+
+export type Cell = string | number | boolean | Binary | Infinite | null;
 
 export interface Page {
   rows: Cell[][];
@@ -356,7 +361,7 @@ export type Change = AddColumn | AddIndex | DropColumn | DropIndex | RenameColum
 export interface Value {
   column: string;
   /** `null` is NULL. */
-  value: string | Binary | null;
+  value: string | Binary | Infinite | null;
 }
 
 export type RowEdit =

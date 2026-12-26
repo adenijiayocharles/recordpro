@@ -25,7 +25,7 @@ const MYSQL_SHORT_WAIT: &str = "SET SESSION lock_wait_timeout = 10";
 const MYSQL_USUAL_WAIT: &str = "SET SESSION lock_wait_timeout = DEFAULT";
 
 macro_rules! run_on {
-    ($pool:expr, $planned:expr, $one_tx:expr, $begin:expr, $before:expr, $after:expr) => {{
+    ($pool:expr, $planned:expr, $one_tx:expr, $begin:expr, $before:expr, $after:expr, $kept:expr) => {{
         let planned: &[Planned] = $planned;
         let mut report = ApplyReport {
             statements: outcomes(planned),
@@ -66,9 +66,21 @@ macro_rules! run_on {
         if $one_tx {
             if failed {
                 let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
-                report.rolled_back = true;
-                for s in &mut report.statements {
-                    s.ran = false;
+                // A warning here means some changes were not undone.
+                let kept = match $kept {
+                    Some(sql) => sqlx::raw_sql(sql)
+                        .fetch_all(&mut *conn)
+                        .await
+                        .is_ok_and(|warnings| !warnings.is_empty()),
+                    None => false,
+                };
+                if kept {
+                    report.note = Some("This table does not support transactions, so the changes made before the failure are saved and cannot be undone.".into());
+                } else {
+                    report.rolled_back = true;
+                    for s in &mut report.statements {
+                        s.ran = false;
+                    }
                 }
             } else {
                 sqlx::raw_sql("COMMIT").execute(&mut *conn).await?;
@@ -102,7 +114,8 @@ pub async fn apply_pg(pool: &PgPool, planned: &[Planned], one_tx: bool) -> AppRe
         one_tx,
         PG_BEGIN,
         limit.then_some(PG_SHORT_WAIT),
-        limit.then_some(PG_USUAL_WAIT)
+        limit.then_some(PG_USUAL_WAIT),
+        None::<&str>
     ))
 }
 
@@ -116,6 +129,7 @@ pub async fn apply_sqlite(
         planned,
         one_tx,
         "BEGIN",
+        None::<&str>,
         None::<&str>,
         None::<&str>
     ))
@@ -138,7 +152,8 @@ pub async fn apply_mysql(
         one_tx && only_rows,
         "START TRANSACTION",
         Some(MYSQL_SHORT_WAIT),
-        Some(MYSQL_USUAL_WAIT)
+        Some(MYSQL_USUAL_WAIT),
+        Some("SHOW WARNINGS")
     );
     if one_tx && !only_rows && planned.len() > 1 {
         report.note = Some("MySQL commits each statement on its own, so statements that ran before a failure stay applied.".into());

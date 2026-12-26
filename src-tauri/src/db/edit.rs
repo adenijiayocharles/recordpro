@@ -18,8 +18,18 @@ use crate::error::AppResult;
 pub struct Value {
     pub column: String,
     pub value: Option<String>,
-    /// `value` is the hex of binary data, not text.
-    pub binary: bool,
+    pub kind: Kind,
+}
+
+/// What `Value::value` holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Text,
+    /// The hex of binary data.
+    Binary,
+    /// An infinite number, by name.
+    Real,
 }
 
 /// As the window sends it: text, or a binary cell as it was given one.
@@ -39,6 +49,10 @@ enum SentValue {
         #[serde(rename = "$hex")]
         hex: Option<String>,
     },
+    Real {
+        #[serde(rename = "$real")]
+        name: String,
+    },
 }
 
 /// Stands for a binary value too long to have been sent: it is not hex, so no
@@ -47,15 +61,18 @@ const NOT_SENT: &str = "?";
 
 impl From<Sent> for Value {
     fn from(sent: Sent) -> Self {
-        let binary = matches!(sent.value, Some(SentValue::Binary { .. }));
-        let value = sent.value.map(|v| match v {
-            SentValue::Text(t) => t,
-            SentValue::Binary { hex, .. } => hex.unwrap_or_else(|| NOT_SENT.into()),
-        });
+        let (value, kind) = match sent.value {
+            None => (None, Kind::Text),
+            Some(SentValue::Text(t)) => (Some(t), Kind::Text),
+            Some(SentValue::Binary { hex, .. }) => {
+                (Some(hex.unwrap_or_else(|| NOT_SENT.into())), Kind::Binary)
+            }
+            Some(SentValue::Real { name }) => (Some(name), Kind::Real),
+        };
         Self {
             column: sent.column,
             value,
-            binary,
+            kind,
         }
     }
 }
@@ -115,7 +132,11 @@ fn column<'a>(driver: Driver, d: &'a TableDetail, name: &str) -> AppResult<&'a C
 fn value_sql(driver: Driver, v: &Value) -> AppResult<String> {
     match &v.value {
         None => Ok("NULL".into()),
-        Some(hex) if v.binary => match binary::literal(driver, hex) {
+        Some(name) if v.kind == Kind::Real => match binary::real(name) {
+            Some((_, sql)) if driver == Driver::Sqlite => Ok(sql.into()),
+            _ => invalid(format!("{} cannot hold that number here", v.column)),
+        },
+        Some(hex) if v.kind == Kind::Binary => match binary::literal(driver, hex) {
             Some(sql) => Ok(sql),
             None => invalid(format!(
                 "The binary value in {} is too large to copy or match here",

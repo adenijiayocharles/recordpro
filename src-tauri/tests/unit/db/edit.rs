@@ -30,7 +30,7 @@ fn v(c: &str, x: Option<&str>) -> Value {
     Value {
         column: c.into(),
         value: x.map(str::to_string),
-        binary: false,
+        kind: Default::default(),
     }
 }
 fn sql(driver: Driver, d: &TableDetail, e: Vec<RowEdit>) -> Vec<String> {

@@ -81,6 +81,9 @@ pub struct Exporter {
     table: String,
     delimiter: char,
     wrote_row: bool,
+    /// By column: left out of SQL INSERT.
+    computed: Vec<bool>,
+    overriding: bool,
 }
 
 fn text_of(v: &Value) -> Option<String> {
@@ -89,7 +92,8 @@ fn text_of(v: &Value) -> Option<String> {
         Value::String(s) => Some(s.clone()),
         other => Some(match binary::parts(other) {
             Some((length, hex)) => binary::text(length, hex),
-            None => other.to_string(),
+            None => binary::real_parts(other)
+                .map_or_else(|| other.to_string(), |(name, _)| name.into()),
         }),
     }
 }
@@ -110,6 +114,16 @@ pub fn check_complete(rows: &[Vec<Value>]) -> AppResult<()> {
 }
 
 impl Exporter {
+    /// For SQL INSERT from a table: leave out the columns the database
+    /// computes, which refuse a value, and let PostgreSQL take the numbers of
+    /// an identity column as they are.
+    pub fn match_table(&mut self, table: &crate::db::detail::TableDetail) {
+        let kind = |c: &crate::db::detail::ColumnDetail, k: &str| c.generated.as_deref() == Some(k);
+        self.computed = table.columns.iter().map(|c| kind(c, "generated")).collect();
+        self.overriding =
+            self.driver == Driver::Postgres && table.columns.iter().any(|c| kind(c, "identity"));
+    }
+
     pub fn new(
         opts: ExportOptions,
         columns: Vec<String>,
@@ -138,6 +152,8 @@ impl Exporter {
             table,
             delimiter,
             wrote_row: false,
+            computed: Vec::new(),
+            overriding: false,
         })
     }
 
@@ -210,26 +226,32 @@ impl Exporter {
                         .cloned()
                         .zip(row.iter().map(|v| match binary::parts(v) {
                             Some((length, hex)) => Value::String(binary::text(length, hex)),
-                            None => v.clone(),
+                            None => binary::real_parts(v)
+                                .map_or_else(|| v.clone(), |(name, _)| Value::String(name.into())),
                         }))
                         .collect();
                     out.push_str(if self.wrote_row { ",\n  " } else { "\n  " });
                     out.push_str(&serde_json::to_string(&object).unwrap_or_else(|_| "{}".into()));
                 }
                 Format::SqlInsert => {
-                    let names = self
-                        .columns
-                        .iter()
-                        .map(|c| q(self.driver, c))
+                    let kept = |i: &usize| !self.computed.get(*i).copied().unwrap_or(false);
+                    let names = (0..self.columns.len())
+                        .filter(kept)
+                        .map(|i| q(self.driver, &self.columns[i]))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    let values = row
-                        .iter()
-                        .map(|v| self.sql_value(v))
+                    let values = (0..row.len())
+                        .filter(kept)
+                        .map(|i| self.sql_value(&row[i]))
                         .collect::<Vec<_>>()
                         .join(", ");
+                    let overriding = if self.overriding {
+                        " OVERRIDING SYSTEM VALUE"
+                    } else {
+                        ""
+                    };
                     out.push_str(&format!(
-                        "INSERT INTO {} ({names}) VALUES ({values});\n",
+                        "INSERT INTO {} ({names}){overriding} VALUES ({values});\n",
                         self.table
                     ));
                 }
@@ -267,7 +289,10 @@ impl Exporter {
                 Some((length, hex)) => hex
                     .and_then(|h| binary::literal(self.driver, h))
                     .unwrap_or_else(|| binary::text(length, hex)),
-                None => literal(self.driver, &other.to_string()),
+                None => match binary::real_parts(other) {
+                    Some((_, sql)) => sql.into(),
+                    None => literal(self.driver, &other.to_string()),
+                },
             },
         }
     }

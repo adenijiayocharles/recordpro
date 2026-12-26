@@ -1090,7 +1090,7 @@ fn val(c: &str, v: Option<&str>) -> Value {
     Value {
         column: c.into(),
         value: v.map(str::to_string),
-        binary: false,
+        kind: Default::default(),
     }
 }
 

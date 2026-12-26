@@ -108,7 +108,8 @@ pub async fn schema(pool: &SqlitePool) -> AppResult<Schema> {
 
 async fn columns(pool: &SqlitePool, table: &str) -> AppResult<Vec<ColumnInfo>> {
     let info = sqlx::query(AssertSqlSafe(format!(
-        "PRAGMA table_info({})",
+        // table_info leaves out generated columns, which SELECT * returns.
+        "PRAGMA table_xinfo({})",
         quote_ident(table)
     )))
     .fetch_all(pool)
@@ -125,6 +126,8 @@ async fn columns(pool: &SqlitePool, table: &str) -> AppResult<Vec<ColumnInfo>> {
         .collect();
 
     info.iter()
+        // 1 marks a hidden column of a virtual table.
+        .filter(|r| r.try_get::<i64, _>("hidden").ok() != Some(1))
         .map(|r| {
             let name: String = r.try_get("name")?;
             Ok(ColumnInfo {
@@ -424,7 +427,11 @@ fn cell(row: &SqliteRow, i: usize, limit: Option<usize>) -> Value {
         };
     }
     if let Ok(v) = row.try_get::<f64, _>(i) {
-        return json!(v);
+        return if v.is_infinite() {
+            binary::infinite(v)
+        } else {
+            json!(v)
+        };
     }
     if let Ok(v) = row.try_get::<String, _>(i) {
         return Value::String(v);

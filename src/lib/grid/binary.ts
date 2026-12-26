@@ -1,12 +1,14 @@
-import type { Binary, Cell } from "@/lib/api";
+import type { Binary, Cell, Infinite } from "@/lib/api";
 
 export const isBinary = (v: unknown): v is Binary => typeof v === "object" && v !== null && "$binary" in v;
+
+export const isInfinite = (v: unknown): v is Infinite => typeof v === "object" && v !== null && "$real" in v;
 
 /** How a binary value reads as text: `0x0AFF`, or only its size when it was too long to be sent. */
 export const binaryText = (v: Binary): string => (v.$hex === undefined ? `<binary ${v.$binary} bytes>` : `0x${v.$hex}`);
 
 /** A cell as plain text, without NULL handling. */
-export const plainText = (v: Exclude<Cell, null>): string => (isBinary(v) ? binaryText(v) : String(v));
+export const plainText = (v: Exclude<Cell, null>): string => (isBinary(v) ? binaryText(v) : isInfinite(v) ? v.$real : String(v));
 
 /** Column types that hold bytes. PostgreSQL's bytea is not one: it travels as `\x…` text. */
 const BYTES = /blob|binary|^bit\b|geometry/i;
@@ -18,7 +20,9 @@ const SIZE_ONLY = /^<binary (\d+) bytes>$/;
  * What was typed or pasted into a cell. In a column that holds bytes, or over a
  * binary value, `0x0AFF` means those bytes rather than six characters.
  */
-export function fromText(text: string, dataType: string, original: Cell): string | Binary {
+export function fromText(text: string, dataType: string, original: Cell): string | Binary | Infinite {
+  // Leaving an infinite number as it was shown keeps it a number.
+  if (isInfinite(original) && text === original.$real) return original;
   if (!BYTES.test(dataType) && !isBinary(original)) return text;
   // A value that was copied without its bytes stays without them, so saving it is refused.
   const cut = SIZE_ONLY.exec(text);

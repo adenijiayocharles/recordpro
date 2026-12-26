@@ -307,7 +307,7 @@ pub fn to_inserts(
             match converted {
                 Ok(value) => values.push(Value {
                     column: m.column.clone().unwrap_or_default(),
-                    binary: false,
+                    kind: Default::default(),
                     value,
                 }),
                 Err(e) => {

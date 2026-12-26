@@ -17,12 +17,14 @@ use crate::error::{AppError, AppResult};
 pub enum Datum {
     Text(String),
     Binary(String),
+    /// An infinite number, by name.
+    Real(String),
 }
 
 impl Datum {
     fn shown(&self) -> String {
         match self {
-            Datum::Text(t) => t.clone(),
+            Datum::Text(t) | Datum::Real(t) => t.clone(),
             Datum::Binary(hex) => format!("0x{hex}"),
         }
     }
@@ -46,7 +48,10 @@ fn cell(v: &Value) -> Cell {
                 // Tables are read in full, so this does not happen here.
                 None => Datum::Text(binary::text(length, None)),
             },
-            None => Datum::Text(other.to_string()),
+            None => match binary::real_parts(other) {
+                Some((name, _)) => Datum::Real(name.into()),
+                None => Datum::Text(other.to_string()),
+            },
         }),
     }
 }
@@ -238,6 +243,9 @@ fn value_sql(driver: Driver, v: &Cell) -> String {
     match v {
         None => "NULL".into(),
         Some(Datum::Text(s)) => literal(driver, &s.replace('\0', "")),
+        Some(Datum::Real(name)) => {
+            binary::real(name).map_or_else(|| "NULL".into(), |(_, sql)| sql.into())
+        }
         Some(Datum::Binary(hex)) => {
             binary::literal(driver, hex).unwrap_or_else(|| literal(driver, &format!("\\x{hex}")))
         }
