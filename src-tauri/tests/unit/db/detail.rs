@@ -1,4 +1,5 @@
 use super::*;
+use crate::connection::config::Driver;
 
 #[test]
 fn only_a_final_semicolon_is_allowed() {
@@ -35,7 +36,7 @@ fn destructive_statements_are_noticed() {
         "SELECT 1; DELETE FROM t",
         "-- tidy\nDROP INDEX i",
     ] {
-        assert!(destructive_reason(sql).is_some(), "{sql}");
+        assert!(destructive_reason(Driver::Postgres, sql).is_some(), "{sql}");
     }
     for sql in [
         "SELECT * FROM t",
@@ -46,7 +47,61 @@ fn destructive_statements_are_noticed() {
         "ALTER TABLE t ADD COLUMN b int",
         "",
     ] {
-        assert_eq!(destructive_reason(sql), None, "{sql}");
+        assert_eq!(destructive_reason(Driver::Postgres, sql), None, "{sql}");
+    }
+}
+
+/// Which of the three dialects would ask about this.
+fn asks(sql: &str) -> [bool; 3] {
+    [Driver::Postgres, Driver::Mysql, Driver::Sqlite].map(|d| destructive_reason(d, sql).is_some())
+}
+
+#[test]
+fn a_where_that_the_server_never_reads_does_not_count() {
+    for sql in [
+        "DELETE FROM t -- where id = 1",
+        "DELETE FROM t /* where id = 1 */",
+        "UPDATE t SET note = 'where'",
+        "UPDATE t SET note = 'it''s where'",
+        "UPDATE \"where\" SET a = 1",
+        "UPDATE t SET a = (SELECT b FROM u WHERE u.id = 1)",
+        "WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone WHERE id = 1",
+        "WITH k AS (SELECT 1 FROM u WHERE x) DELETE FROM t",
+        "EXPLAIN ANALYZE DELETE FROM t",
+        "EXPLAIN (ANALYZE, BUFFERS) UPDATE t SET a = 1",
+        "/* tidy */ (DELETE FROM t)",
+    ] {
+        assert_eq!(asks(sql), [true; 3], "{sql}");
+    }
+    // Each database's own quoting and comments.
+    assert!(asks("UPDATE t SET note = $$ where $$")[0]);
+    assert!(asks("UPDATE t SET note = E'\\' where '")[0]);
+    assert!(asks("DELETE FROM t /* a /* b */ where */")[0]);
+    assert!(asks("DELETE FROM t # where id = 1")[1]);
+    assert!(asks("UPDATE t SET note = 'a\\' where '")[1]);
+    assert!(asks("/*! DELETE FROM t */")[1]);
+    assert!(asks("DELETE FROM `t` -- where")[1]);
+    assert!(asks("DELETE FROM [where]")[2]);
+    assert!(asks("DO $$ BEGIN DELETE FROM t; END $$")[0]);
+}
+
+#[test]
+fn words_that_are_not_a_bare_delete_or_update_do_not_ask() {
+    for sql in [
+        "SELECT * FROM t FOR UPDATE",
+        "SELECT * FROM t FOR NO KEY UPDATE",
+        "INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET a = 2",
+        "INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a = 2",
+        "CREATE TABLE t (a int REFERENCES u ON DELETE CASCADE ON UPDATE SET NULL)",
+        "GRANT SELECT, UPDATE, DELETE ON t TO r",
+        "SELECT 'x; DROP TABLE t'",
+        "SELECT 1 -- ; DELETE FROM t",
+        "EXPLAIN DELETE FROM t",
+        "WITH gone AS (DELETE FROM t WHERE id = 1 RETURNING *) SELECT * FROM gone",
+        "UPDATE t SET a = (SELECT max(b) FROM u) WHERE id = 1",
+        "DELETE FROM t\n-- the old one\nWHERE id = 1",
+    ] {
+        assert_eq!(asks(sql), [false; 3], "{sql}");
     }
 }
 

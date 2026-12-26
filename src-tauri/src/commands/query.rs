@@ -23,7 +23,7 @@ pub async fn run_query(
     // A production source asks before anything that is not a plain read.
     let production_ask = production_reason(&conn.config, &sql);
     if !confirmed.unwrap_or(false)
-        && let Some(why) = crate::db::detail::destructive_reason(&sql).or(production_ask)
+        && let Some(why) = crate::db::detail::destructive_reason(conn.config.driver, &sql).or(production_ask)
     {
         return Ok(QueryRun::Error {
             error: QueryError {

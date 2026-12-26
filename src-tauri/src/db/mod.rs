@@ -8,6 +8,7 @@ pub mod drivers;
 pub mod edit;
 pub mod query_error;
 pub mod quote;
+pub mod words;
 pub mod sample;
 
 use drivers::{mongo, mysql, postgres, redis_console, redisdb, sqlite};

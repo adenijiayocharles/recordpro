@@ -7,7 +7,9 @@ pub mod sqlite;
 
 use serde::{Deserialize, Serialize};
 
+use super::words::{self, Token};
 use super::{Db, TableKind};
+use crate::connection::config::Driver;
 use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
@@ -338,29 +340,70 @@ impl Db {
     }
 }
 
-/// Why a statement deserves a second look before it runs, or `None`. It reads
-/// each `;`-separated piece: DROP and TRUNCATE remove data for good, and a
-/// DELETE or UPDATE with no WHERE touches every row. It reads words, not
-/// quotes, so it errs towards asking.
-pub fn destructive_reason(sql: &str) -> Option<&'static str> {
-    for piece in sql.split(';') {
-        let first = leading_keyword(piece);
-        let has_where = piece
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .any(|w| w.eq_ignore_ascii_case("WHERE"));
-        match first.as_str() {
-            "DROP" => return Some("DROP removes the object and everything in it for good."),
-            "TRUNCATE" => return Some("TRUNCATE empties the table for good."),
-            "DELETE" if !has_where => {
-                return Some("This DELETE has no WHERE, so it removes every row.");
-            }
-            "UPDATE" if !has_where => {
-                return Some("This UPDATE has no WHERE, so it changes every row.");
-            }
-            _ => {}
+/// Why a statement deserves a second look before it runs, or `None`. DROP and
+/// TRUNCATE remove data for good, and a DELETE or UPDATE with no WHERE of its
+/// own touches every row. A WHERE in a comment, a string or a subquery is not
+/// its own.
+pub fn destructive_reason(driver: Driver, sql: &str) -> Option<&'static str> {
+    words::statements(driver, sql)
+        .iter()
+        .find_map(|s| destructive_statement(s))
+}
+
+fn destructive_statement(tokens: &[Token]) -> Option<&'static str> {
+    let word = |t: &Token| match t {
+        Token::Word(w) => Some(w.clone()),
+        _ => None,
+    };
+    match tokens.iter().find_map(word).as_deref() {
+        Some("DROP") => return Some("DROP removes the object and everything in it for good."),
+        Some("TRUNCATE") => return Some("TRUNCATE empties the table for good."),
+        // A DO block is code: reading it would take a parser for that language.
+        Some("DO") => {
+            let changes = tokens.iter().any(|t| {
+                let Token::Dollar(body) = t else { return false };
+                words::statements(Driver::Postgres, body).iter().flatten().any(|t| {
+                    matches!(t, Token::Word(w) if ["DELETE", "UPDATE", "DROP", "TRUNCATE"].contains(&w.as_str()))
+                })
+            });
+            return changes.then_some("This DO block can change or remove data.");
+        }
+        _ => {}
+    }
+    for (i, token) in tokens.iter().enumerate() {
+        let Token::Word(verb) = token else { continue };
+        let reason = match verb.as_str() {
+            "DELETE" => "This DELETE has no WHERE, so it removes every row.",
+            "UPDATE" => "This UPDATE has no WHERE, so it changes every row.",
+            _ => continue,
+        };
+        // Only where a statement can start, which leaves out FOR UPDATE,
+        // ON DELETE, DO UPDATE and privilege lists.
+        let starts = match i.checked_sub(1).map(|p| &tokens[p]) {
+            None | Some(Token::Open | Token::Close) => true,
+            Some(Token::Word(w)) => ["ANALYZE", "ANALYSE", "VERBOSE"].contains(&w.as_str()),
+            _ => false,
+        };
+        if starts && !has_own_where(&tokens[i + 1..]) {
+            return Some(reason);
         }
     }
     None
+}
+
+/// Whether a WHERE follows at the same depth of brackets, before they close.
+fn has_own_where(tokens: &[Token]) -> bool {
+    let mut depth = 0usize;
+    for t in tokens {
+        match t {
+            Token::Open => depth += 1,
+            Token::Close if depth == 0 => return false,
+            Token::Close => depth -= 1,
+            Token::Word(w) if depth == 0 && w == "WHERE" => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Why a statement may not run on a read-only source, or `None` if it may.
