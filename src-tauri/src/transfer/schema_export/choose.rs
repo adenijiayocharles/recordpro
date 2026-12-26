@@ -22,9 +22,9 @@ pub struct Access<'a> {
 }
 
 /// Looking runs each candidate, so it is done off the async threads.
-async fn locate(name: &'static str, access: &Access<'_>) -> AppResult<Option<Tool>> {
+async fn locate(name: &'static str, access: &Access<'_>, minimum: u32) -> AppResult<Option<Tool>> {
     let extra = access.tools_dir.map(Path::to_path_buf);
-    tokio::task::spawn_blocking(move || find::find(name, extra.as_deref(), &find::default_dirs()))
+    tokio::task::spawn_blocking(move || find::find_for(name, extra.as_deref(), &find::default_dirs(), minimum))
         .await
         .map_err(|e| AppError::Invalid(e.to_string()))
 }
@@ -43,19 +43,20 @@ async fn pg_tools(pool: &sqlx::PgPool, access: &Access<'_>) -> AppResult<Result<
         .await?
         .try_get_unchecked(0)?;
     let server = version.parse::<u32>().unwrap_or_default() / 10_000;
-    let dump = locate("pg_dump", access).await?;
+    let dump = locate("pg_dump", access, server).await?;
     if let ToolStatus::Unavailable { reason } = find::status("pg_dump", dump.clone(), Some(server)) {
         return Ok(Err(reason));
     }
-    let (Some(dump), Some(restore)) = (dump, locate("pg_restore", access).await?) else {
-        return Ok(Err("pg_restore was not found".into()));
+    // The dump's own restore: another install may not read its format.
+    let Some((dump, restore)) = dump.and_then(|d| find::beside(&d, "pg_restore").map(|r| (d, r))) else {
+        return Ok(Err("pg_restore was not found next to pg_dump".into()));
     };
     Ok(tools::postgres::env(access.config, access.password, access.tunnel_port, dump.major)
         .map(|env| PgTools { dump, restore, env }))
 }
 
 async fn mysqldump(access: &Access<'_>, schema: &str) -> AppResult<Result<Tool, String>> {
-    let Some(tool) = locate("mysqldump", access).await? else {
+    let Some(tool) = locate("mysqldump", access, 0).await? else {
         return Ok(Err("mysqldump was not found".into()));
     };
     // Whether it can connect as safely as the app does.

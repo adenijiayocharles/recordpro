@@ -46,3 +46,27 @@ fn a_tool_older_than_the_server_is_not_used() {
     assert!(matches!(status("pg_dump", tool(18), Some(17)), ToolStatus::Ready { label } if label == "pg_dump 18"));
     assert!(matches!(status("mysqldump", None, None), ToolStatus::Unavailable { reason } if reason == "mysqldump was not found"));
 }
+
+#[test]
+fn a_beta_is_used_only_when_nothing_else_will_do() {
+    let root = tempfile::tempdir().unwrap();
+    let (old, stable, beta) = (root.path().join("old"), root.path().join("stable"), root.path().join("beta"));
+    fake(&old, "pg_dump", "pg_dump (PostgreSQL) 15.4");
+    let settled = fake(&stable, "pg_dump", "pg_dump (PostgreSQL) 18.1");
+    let early = fake(&beta, "pg_dump", "pg_dump (PostgreSQL) 19beta1");
+    let dirs = [old, beta, stable];
+    assert_eq!(find("pg_dump", None, &dirs).unwrap().path, settled);
+    assert_eq!(find_for("pg_dump", None, &dirs, 19).unwrap().path, early);
+}
+
+#[test]
+fn a_companion_tool_comes_from_the_same_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let (mine, newer) = (root.path().join("mine"), root.path().join("newer"));
+    let dump = fake(&mine, "pg_dump", "pg_dump (PostgreSQL) 17.0");
+    let restore = fake(&mine, "pg_restore", "pg_restore (PostgreSQL) 17.0");
+    fake(&newer, "pg_restore", "pg_restore (PostgreSQL) 18.0");
+    let dump = Tool { path: dump, major: 17, mariadb: false };
+    assert_eq!(beside(&dump, "pg_restore").unwrap().path, restore);
+    assert!(beside(&dump, "psql").is_none());
+}

@@ -20,7 +20,7 @@ use crate::transfer::schema_export::{ExportRequest, ObjectKind};
 
 /// The session the export reads with.
 const SESSION: &str = "SET search_path = ''; SET DateStyle = 'ISO, YMD'; SET IntervalStyle = 'postgres'; \
-    SET bytea_output = 'hex'; SET extra_float_digits = 1; SET statement_timeout = 0; \
+    SET bytea_output = 'hex'; SET extra_float_digits = 3; SET statement_timeout = 0; \
     SET default_transaction_read_only = on; SET row_security = off; \
     SELECT pg_catalog.set_config(name, 'view, foreign-table', false) FROM pg_catalog.pg_settings WHERE name = 'restrict_nonsystem_relation_kind'";
 
@@ -512,8 +512,26 @@ const COMMENTS: &str = "SELECT o.oid::int8, format('COMMENT ON %s %s IS %L;', CA
      FROM pg_proc o JOIN pg_description d ON d.objoid = o.oid AND d.classoid = 'pg_proc'::regclass WHERE o.pronamespace = $1::oid AND o.prokind <> 'a' \
      UNION ALL SELECT o.oid::int8, format('COMMENT ON %s %s IS %L;', CASE o.typtype WHEN 'd' THEN 'DOMAIN' ELSE 'TYPE' END, o.oid::regtype, d.description) \
      FROM pg_type o JOIN pg_description d ON d.objoid = o.oid AND d.classoid = 'pg_type'::regclass WHERE o.typnamespace = $1::oid \
-     UNION ALL SELECT o.oid::int8, format('COMMENT ON %s %s IS %L;', CASE o.relkind WHEN 'S' THEN 'SEQUENCE' WHEN 'm' THEN 'MATERIALIZED VIEW' ELSE 'INDEX' END, o.oid::regclass, d.description) \
-     FROM pg_class o JOIN pg_description d ON d.objoid = o.oid AND d.classoid = 'pg_class'::regclass AND d.objsubid = 0 WHERE o.relnamespace = $1::oid AND o.relkind IN ('S', 'm', 'i')";
+     UNION ALL SELECT o.oid::int8, format('COMMENT ON %s %s IS %L;', CASE o.relkind WHEN 'S' THEN 'SEQUENCE' ELSE 'MATERIALIZED VIEW' END, o.oid::regclass, d.description) \
+     FROM pg_class o JOIN pg_description d ON d.objoid = o.oid AND d.classoid = 'pg_class'::regclass AND d.objsubid = 0 WHERE o.relnamespace = $1::oid AND o.relkind IN ('S', 'm') \
+     UNION ALL SELECT i.indrelid::int8, format('COMMENT ON INDEX %s IS %L;', o.oid::regclass, d.description) \
+     FROM pg_index i JOIN pg_class o ON o.oid = i.indexrelid JOIN pg_description d ON d.objoid = o.oid AND d.classoid = 'pg_class'::regclass AND d.objsubid = 0 WHERE o.relnamespace = $1::oid \
+     UNION ALL SELECT coalesce(nullif(k.conrelid, 0), k.contypid)::int8, format('COMMENT ON CONSTRAINT %I ON %s %s IS %L;', k.conname, \
+         CASE WHEN k.conrelid = 0 THEN 'DOMAIN' ELSE '' END, \
+         CASE WHEN k.conrelid = 0 THEN k.contypid::regtype::text ELSE k.conrelid::regclass::text END, d.description) \
+     FROM pg_constraint k JOIN pg_description d ON d.objoid = k.oid AND d.classoid = 'pg_constraint'::regclass \
+     WHERE k.connamespace = $1::oid AND k.contype <> 'f' \
+     UNION ALL SELECT n.oid::int8, format('COMMENT ON SCHEMA %I IS %L;', n.nspname, d.description) \
+     FROM pg_namespace n JOIN pg_description d ON d.objoid = n.oid AND d.classoid = 'pg_namespace'::regclass \
+     WHERE n.oid = $1::oid AND d.description <> 'standard public schema'";
+
+/// Grants on single columns, which neither a table's grants nor `ACCESS` hold.
+const COLUMN_ACCESS: &str = "SELECT c.oid::int8, format('GRANT %s (%I) ON TABLE %s TO %s%s;', x.privilege_type, a.attname, c.oid::regclass, \
+         CASE WHEN x.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(x.grantee)) END, \
+         CASE WHEN x.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END) \
+     FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid CROSS JOIN LATERAL aclexplode(a.attacl) x \
+     WHERE c.relnamespace = $1::oid AND a.attnum > 0 AND NOT a.attisdropped AND x.grantee <> c.relowner \
+     ORDER BY c.relname, a.attnum, x.privilege_type, x.grantee";
 
 const ACCESS: &str = "WITH o(oid, kind, name, owner, acl) AS ( \
      SELECT oid, CASE prokind WHEN 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END, oid::regprocedure::text, proowner, proacl FROM pg_proc WHERE pronamespace = $1::oid AND prokind <> 'a' \
@@ -790,6 +808,8 @@ async fn write(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResul
             }
         }
         let keys = "SELECT conrelid::int8, confrelid::int8, format('ALTER TABLE ONLY %I.%I ADD CONSTRAINT %I %s;', n.nspname, c.relname, k.conname, pg_get_constraintdef(k.oid)) \
+             || CASE WHEN obj_description(k.oid, 'pg_constraint') IS NULL THEN '' \
+                 ELSE format(E'\\nCOMMENT ON CONSTRAINT %I ON %I.%I IS %L;', k.conname, n.nspname, c.relname, obj_description(k.oid, 'pg_constraint')) END \
              FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
              WHERE k.contype = 'f' AND k.connamespace = $1::oid ORDER BY c.relname, k.conname";
         for r in query(pool, keys, oid).await? {
@@ -823,6 +843,8 @@ async fn write(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResul
         if req.wants(ObjectKind::Triggers) {
             let triggers = "SELECT c.oid::int8, pg_get_triggerdef(t.oid) || ';' || CASE WHEN t.tgenabled = 'D' \
                      THEN format(E'\\nALTER TABLE %I.%I DISABLE TRIGGER %I;', n.nspname, c.relname, t.tgname) ELSE '' END \
+                 || CASE WHEN obj_description(t.oid, 'pg_trigger') IS NULL THEN '' \
+                     ELSE format(E'\\nCOMMENT ON TRIGGER %I ON %I.%I IS %L;', t.tgname, n.nspname, c.relname, obj_description(t.oid, 'pg_trigger')) END \
                  FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
                  WHERE n.oid = $1::oid AND NOT t.tgisinternal ORDER BY c.relname, t.tgname";
             for (of, sql) in pairs(pool, triggers, oid).await? {
@@ -850,6 +872,11 @@ async fn write(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResul
             }
         }
         if req.wants(ObjectKind::Grants) {
+            for (of, sql) in pairs(pool, COLUMN_ACCESS, oid).await? {
+                if chosen.contains(&of) {
+                    define(out, "A trigger, comment or grant", &format!("{sql}\n"))?;
+                }
+            }
             for (of, sql) in pairs(pool, ACCESS, oid).await? {
                 // Tables and views wrote their own.
                 if made.contains(&of) && !chosen.contains(&of) {

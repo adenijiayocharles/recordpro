@@ -9,6 +9,7 @@ use tokio::process::Command;
 use crate::connection::config::{ConnectionConfig, SslMode};
 use crate::connection::tunnel::expand_home;
 use crate::error::{AppError, AppResult};
+use crate::transfer::schema_export::postgres::psql_would_obey;
 use crate::transfer::schema_export::output::Output;
 use crate::transfer::schema_export::tools::find::Tool;
 use crate::transfer::schema_export::tools::run;
@@ -221,6 +222,22 @@ impl Guard {
     }
 }
 
+/// The statements that stop definer functions running as whoever loads them.
+fn invoker_lines(definers: &[String]) -> AppResult<String> {
+    definers
+        .iter()
+        .map(|signature| {
+            let line = format!("ALTER ROUTINE {signature} SECURITY INVOKER;\n");
+            if psql_would_obey(&line) {
+                return Err(AppError::Invalid(format!(
+                    "psql would run part of the name of {signature} as its own command, so it was not exported"
+                )));
+            }
+            Ok(line)
+        })
+        .collect()
+}
+
 /// `tools` are `pg_dump` and `pg_restore`; `env` comes from [`env`]. `notes`
 /// are what the script cannot rebuild; `definers` are the signatures of security
 /// definer functions, to run as their caller when owners are not exported.
@@ -293,9 +310,7 @@ pub async fn export(
         ));
     }
     if !req.wants(ObjectKind::Grants) && req.contents != Contents::Data && req.wants(ObjectKind::Functions) {
-        for signature in definers {
-            out.write(&format!("ALTER ROUTINE {signature} SECURITY INVOKER;\n"))?;
-        }
+        out.write(&invoker_lines(definers)?)?;
     }
     Ok(())
 }

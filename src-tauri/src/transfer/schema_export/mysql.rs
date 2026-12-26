@@ -9,7 +9,7 @@ use futures_util::StreamExt;
 use sqlx::mysql::{MySqlPool, MySqlPoolOptions, MySqlRow};
 use sqlx::{AssertSqlSafe, Row};
 
-use crate::db::detail::DdlOptions;
+use crate::db::detail::{DdlOptions, Grant, grant_statements, is_plain_grantee};
 use crate::db::detail::mysql::table_ddl;
 use crate::db::drivers::mysql::quote_ident;
 use crate::db::quote::literal;
@@ -111,8 +111,8 @@ async fn may_see(pool: &MySqlPool, schema: &str, privileges: &[&str], global_onl
             && (held.contains("ALL PRIVILEGES")
                 || privileges.iter().any(|p| {
                     held.trim_start_matches("GRANT ")
-                        .split(", ")
-                        .any(|h| h == *p)
+                        .split(',')
+                        .any(|h| h.trim() == *p)
                 }))
         {
             return Ok(true);
@@ -121,28 +121,29 @@ async fn may_see(pool: &MySqlPool, schema: &str, privileges: &[&str], global_onl
     Ok(false)
 }
 
-/// Functions of other databases that views call. MySQL keeps no list of them,
-/// so they are read from the definitions, where it writes them as `` `db`.`name`( ``.
-async fn functions_elsewhere(pool: &MySqlPool, schema: &str) -> AppResult<Vec<String>> {
-    let mut others = Vec::new();
-    for r in about(pool, "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME <> ?", schema).await? {
-        others.push(required(&r, 0)?);
-    }
+/// `(view, database.function)` for every call a view of `schema` makes into one
+/// of `databases`. MySQL keeps no list of them, so they are read from the
+/// definitions, where it writes them as `` `db`.`name`( ``.
+async fn view_calls(
+    pool: &MySqlPool,
+    schema: &str,
+    databases: &[String],
+) -> AppResult<std::collections::btree_set::IntoIter<(String, String)>> {
     let views = "SELECT TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME";
     let mut found = std::collections::BTreeSet::new();
     for r in about(pool, views, schema).await? {
         let (view, definition) = (required(&r, 0)?, required(&r, 1)?);
-        for other in &others {
-            for after in definition.split(&format!("{}.`", quote_ident(other))).skip(1) {
+        for database in databases {
+            for after in definition.split(&format!("{}.`", quote_ident(database))).skip(1) {
                 if let Some((name, rest)) = after.split_once('`')
                     && rest.starts_with('(')
                 {
-                    found.insert(format!("{other}.{name}, in another database, which view {view} uses"));
+                    found.insert((view.clone(), format!("{database}.{name}")));
                 }
             }
         }
     }
-    Ok(found.into_iter().collect())
+    Ok(found.into_iter())
 }
 
 /// What the database holds, or may hold, that the script will not rebuild.
@@ -168,11 +169,12 @@ pub async fn unsupported(pool: &MySqlPool, schema: &str) -> AppResult<Vec<String
             required(&r, 2)?
         ));
     }
-    found.extend(functions_elsewhere(pool, schema).await?);
-    // `Grants and owners` writes only what is granted on single tables.
-    let wide = "SELECT 1 FROM information_schema.SCHEMA_PRIVILEGES WHERE TABLE_SCHEMA = ? LIMIT 1";
-    if !about(pool, wide, schema).await?.is_empty() {
-        found.push("grants on the whole database, and any on single routines".into());
+    let mut others = Vec::new();
+    for r in about(pool, "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME <> ?", schema).await? {
+        others.push(required(&r, 0)?);
+    }
+    for (view, function) in view_calls(pool, schema, &others).await? {
+        found.push(format!("{function}, in another database, which view {view} uses"));
     }
     // Objects an account has no right to are not even listed for it.
     if !may_see(pool, schema, &["SELECT", "SHOW_ROUTINE"], true).await? {
@@ -187,12 +189,23 @@ pub async fn unsupported(pool: &MySqlPool, schema: &str) -> AppResult<Vec<String
     Ok(found)
 }
 
-/// What uses what, when both are there.
-pub const NEEDS: [(ObjectKind, ObjectKind); 3] = [
-    (ObjectKind::Views, ObjectKind::Tables),
-    (ObjectKind::Views, ObjectKind::Functions),
-    (ObjectKind::Triggers, ObjectKind::Tables),
-];
+/// Which kinds use which in this database.
+pub async fn needs(pool: &MySqlPool, schema: &str) -> AppResult<Vec<(ObjectKind, ObjectKind)>> {
+    let mut found = Vec::new();
+    let tables = "SELECT 1 FROM information_schema.VIEW_TABLE_USAGE u JOIN information_schema.TABLES t \
+         ON t.TABLE_SCHEMA = u.TABLE_SCHEMA AND t.TABLE_NAME = u.TABLE_NAME AND t.TABLE_TYPE <> 'VIEW' WHERE u.VIEW_SCHEMA = ? LIMIT 1";
+    if !about(pool, tables, schema).await?.is_empty() {
+        found.push((ObjectKind::Views, ObjectKind::Tables));
+    }
+    if view_calls(pool, schema, &[schema.to_string()]).await?.next().is_some() {
+        found.push((ObjectKind::Views, ObjectKind::Functions));
+    }
+    let triggers = "SELECT 1 FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ? LIMIT 1";
+    if !about(pool, triggers, schema).await?.is_empty() {
+        found.push((ObjectKind::Triggers, ObjectKind::Tables));
+    }
+    Ok(found)
+}
 
 pub async fn counts(pool: &MySqlPool, schema: &str) -> AppResult<Vec<(ObjectKind, u64)>> {
     let mut found = Vec::new();
@@ -524,6 +537,74 @@ async fn rows_of(pool: &MySqlPool, schema: &str, table: &str, out: &mut Output) 
     inserts.flush(out)
 }
 
+/// Grants on the database, on single columns and on single routines, leaving
+/// out what a table's own statements already grant. Accounts that are not a
+/// plain `'user'@'host'` are named instead of written.
+async fn other_grants(pool: &MySqlPool, req: &ExportRequest) -> AppResult<String> {
+    let schema = req.schema.as_str();
+    let grant = |r: &MySqlRow| -> AppResult<Grant> {
+        Ok(Grant {
+            grantee: required(r, 0)?,
+            privilege: required(r, 1)?,
+            grantable: required(r, 2)? == "YES",
+        })
+    };
+    let mut wanted: std::collections::BTreeMap<String, Vec<Grant>> = Default::default();
+    // The server may hold the name with its wildcard characters escaped.
+    let escaped = schema.replace('_', "\\_").replace('%', "\\%");
+    let whole = sqlx::query("SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES WHERE TABLE_SCHEMA IN (?, ?)")
+        .bind(schema)
+        .bind(&escaped)
+        .fetch_all(pool)
+        .await?;
+    for r in &whole {
+        wanted.entry(format!("{}.*", quote_ident(schema))).or_default().push(grant(r)?);
+    }
+    if req.wants(ObjectKind::Tables) {
+        let columns = "SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE, TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMN_PRIVILEGES \
+             WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME, COLUMN_NAME";
+        for r in about(pool, columns, schema).await? {
+            let mut g = grant(&r)?;
+            g.privilege = format!("{} ({})", g.privilege, quote_ident(&required(&r, 4)?));
+            wanted.entry(quote_ident(&required(&r, 3)?)).or_default().push(g);
+        }
+    }
+    let mut script = String::new();
+    if req.wants(ObjectKind::Functions) {
+        // Only the server's own table lists these, and reading it takes a right.
+        let routines = "SELECT CONCAT(QUOTE(User), '@', QUOTE(Host)), CAST(Proc_priv AS CHAR), Routine_name, CAST(Routine_type AS CHAR) \
+             FROM mysql.procs_priv WHERE Db = IF(@@lower_case_table_names = 0, ?, LOWER(?)) ORDER BY Routine_name, User, Host";
+        match sqlx::query(routines).bind(schema).bind(schema).fetch_all(pool).await {
+            Ok(rows) => {
+                for r in rows {
+                    let (grantee, held) = (required(&r, 0)?, required(&r, 1)?);
+                    let kind = if required(&r, 3)? == "PROCEDURE" { "PROCEDURE" } else { "FUNCTION" };
+                    let on = format!("{kind} {}", quote_ident(&required(&r, 2)?));
+                    for privilege in held.split(',').filter(|p| !p.is_empty() && *p != "Grant") {
+                        wanted.entry(on.clone()).or_default().push(Grant {
+                            grantee: grantee.clone(),
+                            privilege: privilege.to_ascii_uppercase(),
+                            grantable: held.split(',').any(|p| p == "Grant"),
+                        });
+                    }
+                }
+            }
+            Err(_) => script.push_str("-- Not included: grants on single routines (this account may not list them)\n"),
+        }
+    }
+    for (on, grants) in wanted {
+        let (plain, odd): (Vec<Grant>, Vec<Grant>) = grants.into_iter().partition(|g| is_plain_grantee(&g.grantee));
+        if !odd.is_empty() {
+            script.push_str(&format!("-- Not included: grants on {} to accounts with unusual names\n", on.replace(['\r', '\n'], " ")));
+        }
+        for statement in grant_statements(&on, &plain) {
+            script.push_str(&statement);
+            script.push('\n');
+        }
+    }
+    Ok(script)
+}
+
 async fn write(pool: &MySqlPool, req: &ExportRequest, out: &mut Output) -> AppResult<()> {
     let schema = req.schema.as_str();
     let create = create_database(pool, schema).await?;
@@ -620,6 +701,10 @@ async fn write(pool: &MySqlPool, req: &ExportRequest, out: &mut Output) -> AppRe
                 out.write(&delimited(&found, grants)?)?;
             }
         }
+    }
+    if req.structure() && grants {
+        // Last: what they are on has to exist.
+        out.write(&format!("\n{}", other_grants(pool, req).await?))?;
     }
     out.write("\nSET FOREIGN_KEY_CHECKS = 1;\n")
 }

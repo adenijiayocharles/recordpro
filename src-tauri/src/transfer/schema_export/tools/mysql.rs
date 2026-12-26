@@ -151,6 +151,14 @@ pub struct Connection<'a> {
     pub tunnel_port: Option<u16>,
 }
 
+/// `mysqldump` with nothing of this account's own settings: the login file
+/// would override how the data source connects.
+fn process(tool: &Path, args: &[String]) -> tokio::process::Command {
+    let mut command = run::command(tool, &["MYSQL", "MARIADB"]);
+    command.args(args).env("MYSQL_TEST_LOGIN_FILE", "/dev/null");
+    command
+}
+
 /// `names` are the database's views and tables; `create` is its
 /// `CREATE DATABASE IF NOT EXISTS`; `notes` are what the script cannot rebuild;
 /// `routines` are `(PROCEDURE or FUNCTION, name)`, to run as their caller when
@@ -206,8 +214,7 @@ pub async fn export(
     out.write(&format!("USE {};\n\n", quote_ident(&req.schema)))?;
 
     out.object("Writing the script with mysqldump");
-    let mut command = run::command(&tool.path, &["MYSQL", "MARIADB"]);
-    command.args(args);
+    let command = process(&tool.path, &args);
     run::start(command, "mysqldump")?
         .copy(out, |line| if grants { line.to_string() } else { without_definer(line) })
         .await?;

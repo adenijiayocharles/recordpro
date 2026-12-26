@@ -120,7 +120,7 @@ pub async fn info(db: &Db, schema: &str) -> AppResult<ExportInfo> {
         ),
         Db::MySql(pool) => (
             present(&mysql::counts(pool, schema).await?),
-            mysql::NEEDS.to_vec(),
+            mysql::needs(pool, schema).await?,
             mysql::unsupported(pool, schema).await?,
         ),
         _ => return Err(crate::db::not_sql()),

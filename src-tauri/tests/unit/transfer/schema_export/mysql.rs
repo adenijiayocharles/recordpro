@@ -243,15 +243,14 @@ async fn live_mysql_lists_what_reaches_into_another_database() {
     for sql in ["DROP DATABASE IF EXISTS rp_near", "DROP DATABASE IF EXISTS rp_far", "CREATE DATABASE rp_far", "CREATE DATABASE rp_near",
         "CREATE TABLE rp_far.t (id int)", "CREATE FUNCTION rp_far.one() RETURNS int DETERMINISTIC RETURN 1",
         "CREATE VIEW rp_near.v AS SELECT id FROM rp_far.t", "CREATE VIEW rp_near.w AS SELECT rp_far.one() AS n",
-        "DROP USER IF EXISTS rp_db@'%'", "CREATE USER rp_db@'%' IDENTIFIED BY 'x'", "GRANT SELECT ON rp_near.* TO rp_db@'%'"] {
+        "CREATE TABLE rp_near.own (id int)"] {
         run(&pool, sql).await;
     }
     let notes = unsupported(&pool, "rp_near").await.unwrap().join("\n");
-    for sql in ["DROP DATABASE rp_near", "DROP DATABASE rp_far", "DROP USER rp_db@'%'"] {
+    for sql in ["DROP DATABASE rp_near", "DROP DATABASE rp_far"] {
         run(&pool, sql).await;
     }
     assert!(notes.contains("rp_far.t") && notes.contains("rp_far.one"), "{notes}");
-    assert!(notes.contains("grants on the whole database"), "{notes}");
 }
 
 #[tokio::test]
@@ -268,4 +267,64 @@ async fn live_mysql_an_event_keeps_the_time_it_fires() {
     let after = lines(&pool, WHEN).await;
     run(&pool, "DROP DATABASE `Rp Exp`").await;
     assert_eq!(after, before, "{script}");
+}
+
+#[tokio::test]
+async fn live_mysql_writes_database_column_and_routine_grants() {
+    let Some(s) = server() else { return };
+    let pool = pool(&s, &s.user, &s.password).await;
+    for sql in ["DROP DATABASE IF EXISTS `Rp Exp`", "DROP USER IF EXISTS rp_db@'%'", "CREATE DATABASE `Rp Exp`",
+        "CREATE TABLE `Rp Exp`.t (id int, secret int)", "CREATE FUNCTION `Rp Exp`.one() RETURNS int DETERMINISTIC RETURN 1",
+        "CREATE USER rp_db@'%' IDENTIFIED BY 'x'", "GRANT SELECT, INSERT ON `Rp Exp`.* TO rp_db@'%'",
+        "GRANT UPDATE (secret) ON `Rp Exp`.t TO rp_db@'%'", "GRANT EXECUTE ON FUNCTION `Rp Exp`.one TO rp_db@'%'"] {
+        run(&pool, sql).await;
+    }
+    let mut kinds = ALL.to_vec();
+    kinds.push(ObjectKind::Grants);
+    let script = try_script(&pool, Contents::Structure, &kinds).await.unwrap();
+    const HELD: &str = "SHOW GRANTS FOR rp_db@'%'";
+    let before = lines(&pool, HELD).await;
+    for sql in ["DROP DATABASE `Rp Exp`", "DROP USER rp_db@'%'", "CREATE USER rp_db@'%' IDENTIFIED BY 'x'"] {
+        run(&pool, sql).await;
+    }
+    load(&s, &script);
+    let after = lines(&pool, HELD).await;
+    for sql in ["DROP DATABASE `Rp Exp`", "DROP USER rp_db@'%'"] {
+        run(&pool, sql).await;
+    }
+    assert_eq!(after, before, "{script}");
+}
+
+#[tokio::test]
+async fn live_mysql_warns_of_functions_only_when_a_view_calls_one() {
+    let Some(s) = server() else { return };
+    let pool = pool(&s, &s.user, &s.password).await;
+    for sql in ["DROP DATABASE IF EXISTS rp_need", "CREATE DATABASE rp_need", "CREATE TABLE rp_need.t (id int)",
+        "CREATE FUNCTION rp_need.one() RETURNS int DETERMINISTIC RETURN 1", "CREATE VIEW rp_need.v AS SELECT id FROM rp_need.t"] {
+        run(&pool, sql).await;
+    }
+    let plain = needs(&pool, "rp_need").await.unwrap();
+    run(&pool, "CREATE VIEW rp_need.w AS SELECT rp_need.one() AS n").await;
+    let calling = needs(&pool, "rp_need").await.unwrap();
+    run(&pool, "DROP DATABASE rp_need").await;
+    assert_eq!(plain, [(ObjectKind::Views, ObjectKind::Tables)]);
+    assert!(calling.contains(&(ObjectKind::Views, ObjectKind::Functions)), "{calling:?}");
+}
+
+#[tokio::test]
+async fn live_mysql_show_routine_among_other_privileges_is_seen() {
+    let Some(s) = server() else { return };
+    let admin = pool(&s, &s.user, &s.password).await;
+    for sql in ["DROP DATABASE IF EXISTS rp_show", "CREATE DATABASE rp_show", "DROP USER IF EXISTS rp_shower@'%'",
+        "CREATE USER rp_shower@'%' IDENTIFIED BY 'x'", "GRANT SELECT ON rp_show.* TO rp_shower@'%'",
+        "GRANT SHOW_ROUTINE, BACKUP_ADMIN ON *.* TO rp_shower@'%'"] {
+        run(&admin, sql).await;
+    }
+    let limited = pool(&s, "rp_shower", "x").await;
+    let notes = unsupported(&limited, "rp_show").await.unwrap().join("\n");
+    limited.close().await;
+    for sql in ["DROP DATABASE rp_show", "DROP USER rp_shower@'%'"] {
+        run(&admin, sql).await;
+    }
+    assert!(!notes.contains("routine"), "{notes}");
 }

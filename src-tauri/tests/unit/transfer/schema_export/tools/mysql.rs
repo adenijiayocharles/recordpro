@@ -136,3 +136,10 @@ async fn live_mysqldump_round_trip() {
     }
     run(&pool, "DROP DATABASE `Rp Exp`").await;
 }
+
+#[test]
+fn the_login_file_is_not_read() {
+    let command = process(Path::new("/x/mysqldump"), &[]);
+    let file = command.as_std().get_envs().find(|(k, _)| *k == "MYSQL_TEST_LOGIN_FILE");
+    assert_eq!(file.and_then(|(_, v)| v), Some(std::ffi::OsStr::new("/dev/null")));
+}

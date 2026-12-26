@@ -36,27 +36,41 @@ pub fn parse_version(output: &str) -> Option<(u32, bool)> {
     Some((major.parse().ok()?, mariadb))
 }
 
-fn probe(dir: &Path, name: &str) -> Option<Tool> {
+/// The tool and whether it is a finished release.
+fn probe(dir: &Path, name: &str) -> Option<(Tool, bool)> {
     let path = dir.join(name);
     if !path.is_file() {
         return None;
     }
     let output = Command::new(&path).arg("--version").output().ok()?;
-    let (major, mariadb) = parse_version(&String::from_utf8_lossy(&output.stdout))?;
-    Some(Tool {
-        path,
-        major,
-        mariadb,
+    let version = String::from_utf8_lossy(&output.stdout);
+    let (major, mariadb) = parse_version(&version)?;
+    let stable = !["alpha", "beta", "devel", "rc"]
+        .iter()
+        .any(|early| version.contains(&format!("{major}{early}")) || version.contains(&format!("-{early}")));
+    Some((Tool { path, major, mariadb }, stable))
+}
+
+/// The tool in the folder chosen in Settings, else the best one in `dirs`: new
+/// enough for a server of version `minimum`, then finished, then newest.
+pub fn find_for(name: &str, extra: Option<&Path>, dirs: &[PathBuf], minimum: u32) -> Option<Tool> {
+    extra.and_then(|dir| probe(dir, name)).map(|(tool, _)| tool).or_else(|| {
+        let rank = |(tool, stable): &(Tool, bool)| (tool.major >= minimum, *stable, tool.major);
+        dirs.iter()
+            .filter_map(|dir| probe(dir, name))
+            .reduce(|best, next| if rank(&next) > rank(&best) { next } else { best })
+            .map(|(tool, _)| tool)
     })
 }
 
-/// The tool in the folder chosen in Settings, else the newest in `dirs`.
+#[cfg(test)]
 pub fn find(name: &str, extra: Option<&Path>, dirs: &[PathBuf]) -> Option<Tool> {
-    extra.and_then(|dir| probe(dir, name)).or_else(|| {
-        dirs.iter()
-            .filter_map(|dir| probe(dir, name))
-            .reduce(|best, next| if next.major > best.major { next } else { best })
-    })
+    find_for(name, extra, dirs, 0)
+}
+
+/// Another tool from the same install as `tool`.
+pub fn beside(tool: &Tool, name: &str) -> Option<Tool> {
+    probe(tool.path.parent()?, name).map(|(found, _)| found)
 }
 
 /// Every folder in `parent`, with `bin` under each.

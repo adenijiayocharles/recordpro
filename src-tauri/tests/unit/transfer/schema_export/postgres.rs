@@ -387,3 +387,43 @@ async fn live_postgres_table_ddl_runs_nothing_planted() {
     assert!(table.unwrap().contains("IDENTITY (INCREMENT BY 5)"));
     assert!(view.unwrap().contains("WITH (security_invoker=true)"));
 }
+
+#[tokio::test]
+async fn live_postgres_keeps_comments_and_column_grants() {
+    let Some(pool) = pool().await else { return };
+    const RESET: &str = "DROP SCHEMA IF EXISTS rp_said CASCADE";
+    run(&pool, RESET).await;
+    run(&pool, "DO $$ BEGIN CREATE ROLE rp_reader; EXCEPTION WHEN duplicate_object THEN NULL; END $$").await;
+    run(&pool, "CREATE SCHEMA rp_said; COMMENT ON SCHEMA rp_said IS 'the schema'; \
+        CREATE TABLE rp_said.p (id int PRIMARY KEY); \
+        CREATE TABLE rp_said.t (a int CONSTRAINT positive CHECK (a > 0), p int CONSTRAINT to_p REFERENCES rp_said.p); \
+        CREATE INDEX by_a ON rp_said.t (a); COMMENT ON INDEX rp_said.by_a IS 'the index'; \
+        COMMENT ON CONSTRAINT positive ON rp_said.t IS 'the check'; COMMENT ON CONSTRAINT to_p ON rp_said.t IS 'the key'; \
+        COMMENT ON CONSTRAINT p_pkey ON rp_said.p IS 'the primary key'; \
+        CREATE DOMAIN rp_said.d AS int CONSTRAINT d_low CHECK (VALUE > 0); COMMENT ON CONSTRAINT d_low ON DOMAIN rp_said.d IS 'the domain check'; \
+        CREATE FUNCTION rp_said.f() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'; \
+        CREATE TRIGGER tr BEFORE INSERT ON rp_said.t FOR EACH ROW EXECUTE FUNCTION rp_said.f(); \
+        COMMENT ON TRIGGER tr ON rp_said.t IS 'the trigger'; \
+        GRANT SELECT (a), UPDATE (p) ON rp_said.t TO rp_reader").await;
+    const SAID: &str = "SELECT d.description FROM pg_description d WHERE d.description LIKE 'the %' ORDER BY 1";
+    const COLUMNS: &str = "SELECT attname || ' ' || attacl::text FROM pg_attribute WHERE attrelid = 'rp_said.t'::regclass AND attacl IS NOT NULL ORDER BY 1";
+    let before = (lines(&pool, SAID).await, lines(&pool, COLUMNS).await);
+    let mut kinds = ALL.to_vec();
+    kinds.push(ObjectKind::Grants);
+    let script = script(&pool, "rp_said", Contents::Structure, &kinds).await;
+    run(&pool, RESET).await;
+    run(&pool, &script).await;
+    let after = (lines(&pool, SAID).await, lines(&pool, COLUMNS).await);
+    run(&pool, RESET).await;
+    assert_eq!(after, before, "{script}");
+}
+
+#[tokio::test]
+async fn live_postgres_reads_numbers_in_full() {
+    let Some(pool) = pool().await else { return };
+    let one = reader(&pool).await.unwrap();
+    let digits = lines(&one, "SELECT current_setting('extra_float_digits')").await;
+    one.close().await;
+    // Servers before 12 round at anything less.
+    assert_eq!(digits, ["3"]);
+}

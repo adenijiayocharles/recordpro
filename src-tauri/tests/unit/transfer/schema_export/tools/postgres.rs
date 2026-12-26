@@ -215,3 +215,11 @@ async fn a_dump_tool_that_does_not_guard_its_script_is_refused() {
         assert_eq!(result.is_ok(), guarded, "{result:?}");
     }
 }
+
+#[test]
+fn a_signature_psql_would_obey_is_not_appended() {
+    let plain = ["public.f(integer)".to_string()];
+    assert_eq!(invoker_lines(&plain).unwrap(), "ALTER ROUTINE public.f(integer) SECURITY INVOKER;\n");
+    let hostile = ["public.f() \\! id".to_string()];
+    assert!(invoker_lines(&hostile).is_err());
+}
