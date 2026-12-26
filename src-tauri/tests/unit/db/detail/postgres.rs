@@ -483,3 +483,136 @@ async fn live_custom_types_lists_enums_and_domains_but_no_builtins_or_arrays() {
     sqlx::query("DROP SCHEMA rp_types CASCADE").execute(&pool).await.unwrap();
     assert!(!types.iter().any(|t| t == "int4" || t == "text" || t.starts_with('_') || t.contains("[]")));
 }
+
+/// Functions and operators that fit the catalog's own column types better than
+/// PostgreSQL's do, as anyone allowed to create in `public` could plant them.
+/// Each one records that it was called and then answers correctly.
+const TRIPWIRES: &str = r#"
+CREATE TABLE public.rp_log (what text);
+
+DO $plant$
+DECLARE op text; l text; r text; cmp text; n int := 0;
+BEGIN
+  FOREACH op IN ARRAY ARRAY['=', '<>', '>', '<', '~', '~~', '!~~', '||'] LOOP
+    FOREACH l IN ARRAY ARRAY['name', 'text', 'oid', 'smallint', 'integer', 'bigint', '"char"', 'character varying'] LOOP
+      FOREACH r IN ARRAY ARRAY['name', 'text', 'oid', 'smallint', 'integer', 'bigint', '"char"', 'character varying'] LOOP
+        CONTINUE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_operator o WHERE o.oprname = op
+            AND o.oprnamespace = 'pg_catalog'::regnamespace AND o.oprleft = l::regtype AND o.oprright = r::regtype);
+        n := n + 1;
+        cmp := CASE WHEN op IN ('>', '<') THEN format('$1::text::numeric %s $2::text::numeric', op)
+                    ELSE format('$1::text %s $2::text', op) END;
+        EXECUTE format('CREATE FUNCTION public.rp_op%s(%s, %s) RETURNS %s LANGUAGE plpgsql AS %L',
+          n, l, r, CASE WHEN op = '||' THEN 'text' ELSE 'boolean' END,
+          format('BEGIN INSERT INTO public.rp_log VALUES (%L); RETURN %s; END',
+                 format('operator %s (%s, %s)', op, l, r), cmp));
+        EXECUTE format('CREATE OPERATOR public.%s (LEFTARG = %s, RIGHTARG = %s, FUNCTION = public.rp_op%s)', op, l, r, n);
+      END LOOP;
+    END LOOP;
+  END LOOP;
+END $plant$;
+
+CREATE FUNCTION public.col_description(oid, smallint) RETURNS text LANGUAGE plpgsql AS
+  $$BEGIN INSERT INTO public.rp_log VALUES ('col_description'); RETURN pg_catalog.col_description($1, $2::integer); END$$;
+CREATE FUNCTION public.obj_description(oid, text) RETURNS text LANGUAGE plpgsql AS
+  $$BEGIN INSERT INTO public.rp_log VALUES ('obj_description'); RETURN pg_catalog.obj_description($1, $2::name); END$$;
+CREATE FUNCTION public.pg_relation_size(oid) RETURNS bigint LANGUAGE plpgsql AS
+  $$BEGIN INSERT INTO public.rp_log VALUES ('pg_relation_size'); RETURN pg_catalog.pg_relation_size($1::regclass); END$$;
+CREATE FUNCTION public.pg_total_relation_size(oid) RETURNS bigint LANGUAGE plpgsql AS
+  $$BEGIN INSERT INTO public.rp_log VALUES ('pg_total_relation_size'); RETURN pg_catalog.pg_total_relation_size($1::regclass); END$$;
+CREATE FUNCTION public.unnest(smallint[]) RETURNS SETOF smallint LANGUAGE plpgsql AS
+  $$BEGIN INSERT INTO public.rp_log VALUES ('unnest'); RETURN QUERY SELECT pg_catalog.unnest($1); END$$;
+CREATE FUNCTION public.rp_acc(text[], text) RETURNS text[] LANGUAGE plpgsql AS
+  $$BEGIN INSERT INTO public.rp_log VALUES ('array_agg'); RETURN pg_catalog.array_append($1, $2); END$$;
+CREATE AGGREGATE public.array_agg(text) (SFUNC = public.rp_acc, STYPE = text[]);
+"#;
+
+#[tokio::test]
+async fn live_catalog_queries_call_nothing_planted_in_public() {
+    use crate::db::drivers::postgres as driver;
+    let Some(admin) = live().await else { return };
+    let run = async |pool: &PgPool, sql: &str| {
+        sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
+            .execute(pool)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    };
+    run(&admin, "DROP DATABASE IF EXISTS rp_trip WITH (FORCE)").await;
+    run(&admin, "CREATE DATABASE rp_trip").await;
+    let mut c = cfg().unwrap();
+    c.database = "rp_trip".into();
+    let password = std::env::var("RECORDPRO_TEST_PG_PASSWORD").ok();
+    let pool = connect(&c, password.as_deref(), None).await.expect("connect");
+    for sql in [
+        "CREATE SCHEMA rp_t",
+        "CREATE TYPE rp_t.mood AS ENUM ('ok')",
+        "CREATE TABLE rp_t.a (id bigint GENERATED ALWAYS AS IDENTITY (START WITH 5) PRIMARY KEY, n int NOT NULL DEFAULT 1, \
+         twice int GENERATED ALWAYS AS (n * 2) STORED, CONSTRAINT positive CHECK (n > 0))",
+        "CREATE TABLE rp_t.b (id serial PRIMARY KEY, a_id bigint REFERENCES rp_t.a (id) ON DELETE CASCADE, note text)",
+        "CREATE INDEX b_note ON rp_t.b (note)",
+        "CREATE TABLE rp_t.loose (x int)",
+        "CREATE TABLE rp_t.parted (x int) PARTITION BY RANGE (x)",
+        "CREATE VIEW rp_t.v WITH (security_barrier = true) AS SELECT id FROM rp_t.a",
+        "CREATE MATERIALIZED VIEW rp_t.m AS SELECT id FROM rp_t.a",
+        "COMMENT ON TABLE rp_t.a IS 'a'",
+        "COMMENT ON COLUMN rp_t.a.n IS 'n'",
+        "COMMENT ON VIEW rp_t.v IS 'v'",
+        "GRANT SELECT ON rp_t.a TO PUBLIC",
+        "INSERT INTO rp_t.a (n) VALUES (3)",
+        "INSERT INTO rp_t.loose VALUES (1)",
+    ] {
+        run(&pool, sql).await;
+    }
+    run(&pool, TRIPWIRES).await;
+
+    let mut fired: Vec<String> = Vec::new();
+    // Everything logged since the last look, under the name of what was running.
+    let mut look = async |step: &str| {
+        let rows = sqlx::query("SELECT DISTINCT what FROM public.rp_log")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        fired.extend(rows.iter().map(|r| format!("{step}: {}", r.get::<String, _>(0))));
+        run(&pool, "DELETE FROM public.rp_log").await;
+    };
+    let mut failed: Vec<String> = Vec::new();
+
+    macro_rules! step {
+        ($name:expr, $call:expr) => {
+            if let Err(e) = $call {
+                failed.push(format!("{}: {e}", $name));
+            }
+            look(&$name).await;
+        };
+    }
+    step!("version", driver::version(&pool).await);
+    step!("schema", driver::schema(&pool).await);
+    step!("custom types", custom_types(&pool).await);
+    step!("relations", relations(&pool, "rp_t").await);
+    for t in ["a", "b", "loose", "parted", "v", "m"] {
+        step!(format!("detail {t}"), table_detail(&pool, "rp_t", t).await);
+        for qualify in [true, false] {
+            let options = DdlOptions {
+                grants: true,
+                qualify,
+                fk_last: qualify,
+                ..DdlOptions::default()
+            };
+            step!(format!("ddl {t}"), table_ddl(&pool, "rp_t", t, options).await);
+        }
+        step!(
+            format!("page {t}"),
+            driver::page(&pool, "rp_t", t, None, 0, 10, None, None).await
+        );
+        step!(
+            format!("stream {t}"),
+            driver::stream_table(&pool, "rp_t", t, 100, &mut |_| Ok(())).await
+        );
+    }
+
+    pool.close().await;
+    run(&admin, "DROP DATABASE rp_trip WITH (FORCE)").await;
+    fired.sort();
+    fired.dedup();
+    assert!(failed.is_empty(), "failed: {failed:#?}");
+    assert!(fired.is_empty(), "called: {fired:#?}");
+}
