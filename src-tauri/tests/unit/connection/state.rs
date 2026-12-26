@@ -279,3 +279,15 @@ async fn a_console_session_keeps_its_connection_between_runs() {
     assert!(conns.sessions.lock().await.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_cancel_that_arrives_before_the_run_is_registered_still_counts() {
+    let exports = Exports::default();
+    exports.cancel("early");
+    let flag = Arc::new(AtomicBool::new(false));
+    let _running = exports.start("early".into(), flag.clone());
+    assert!(flag.load(Ordering::SeqCst));
+    let other = Arc::new(AtomicBool::new(false));
+    let _other = exports.start("other".into(), other.clone());
+    assert!(!other.load(Ordering::SeqCst));
+}

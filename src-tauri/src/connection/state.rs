@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::RwLock;
@@ -21,6 +22,60 @@ pub struct AppState {
     pub secrets: Arc<dyn SecretStore>,
     pub history: History,
     pub conns: Connections,
+    pub exports: Exports,
+}
+
+/// The exports that are running, so one can be told to stop.
+#[derive(Default)]
+pub struct Exports(
+    std::sync::Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// Cancels that came before their run was registered.
+    std::sync::Mutex<Vec<String>>,
+);
+
+impl Exports {
+    /// Register a run. It is removed when the returned guard is dropped, however the run ends.
+    pub fn start(&self, job: String, cancel: Arc<AtomicBool>) -> Running<'_> {
+        let mut early = self.1.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = early.iter().position(|j| *j == job) {
+            early.remove(at);
+            cancel.store(true, Ordering::SeqCst);
+        }
+        drop(early);
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(job.clone(), cancel);
+        Running { exports: self, job }
+    }
+
+    pub fn cancel(&self, job: &str) {
+        if let Some(flag) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(job) {
+            flag.store(true, Ordering::SeqCst);
+        } else {
+            let mut early = self.1.lock().unwrap_or_else(|e| e.into_inner());
+            // A cancel after a run has ended lands here too, so only a few are kept.
+            if early.len() >= 16 {
+                early.remove(0);
+            }
+            early.push(job.to_string());
+        }
+    }
+}
+
+pub struct Running<'a> {
+    exports: &'a Exports,
+    job: String,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.exports
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.job);
+    }
 }
 
 /// A connected data source: the pool, and the things that must live as long as
@@ -33,6 +88,11 @@ pub struct OpenConn {
 }
 
 impl OpenConn {
+    /// The local end of the SSH tunnel, when there is one.
+    pub fn tunnel_port(&self) -> Option<u16> {
+        self._tunnel.as_ref().map(|t| t.local_port)
+    }
+
     /// A connection with no tunnel and no keep-alive, for built-in data.
     pub fn new(db: Db, config: ConnectionConfig) -> Self {
         Self {
