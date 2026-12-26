@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde_json::{Value, json};
+use std::str::FromStr;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions, SqliteRow};
 use sqlx::{
     AssertSqlSafe, Column, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo, ValueRef,
@@ -49,10 +50,11 @@ pub async fn open_file(
     Ok(pool)
 }
 
-/// An in-memory database. It lives on one connection that is never recycled,
-/// because every new connection would see its own empty database.
+/// An in-memory database, shared by the connections of this one pool. It lasts
+/// as long as one of them is open, so one is never recycled.
 pub async fn open_memory() -> AppResult<SqlitePool> {
-    let options = SqliteConnectOptions::new().in_memory(true);
+    // This form gives each call a database of its own, shared by name.
+    let options = SqliteConnectOptions::from_str("sqlite::memory:")?;
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .min_connections(1)

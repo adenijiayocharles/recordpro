@@ -224,29 +224,35 @@ pub async fn test(
     Ok(TestOutcome { version, millis })
 }
 
-/// Open connections by id.
-type SessionMap = HashMap<(String, String), Arc<tokio::sync::Mutex<db::Session>>>;
+/// A console's connection, with what is needed to stop it kept apart from the
+/// session itself, which a running query holds.
+struct Pinned {
+    session: Arc<tokio::sync::Mutex<db::Session>>,
+    /// The server's id for the connection.
+    backend: Option<i64>,
+    /// The same for SQLite, which is stopped from inside the process.
+    stop: Option<Arc<AtomicBool>>,
+}
 
+/// Empty while the connection is being opened.
+type Slot = Arc<tokio::sync::OnceCell<Pinned>>;
+
+/// Open connections by id.
 #[derive(Default)]
 pub struct Connections {
     map: RwLock<HashMap<String, Arc<OpenConn>>>,
     /// Pinned console sessions by (connection id, console id). One query runs
-    /// per session at a time.
-    sessions: tokio::sync::Mutex<SessionMap>,
-    /// The server's id for each session's connection, kept apart from the
-    /// session itself so a running query (which holds the session) can be stopped.
-    backends: tokio::sync::Mutex<HashMap<(String, String), i64>>,
-    /// The same for SQLite sessions, which are stopped from inside the process.
-    stops: tokio::sync::Mutex<HashMap<(String, String), Arc<AtomicBool>>>,
+    /// per session at a time. The lock is never held while connecting, so one
+    /// slow server does not hold up the others.
+    sessions: tokio::sync::Mutex<HashMap<(String, String), Slot>>,
 }
 
 impl Connections {
     /// Register a connection, replacing (and closing) any earlier one with the same id.
     pub async fn insert(&self, id: String, conn: OpenConn) {
+        // The map first: a session being opened then sees it is out of date.
+        let previous = self.map.write().await.insert(id.clone(), Arc::new(conn));
         self.sessions.lock().await.retain(|(c, _), _| c != &id);
-        self.backends.lock().await.retain(|(c, _), _| c != &id);
-        self.stops.lock().await.retain(|(c, _), _| c != &id);
-        let previous = self.map.write().await.insert(id, Arc::new(conn));
         if let Some(old) = previous {
             old.db.close().await;
         }
@@ -259,41 +265,56 @@ impl Connections {
         console: &str,
     ) -> AppResult<Arc<tokio::sync::Mutex<db::Session>>> {
         let conn = self.get(id).await?;
-        let mut sessions = self.sessions.lock().await;
         let key = (id.to_string(), console.to_string());
-        if let Some(s) = sessions.get(&key) {
-            return Ok(s.clone());
+        let slot = self
+            .sessions
+            .lock()
+            .await
+            .entry(key.clone())
+            .or_default()
+            .clone();
+        let pinned = slot
+            .get_or_try_init(|| async {
+                let mut session = conn.db.open_session().await?;
+                Ok::<_, AppError>(Pinned {
+                    backend: session.backend_id().await,
+                    stop: session.stopper(),
+                    session: Arc::new(tokio::sync::Mutex::new(session)),
+                })
+            })
+            .await?;
+        // The console may have been closed, or the source removed or reopened,
+        // while this was connecting.
+        let sessions = self.sessions.lock().await;
+        let wanted = sessions.get(&key).is_some_and(|s| Arc::ptr_eq(s, &slot))
+            && Arc::ptr_eq(&self.get(id).await?, &conn);
+        if !wanted {
+            return Err(AppError::Invalid(
+                "The console was closed while it was connecting".into(),
+            ));
         }
-        let mut session = conn.db.open_session().await?;
-        if let Some(backend) = session.backend_id().await {
-            self.backends.lock().await.insert(key.clone(), backend);
-        }
-        if let Some(stop) = session.stopper() {
-            self.stops.lock().await.insert(key.clone(), stop);
-        }
-        let s = Arc::new(tokio::sync::Mutex::new(session));
-        sessions.insert(key, s.clone());
-        Ok(s)
+        Ok(pinned.session.clone())
     }
 
     /// Drop a console's session (closing its connection and so any open transaction).
     pub async fn end_session(&self, id: &str, console: &str) {
         let key = (id.to_string(), console.to_string());
         self.sessions.lock().await.remove(&key);
-        self.backends.lock().await.remove(&key);
-        self.stops.lock().await.remove(&key);
     }
 
     /// Stop the statement a console is running, if the server can. The session
     /// stays open. Returns whether a stop was asked for.
     pub async fn cancel(&self, id: &str, console: &str) -> AppResult<bool> {
         let key = (id.to_string(), console.to_string());
-        if let Some(stop) = self.stops.lock().await.get(&key) {
+        let slot = self.sessions.lock().await.get(&key).cloned();
+        let Some(pinned) = slot.as_ref().and_then(|s| s.get()) else {
+            return Ok(false);
+        };
+        if let Some(stop) = &pinned.stop {
             stop.store(true, Ordering::SeqCst);
             return Ok(true);
         }
-        let backend = self.backends.lock().await.get(&key).copied();
-        match backend {
+        match pinned.backend {
             Some(b) => {
                 self.get(id).await?.db.cancel(b).await?;
                 Ok(true)
@@ -312,10 +333,8 @@ impl Connections {
     }
 
     pub async fn remove(&self, id: &str) {
-        self.sessions.lock().await.retain(|(conn, _), _| conn != id);
-        self.backends.lock().await.retain(|(conn, _), _| conn != id);
-        self.stops.lock().await.retain(|(conn, _), _| conn != id);
         let conn = self.map.write().await.remove(id);
+        self.sessions.lock().await.retain(|(conn, _), _| conn != id);
         if let Some(conn) = conn {
             conn.db.close().await;
         }

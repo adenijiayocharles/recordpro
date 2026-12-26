@@ -563,3 +563,182 @@ async fn a_long_binary_value_is_cut_for_the_window_and_whole_in_an_export() {
     let script = insert_script(db, Driver::Sqlite, "main", "a").await;
     assert!(script.contains(&format!("X'{}'", "0".repeat(40000))));
 }
+
+// ---- consoles and the connection pool ----
+
+use std::time::Duration;
+
+async fn soon<T>(what: &str, work: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(3), work)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not finish"))
+}
+
+/// Take every connection the SQLite pool has, as long queries would.
+async fn hold_pool(conns: &Connections, id: &str) -> Vec<sqlx::pool::PoolConnection<sqlx::Sqlite>> {
+    let conn = conns.get(id).await.unwrap();
+    let Db::Sqlite(pool) = &conn.db else {
+        panic!("sqlite")
+    };
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        held.push(pool.acquire().await.unwrap());
+    }
+    held
+}
+
+#[tokio::test]
+async fn open_consoles_do_not_use_up_the_pool() {
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = conns.get("s").await.unwrap().db.clone();
+    ran(&db, "CREATE TABLE t (x)").await;
+    for n in 0..6 {
+        let console = format!("c{n}");
+        let session = soon("opening a console", conns.session("s", &console))
+            .await
+            .unwrap();
+        soon("its query", async {
+            session.lock().await.run_from("SELECT 1", 0, 1).await
+        })
+        .await;
+    }
+    soon(
+        "reading a table",
+        db.page("main", "t", None, 0, 10, None, None),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn the_sample_stays_usable_with_consoles_open_and_after_they_close() {
+    let cfg = ConnectionConfig::sqlite("x".into(), "Sample".into(), "sample".into());
+    let conns = Connections::default();
+    let sample = crate::db::sample::open().await.unwrap();
+    conns
+        .insert("x".into(), OpenConn::new(Db::Sqlite(sample), cfg))
+        .await;
+    let db = conns.get("x").await.unwrap().db.clone();
+    let tables = "SELECT count(*) FROM sqlite_master WHERE type = 'table'";
+    let before = ran(&db, tables).await;
+    assert_ne!(before[0][0], serde_json::json!(0));
+
+    let session = soon("opening a console", conns.session("x", "c"))
+        .await
+        .unwrap();
+    let crate::db::QueryRun::Ok { result } = session.lock().await.run_from(tables, 0, 1).await
+    else {
+        panic!("console")
+    };
+    assert_eq!(result.rows, before, "a console sees the same sample");
+    assert_eq!(
+        soon("a table beside the console", ran(&db, tables)).await,
+        before
+    );
+
+    // Over a console's uncommitted write a read fails at once; it does not hang.
+    for sql in ["BEGIN", "CREATE TABLE made_in_console (x)"] {
+        session.lock().await.run_from(sql, 0, 1).await;
+    }
+    soon("a read over an open transaction", db.run(tables, 1)).await;
+    session.lock().await.run_from("ROLLBACK", 0, 1).await;
+    drop(session);
+    conns.end_session("x", "c").await;
+    assert_eq!(
+        soon("a table after it closed", ran(&db, tables)).await,
+        before
+    );
+}
+
+#[tokio::test]
+async fn a_source_that_is_slow_to_open_a_console_does_not_hold_up_another() {
+    let (slow, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let conns = std::sync::Arc::new(sqlite_file(slow.path()).await);
+    let file = other.path().join("b.db");
+    std::fs::write(&file, b"").unwrap();
+    let cfg = ConnectionConfig::sqlite("o".into(), "o".into(), file.display().to_string());
+    conns
+        .insert(
+            "o".into(),
+            open(&cfg, None, None, other.path()).await.unwrap(),
+        )
+        .await;
+
+    let held = hold_pool(&conns, "s").await;
+    let waiting = tokio::spawn({
+        let conns = conns.clone();
+        async move { conns.session("s", "c").await.map(|_| ()) }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    soon("the other source", conns.session("o", "c"))
+        .await
+        .unwrap();
+
+    // Closing a console that is still connecting leaves nothing behind.
+    conns.end_session("s", "c").await;
+    drop(held);
+    assert!(soon("the first console", waiting).await.unwrap().is_err());
+    assert_eq!(conns.sessions.lock().await.len(), 1);
+}
+
+/// Stop must get through while every pool connection is busy.
+async fn stops_with_a_full_pool(driver: Driver, prefix: &str, port: &str, sleep: &str) {
+    let Ok(host) = std::env::var(format!("RECORDPRO_TEST_{prefix}_HOST")) else {
+        return;
+    };
+    let var = |k: &str, d: &str| {
+        std::env::var(format!("RECORDPRO_TEST_{prefix}_{k}")).unwrap_or_else(|_| d.into())
+    };
+    let mut cfg = ConnectionConfig::sqlite("p".into(), "p".into(), String::new());
+    cfg.driver = driver;
+    cfg.file = None;
+    cfg.host = host;
+    cfg.port = var("PORT", port).parse().unwrap();
+    cfg.user = var("USER", "root");
+    cfg.database = var("DB", "");
+    let password = std::env::var(format!("RECORDPRO_TEST_{prefix}_PASSWORD")).ok();
+    let dir = tempfile::tempdir().unwrap();
+    let conns = std::sync::Arc::new(Connections::default());
+    conns
+        .insert(
+            "p".into(),
+            open(&cfg, password.as_deref(), None, dir.path())
+                .await
+                .unwrap(),
+        )
+        .await;
+
+    let session = conns.session("p", "c").await.unwrap();
+    let conn = conns.get("p").await.unwrap();
+    let busy: Vec<_> = (0..4)
+        .map(|_| {
+            let (db, sql) = (conn.db.clone(), sleep.to_string());
+            tokio::spawn(async move { db.run(&sql.replace("20", "8"), 1).await })
+        })
+        .collect();
+    let running = tokio::spawn({
+        let sql = sleep.to_string();
+        async move { session.lock().await.run_from(&sql, 0, 1).await }
+    });
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert!(
+        soon("asking to stop", conns.cancel("p", "c"))
+            .await
+            .unwrap()
+    );
+    soon("the stopped statement", running).await.unwrap();
+    for b in busy {
+        b.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn stop_works_with_a_full_pool_on_postgres() {
+    stops_with_a_full_pool(Driver::Postgres, "PG", "5432", "SELECT pg_sleep(20)").await;
+}
+
+#[tokio::test]
+async fn stop_works_with_a_full_pool_on_mysql() {
+    stops_with_a_full_pool(Driver::Mysql, "MYSQL", "3306", "SELECT SLEEP(20)").await;
+}
