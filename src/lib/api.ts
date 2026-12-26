@@ -517,8 +517,13 @@ export interface ApplyReport {
 
 export function errorMessage(e: unknown): string {
   if (typeof e === "string") return e;
-  if (e instanceof Error) return e.message;
+  if (typeof e === "object" && e !== null && "message" in e && typeof e.message === "string") return e.message;
   return "Something went wrong";
+}
+
+/** The kind of a backend error (`"tunnel"`, `"database"`, …), or nothing for any other failure. */
+export function errorCode(e: unknown): string | undefined {
+  return typeof e === "object" && e !== null && "code" in e && typeof e.code === "string" ? e.code : undefined;
 }
 
 /** Run a write on a data source, after asking first if it is marked Production. */
