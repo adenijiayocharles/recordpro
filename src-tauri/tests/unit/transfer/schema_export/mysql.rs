@@ -41,7 +41,7 @@ async fn pool(s: &Server, user: &str, password: &str) -> MySqlPool {
 fn load(s: &Server, sql: &str) {
     let client = std::env::var("RECORDPRO_TEST_MYSQL_CLIENT").unwrap_or_else(|_| "mysql".into());
     let mut child = Command::new(client)
-        .args(["--no-defaults", "--default-character-set=utf8mb4", "--protocol=TCP"])
+        .args(["--no-defaults", "--default-character-set=utf8mb4", "--protocol=TCP", "--binary-mode"])
         .args([format!("-h{}", s.host), format!("-P{}", s.port), format!("-u{}", s.user)])
         .env("MYSQL_PWD", &s.password)
         .stdin(Stdio::piped())
@@ -131,6 +131,41 @@ fn strip_definer_leaves_strings_alone() {
     assert_eq!(strip_definer(kept), kept);
 }
 
+#[test]
+fn what_the_mysql_client_would_obey_is_found() {
+    for bad in [
+        "BEGIN SELECT /*+ \\! id */ 1; END",
+        "BEGIN /*!50000 \\! id */ SELECT 1; END",
+        "BEGIN SELECT 1 \\! id\n; END",
+        "BEGIN\n  delimiter x\nSELECT 1; END",
+        "BEGIN SELECT '",
+        "BEGIN SELECT 1 /* open",
+    ] {
+        assert!(client_would_obey(bad, ""), "{bad}");
+    }
+    for fine in [
+        "BEGIN SELECT 'a\\'b \\! c', \"\\\\\", `x\\y`; END",
+        "BEGIN -- \\! a comment\nSELECT 1; # \\! another\n/* C:\\temp\ndelimiter */ SELECT 1; END",
+        "BEGIN SELECT delimiter_count, 'delimiter' FROM t; END",
+    ] {
+        assert!(!client_would_obey(fine, ""), "{fine}");
+    }
+    // Under this mode a backslash does not escape, so the string ends at the next quote.
+    assert!(client_would_obey("SELECT 'a\\' \\! id -- '", "NO_BACKSLASH_ESCAPES"));
+}
+
+#[tokio::test]
+async fn live_mysql_a_body_the_client_would_obey_is_refused() {
+    let Some(s) = server() else { return };
+    let pool = pool(&s, &s.user, &s.password).await;
+    run(&pool, "DROP DATABASE IF EXISTS `Rp Exp`").await;
+    run(&pool, "CREATE DATABASE `Rp Exp`").await;
+    run(&pool, "CREATE PROCEDURE `Rp Exp`.trap() SELECT /*+ \\! id */ 1").await;
+    let err = try_script(&pool, Contents::Structure, &ALL).await.unwrap_err().to_string();
+    assert!(err.contains("trap"), "{err}");
+    run(&pool, "DROP DATABASE `Rp Exp`").await;
+}
+
 #[tokio::test]
 async fn live_mysql_round_trip() {
     let Some(s) = server() else { return };
@@ -147,6 +182,11 @@ async fn live_mysql_round_trip() {
     for (sql, expected) in SAME.iter().zip(before) {
         assert_eq!(lines(&pool, sql).await, expected, "{sql}\n{script}");
     }
+    // Without their definer they must not run with the rights of whoever loaded them.
+    let rights = "SELECT CONCAT(ROUTINE_NAME, ' ', SECURITY_TYPE) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'Rp Exp' \
+        UNION ALL SELECT CONCAT(TABLE_NAME, ' ', SECURITY_TYPE) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = 'Rp Exp' ORDER BY 1";
+    assert_eq!(lines(&pool, rights).await, ["b_top INVOKER", "m_base INVOKER", "tidy INVOKER", "zfn INVOKER"]);
+    assert!(script.contains("-- Warning: triggers and events run as the account that loads this script"), "{script}");
     let data = try_script(&pool, Contents::Data, &ALL).await.unwrap();
     assert!(!data.contains("CREATE "), "{data}");
     run(&pool, "DROP DATABASE `Rp Exp`").await;

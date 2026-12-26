@@ -197,8 +197,71 @@ async fn stored(pool: &MySqlPool, kind: &str, schema: &str, name: &str, mode: us
     })
 }
 
+/// Whether the `mysql` client would read part of `sql` as its own command:
+/// a backslash outside a string (it runs `\\!` even inside `/*!` and `/*+`
+/// comments), or a line starting with `delimiter`. Text it would leave open
+/// counts too.
+pub fn client_would_obey(sql: &str, mode: &str) -> bool {
+    let escapes = !mode.contains("NO_BACKSLASH_ESCAPES");
+    let mut chars = sql.char_indices().peekable();
+    let mut quote = None;
+    // Inside `/*!` or `/*+`, which is read as SQL.
+    let mut special = false;
+    let mut line_start = true;
+    while let Some((i, c)) = chars.next() {
+        let at_start = line_start;
+        line_start = c == '\n' || (at_start && c.is_whitespace());
+        if let Some(q) = quote {
+            if c == '\\' && escapes && q != '`' {
+                chars.next();
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        let rest = &sql[i..];
+        if at_start && rest.get(..9).is_some_and(|w| w.eq_ignore_ascii_case("delimiter")) {
+            let after = rest[9..].chars().next();
+            if !after.is_some_and(|a| a.is_alphanumeric() || a == '_') {
+                return true;
+            }
+        }
+        match c {
+            '\\' => return true,
+            '\'' | '"' | '`' => quote = Some(c),
+            '*' if special && rest.starts_with("*/") => {
+                special = false;
+                chars.next();
+            }
+            '#' => while chars.next_if(|&(_, n)| n != '\n').is_some() {},
+            '-' if rest.starts_with("--") && rest[2..].chars().next().is_none_or(|n| n.is_whitespace() || n.is_control()) => {
+                while chars.next_if(|&(_, n)| n != '\n').is_some() {}
+            }
+            '/' if rest.starts_with("/*!") || rest.starts_with("/*+") => {
+                special = true;
+                chars.next();
+            }
+            '/' if rest.starts_with("/*") => {
+                let Some(end) = rest[2..].find("*/") else {
+                    return true;
+                };
+                let after = i + end + 4;
+                while chars.next_if(|&(n, _)| n < after).is_some() {}
+            }
+            _ => {}
+        }
+    }
+    quote.is_some() || special
+}
+
 /// A body holds `;`, so the client is given a delimiter the body does not.
-fn delimited(s: &Stored, keep_definer: bool) -> String {
+fn delimited(s: &Stored, keep_definer: bool) -> AppResult<String> {
+    if client_would_obey(&s.sql, &s.mode) {
+        return Err(AppError::Invalid(format!(
+            "{} holds text the mysql client would run as its own command (a backslash outside a string, or a line starting with \"delimiter\"), so it was not exported. Change it, or untick its kind.",
+            s.name
+        )));
+    }
     let sql = if keep_definer {
         s.sql.clone()
     } else {
@@ -208,10 +271,10 @@ fn delimited(s: &Stored, keep_definer: bool) -> String {
     while sql.contains(&delimiter) || sql.ends_with(';') && delimiter.starts_with(';') {
         delimiter = format!("${delimiter}$");
     }
-    format!(
+    Ok(format!(
         "\nSET sql_mode = {};\nDELIMITER {delimiter}\n{sql}\n{delimiter}\nDELIMITER ;\n{SCRIPT_MODE}",
         literal(Driver::Mysql, &s.mode)
-    )
+    ))
 }
 
 /// The `SELECT` expression that gives a column's value as a literal.
@@ -301,7 +364,10 @@ async fn write(pool: &MySqlPool, req: &ExportRequest, out: &mut Output) -> AppRe
     }
     let want_tables = req.wants(ObjectKind::Tables);
 
-    out.write("-- RecordPro schema export (MySQL, built in). Load with the mysql client.\n")?;
+    out.write("-- RecordPro schema export (MySQL, built in). Load with: mysql --binary-mode < this-file\n")?;
+    if req.structure() && !grants {
+        out.write("-- Warning: triggers and events run as the account that loads this script; views and routines run as their caller.\n")?;
+    }
     for what in unsupported(pool, schema).await? {
         out.write(&format!("-- Not included: {}\n", what.replace(['\r', '\n'], " ")))?;
     }
@@ -344,14 +410,22 @@ async fn write(pool: &MySqlPool, req: &ExportRequest, out: &mut Output) -> AppRe
                 let kind = if kind == "PROCEDURE" { "PROCEDURE" } else { "FUNCTION" };
                 out.object(&name);
                 let found = stored(pool, kind, schema, &name, 1, 2).await?;
-                out.write(&delimited(&found, grants))?;
+                out.write(&delimited(&found, grants)?)?;
+                if !grants {
+                    out.write(&format!("ALTER {kind} {} SQL SECURITY INVOKER;\n", quote_ident(&name)))?;
+                }
             }
         }
         if req.wants(ObjectKind::Views) {
             let mut made = Vec::new();
             for name in &views {
                 let ddl = table_ddl(pool, schema, name, options).await?;
-                let ddl = if grants { ddl } else { strip_definer(&ddl) };
+                // The clause comes before the view's query, so the first one is it.
+                let ddl = if grants {
+                    ddl
+                } else {
+                    strip_definer(&ddl).replacen("SQL SECURITY DEFINER", "SQL SECURITY INVOKER", 1)
+                };
                 made.push((name.clone(), ddl));
             }
             for (name, ddl) in in_dependency_order(made) {
@@ -369,7 +443,7 @@ async fn write(pool: &MySqlPool, req: &ExportRequest, out: &mut Output) -> AppRe
                 }
                 let found = stored(pool, "TRIGGER", schema, &required(&r, 0)?, 1, 2).await?;
                 out.object(&found.name);
-                out.write(&delimited(&found, grants))?;
+                out.write(&delimited(&found, grants)?)?;
             }
         }
         if req.wants(ObjectKind::Events) {
@@ -377,7 +451,7 @@ async fn write(pool: &MySqlPool, req: &ExportRequest, out: &mut Output) -> AppRe
             for r in about(pool, events, schema).await? {
                 let found = stored(pool, "EVENT", schema, &required(&r, 0)?, 1, 3).await?;
                 out.object(&found.name);
-                out.write(&delimited(&found, grants))?;
+                out.write(&delimited(&found, grants)?)?;
             }
         }
     }
