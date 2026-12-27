@@ -1,3 +1,4 @@
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
@@ -9,13 +10,13 @@ use sqlx::{
     AssertSqlSafe, Column, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo, ValueRef,
 };
 
+use crate::connection::config::{ConnectionConfig, SslMode};
+use crate::connection::tunnel::expand_home;
 use crate::db::{
     ColumnInfo, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
     clamp_paging, order_clause, query_error, where_clause,
 };
-use crate::connection::config::{ConnectionConfig, SslMode};
 use crate::error::{AppError, AppResult};
-use crate::connection::tunnel::expand_home;
 
 fn ssl_mode(cfg: &ConnectionConfig) -> PgSslMode {
     if !cfg.ssl.enabled {
@@ -30,22 +31,31 @@ fn ssl_mode(cfg: &ConnectionConfig) -> PgSslMode {
     }
 }
 
+/// The name the server's certificate is checked against, where to dial instead
+/// when there is a tunnel, and the port.
+fn address(cfg: &ConnectionConfig, tunnel_port: Option<u16>) -> (String, Option<IpAddr>, u16) {
+    match tunnel_port {
+        Some(p) => (cfg.host.clone(), Some(Ipv4Addr::LOCALHOST.into()), p),
+        None => (cfg.host.clone(), None, cfg.port),
+    }
+}
+
 /// Connect, going through `tunnel_port` on this machine when there is a tunnel.
 pub async fn connect(
     cfg: &ConnectionConfig,
     password: Option<&str>,
     tunnel_port: Option<u16>,
 ) -> AppResult<PgPool> {
-    let (host, port) = match tunnel_port {
-        Some(p) => ("127.0.0.1".to_string(), p),
-        None => (cfg.host.clone(), cfg.port),
-    };
+    let (host, addr, port) = address(cfg, tunnel_port);
     let mut options = PgConnectOptions::new()
         .host(&host)
         .port(port)
         .username(&cfg.user)
         .application_name("RecordPro")
         .ssl_mode(ssl_mode(cfg));
+    if let Some(addr) = addr {
+        options = options.hostaddr(addr);
+    }
     if !cfg.database.is_empty() {
         options = options.database(&cfg.database);
     }
@@ -319,7 +329,18 @@ pub async fn page(
     known_total: Option<i64>,
     filter: Option<&str>,
 ) -> AppResult<Page> {
-    page_in(pool, false, schema, table, sort, offset, limit, known_total, filter).await
+    page_in(
+        pool,
+        false,
+        schema,
+        table,
+        sort,
+        offset,
+        limit,
+        known_total,
+        filter,
+    )
+    .await
 }
 
 /// `page` in a read-only transaction that is rolled back, so nothing the filter
@@ -335,7 +356,18 @@ pub async fn page_read_only(
     known_total: Option<i64>,
     filter: Option<&str>,
 ) -> AppResult<Page> {
-    page_in(pool, true, schema, table, sort, offset, limit, known_total, filter).await
+    page_in(
+        pool,
+        true,
+        schema,
+        table,
+        sort,
+        offset,
+        limit,
+        known_total,
+        filter,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -359,7 +391,13 @@ async fn page_in(
 
     // A count of every row is the slow part of a big table, so a page turn reuses the
     // count the caller already has. Reload and every write ask for a fresh one.
-    let mut conn = pool.begin_with(if read_only { "BEGIN READ ONLY" } else { "BEGIN" }).await?;
+    let mut conn = pool
+        .begin_with(if read_only {
+            "BEGIN READ ONLY"
+        } else {
+            "BEGIN"
+        })
+        .await?;
     let total: i64 = match known_total {
         Some(t) if t >= 0 => t,
         _ => sqlx::query(AssertSqlSafe(format!(
@@ -507,7 +545,8 @@ pub async fn run_from(
                 let values = row_values(&row);
                 bytes += crate::db::row_bytes(&values);
                 // Stop at the row count, or at the byte cap (always keeping one row).
-                if rows.len() >= fetch_size || (bytes > crate::db::MAX_RESULT_BYTES && !rows.is_empty())
+                if rows.len() >= fetch_size
+                    || (bytes > crate::db::MAX_RESULT_BYTES && !rows.is_empty())
                 {
                     truncated = true;
                     break;

@@ -372,20 +372,45 @@ async fn live_check_finds_syntax_errors_without_running_anything() {
     assert_eq!(e.code.as_deref(), Some("42601"));
     assert_eq!(e.position, Some(bad.len()));
     let dbl = "SELECT 1 FROM rp_test.orders WHERE id = = 2";
-    assert_eq!(check(&pool, dbl).await.unwrap().position, Some(dbl.rfind("=").unwrap()));
+    assert_eq!(
+        check(&pool, dbl).await.unwrap().position,
+        Some(dbl.rfind("=").unwrap())
+    );
     assert!(check(&pool, "SELECT 1;").await.is_none());
     assert!(check(&pool, "DELETE FROM rp_test.orders").await.is_none());
     // Not a syntax error: left to the real run.
     assert!(check(&pool, "SELECT * FROM no_such_table").await.is_none());
     assert!(check(&pool, "CREATE TABLE").await.is_some());
-    assert!(check(&pool, "CREATE TABLE rp_test.x (a int)").await.is_none());
+    assert!(
+        check(&pool, "CREATE TABLE rp_test.x (a int)")
+            .await
+            .is_none()
+    );
     // A second statement is refused, never run.
     let _ = check(&pool, "SELECT 1; CREATE TABLE rp_test.smuggled (a int)").await;
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM information_schema.tables WHERE table_name = 'smuggled'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.tables WHERE table_name = 'smuggled'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(n, 0);
     // The name can be used again on the same connection.
     assert!(check(&pool, "SELECT 2").await.is_none());
+}
+
+#[test]
+fn through_a_tunnel_the_certificate_is_still_checked_against_the_server() {
+    let mut cfg = ConnectionConfig::sqlite("t".into(), "t".into(), String::new());
+    cfg.host = "db.example.com".into();
+    cfg.port = 5432;
+    let local = Some(std::net::IpAddr::from([127, 0, 0, 1]));
+    assert_eq!(
+        address(&cfg, Some(54012)),
+        ("db.example.com".to_string(), local, 54012)
+    );
+    assert_eq!(
+        address(&cfg, None),
+        ("db.example.com".to_string(), None, 5432)
+    );
 }
