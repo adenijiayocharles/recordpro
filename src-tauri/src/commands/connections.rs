@@ -53,13 +53,14 @@ pub async fn save_connection(
     let store = state.secrets.clone();
     let saved = saved_as(&state, &config.id)?;
     let new = config.clone();
+    let connections = state.store.clone();
     blocking(move || {
         secrets::check_password_stays(store.as_ref(), saved.as_ref(), &new, &secrets)?;
         secrets::check_ssh_secret_stays(store.as_ref(), saved.as_ref(), &new, &secrets)?;
-        secrets::save(store.as_ref(), &new.id, &secrets)
+        let id = new.id.clone();
+        secrets::save_with(store.as_ref(), &id, &secrets, || connections.upsert(new))
     })
     .await?;
-    state.store.upsert(config.clone())?;
     Ok(config)
 }
 

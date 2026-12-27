@@ -100,6 +100,34 @@ pub fn save(store: &dyn SecretStore, id: &str, secrets: &Secrets) -> AppResult<(
     apply(store, &ssh_account(id), &secrets.ssh_secret)
 }
 
+/// `save`, then `then`. If either fails, the secrets are put back as they were,
+/// so a new password is never left beside the old server's settings.
+pub fn save_with(
+    store: &dyn SecretStore,
+    id: &str,
+    secrets: &Secrets,
+    then: impl FnOnce() -> AppResult<()>,
+) -> AppResult<()> {
+    let (password, ssh_secret) = resolve(store, id, &Secrets::default())?;
+    // Only what this save touches is put back; an empty one means it was not there.
+    let before = Secrets {
+        password: secrets
+            .password
+            .as_ref()
+            .map(|_| password.unwrap_or_default()),
+        ssh_secret: secrets
+            .ssh_secret
+            .as_ref()
+            .map(|_| ssh_secret.unwrap_or_default()),
+    };
+    let done = save(store, id, secrets).and_then(|()| then());
+    if done.is_err() {
+        // The first failure is the one to report.
+        let _ = save(store, id, &before);
+    }
+    done
+}
+
 pub fn status(store: &dyn SecretStore, id: &str) -> AppResult<SecretStatus> {
     Ok(SecretStatus {
         password: store.get(&db_account(id))?.is_some(),

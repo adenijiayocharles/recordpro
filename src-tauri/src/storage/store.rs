@@ -8,11 +8,17 @@ use crate::error::{AppError, AppResult};
 
 pub struct ConnectionStore {
     path: PathBuf,
+    /// Held from reading the list to writing it back, so that of two saves at
+    /// once neither is lost.
+    writing: std::sync::Mutex<()>,
 }
 
 impl ConnectionStore {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            writing: Default::default(),
+        }
     }
 
     pub fn list(&self) -> AppResult<Vec<ConnectionConfig>> {
@@ -34,6 +40,7 @@ impl ConnectionStore {
 
     /// Add a data source, or replace the one with the same id.
     pub fn upsert(&self, config: ConnectionConfig) -> AppResult<()> {
+        let _writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         let mut all = self.list()?;
         match all.iter_mut().find(|c| c.id == config.id) {
             Some(slot) => *slot = config,
@@ -43,6 +50,7 @@ impl ConnectionStore {
     }
 
     pub fn remove(&self, id: &str) -> AppResult<()> {
+        let _writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         let mut all = self.list()?;
         all.retain(|c| c.id != id);
         self.write(&all)

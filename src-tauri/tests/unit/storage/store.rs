@@ -74,3 +74,16 @@ fn the_file_never_contains_secrets() {
     assert!(!text.contains("password"));
     assert!(!text.contains("passphrase"));
 }
+
+#[test]
+fn saves_made_at_the_same_time_are_all_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConnectionStore::new(dir.path().join("connections.json"));
+    std::thread::scope(|s| {
+        for n in 0..32 {
+            let store = &store;
+            s.spawn(move || store.upsert(cfg(&format!("id{n}"), "x")).unwrap());
+        }
+    });
+    assert_eq!(store.list().unwrap().len(), 32);
+}
