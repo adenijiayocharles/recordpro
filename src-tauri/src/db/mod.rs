@@ -10,6 +10,7 @@ pub mod query_error;
 pub mod quote;
 pub mod words;
 pub mod sample;
+pub mod watch;
 
 use drivers::{mongo, mysql, postgres, redis_console, redisdb, sqlite};
 use serde::{Deserialize, Serialize};

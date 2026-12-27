@@ -68,6 +68,7 @@ pub fn run() {
             commands::connections::disconnect,
             commands::connections::get_schema,
             commands::connections::table_page,
+            commands::connections::cancel_page,
             commands::schema::table_detail,
             commands::schema::list_column_types,
             commands::schema::table_ddl,

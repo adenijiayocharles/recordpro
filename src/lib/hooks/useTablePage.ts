@@ -4,6 +4,8 @@ import { formatOrderBy, parseOrderBy } from "@/lib/db/orderBy";
 import type { Conn, TableViewMode } from "@/lib/types";
 
 export const PAGE_SIZE = 500;
+/** Milliseconds. */
+const SLOW_AFTER = 500;
 
 interface Args {
   conn: Conn;
@@ -40,6 +42,18 @@ export function useTablePage({ conn, schema, table, view, externalReload, onFilt
   const [loading, setLoading] = useState(true);
   const [reloads, setReloads] = useState(0);
   const counted = useRef<{ key: string; total: number } | null>(null);
+  // The load that is running, so that it can be stopped.
+  const running = useRef<string | null>(null);
+  // Set once a load has taken long enough to be worth offering Stop.
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!loading) {
+      setSlow(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlow(true), SLOW_AFTER);
+    return () => clearTimeout(timer);
+  }, [loading]);
 
   const offset = pageIndex * PAGE_SIZE;
 
@@ -55,8 +69,10 @@ export function useTablePage({ conn, schema, table, view, externalReload, onFilt
     // reuses the count; Reload and every write change `reloads`, which counts again.
     const countKey = `${conn.id}|${schema}|${table.name}|${reloads}|${filter}`;
     const known = counted.current?.key === countKey ? counted.current.total : undefined;
+    const job = crypto.randomUUID();
+    running.current = job;
     api
-      .tablePage(conn.id, schema, table.name, sort, offset, PAGE_SIZE, known, filter)
+      .tablePage(conn.id, schema, table.name, sort, offset, PAGE_SIZE, known, filter, job)
       .then((p) => {
         if (!current) return;
         counted.current = { key: countKey, total: p.total };
@@ -72,9 +88,17 @@ export function useTablePage({ conn, schema, table, view, externalReload, onFilt
       })
       // A mistake in the condition is shown beside it, and the rows already on screen stay.
       .catch((e) => current && (filter ? setFilterError(errorMessage(e)) : setError(errorMessage(e))))
-      .finally(() => current && setLoading(false));
+      .finally(() => {
+        if (running.current === job) running.current = null;
+        if (current) setLoading(false);
+      });
     return () => {
       current = false;
+      // A page nobody is waiting for any more is not left running.
+      if (running.current === job) {
+        running.current = null;
+        api.cancelPage(job).catch(() => {});
+      }
     };
   }, [conn.id, schema, table.name, sort, offset, reloads, pageIndex, view, filter]);
 
@@ -141,6 +165,10 @@ export function useTablePage({ conn, schema, table, view, externalReload, onFilt
     cycleSort,
     reloads,
     reload: () => setReloads((n) => n + 1),
+    slow: slow && loading,
+    stop: () => {
+      if (running.current) api.cancelPage(running.current).catch(() => {});
+    },
     offset,
     total,
     shown,

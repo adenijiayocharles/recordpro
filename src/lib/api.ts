@@ -579,8 +579,10 @@ export const api = {
   disconnect: (id: string) => invoke<void>("disconnect", { id }),
   getSchema: (id: string) => invoke<Schema>("get_schema", { id }),
   /** `knownTotal` skips counting the table again when only the page or sort changed. */
-  tablePage: (id: string, schema: string, table: string, sort: Sort | null, offset: number, limit: number, knownTotal?: number, filter?: string) =>
-    invoke<Page>("table_page", { id, schema, table, sort, offset, limit, knownTotal, filter: filter || null }),
+  tablePage: (id: string, schema: string, table: string, sort: Sort | null, offset: number, limit: number, knownTotal?: number, filter?: string, job: string = crypto.randomUUID()) =>
+    invoke<Page>("table_page", { id, schema, table, sort, offset, limit, knownTotal, filter: filter || null, job }),
+  /** Stop the table page `job` is loading. */
+  cancelPage: (job: string) => invoke<void>("cancel_page", { job }),
   /** Types the database defines itself (PostgreSQL enums, domains, extension types); empty for the others. */
   listColumnTypes: (id: string) => invoke<string[]>("list_column_types", { id }),
   tableDetail: (id: string, schema: string, table: string) => invoke<TableDetail>("table_detail", { id, schema, table }),

@@ -1,5 +1,6 @@
 use super::*;
 use crate::db::drivers::sqlite;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 async fn memory_conn(name: &str) -> OpenConn {
     OpenConn {
@@ -1411,4 +1412,86 @@ async fn a_table_page_with_very_large_values_can_still_be_edited_safely() {
     let now = vec![serde_json::json!("x".repeat(2_000_000))];
     let expected = vec![("body".to_string(), page.rows[0][1].clone())];
     assert_eq!(crate::db::edit::stale(&expected, &now), None);
+}
+
+/// A table page whose filter would run for a very long time, ended by the time
+/// limit and by Stop, after which the connections still work.
+async fn page_can_be_ended(conn: &OpenConn, schema: &str, slow: &str) {
+    let limited = OpenConn::new(conn.db.clone(), {
+        let mut c = conn.config.clone();
+        c.advanced.query_timeout_secs = 1;
+        c
+    });
+    let started = std::time::Instant::now();
+    for _ in 0..5 {
+        let error = limited
+            .page(schema, "t", None, 0, 10, None, Some(slow))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("time limit"), "{error}");
+    }
+    assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
+
+    let stop = AtomicBool::new(false);
+    let press = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        stop.store(true, Ordering::SeqCst);
+    };
+    let started = std::time::Instant::now();
+    let (page, ()) = tokio::join!(
+        conn.page_watched(schema, "t", None, 0, 10, None, Some(slow), Some(&stop)),
+        press
+    );
+    assert!(page.unwrap_err().to_string().contains("Stopped"));
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+
+    // More ended pages than the pool holds, and it still serves one.
+    let page = limited.page(schema, "t", None, 0, 10, None, None).await.unwrap();
+    assert_eq!(page.total, 1);
+}
+
+#[tokio::test]
+async fn a_slow_table_page_can_be_ended_on_sqlite() {
+    let pool = sqlite::open_memory().await.unwrap();
+    for sql in ["CREATE TABLE t (id int)", "INSERT INTO t VALUES (1)"] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    let conn = OpenConn::new(
+        Db::Sqlite(pool),
+        ConnectionConfig::sqlite("s".into(), "s".into(), String::new()),
+    );
+    let slow = "(WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) \
+                SELECT count(*) FROM n) > 0";
+    page_can_be_ended(&conn, "main", slow).await;
+}
+
+#[tokio::test]
+async fn a_slow_table_page_can_be_ended_on_the_servers() {
+    for (driver, prefix, port, slow) in [
+        (Driver::Postgres, "PG", "5432", "pg_sleep(30) IS NOT NULL"),
+        (Driver::Mysql, "MYSQL", "3306", "sleep(30) = 0"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(conn) = live(driver, prefix, port, dir.path()).await else {
+            continue;
+        };
+        let schema = "rp_slow";
+        for sql in [
+            "DROP SCHEMA IF EXISTS rp_slow",
+            "CREATE SCHEMA rp_slow",
+            "CREATE TABLE rp_slow.t (id int PRIMARY KEY)",
+            "INSERT INTO rp_slow.t VALUES (1)",
+        ] {
+            if sql.starts_with("DROP") && driver == Driver::Postgres {
+                ran(&conn.db, "DROP SCHEMA IF EXISTS rp_slow CASCADE").await;
+            } else {
+                ran(&conn.db, sql).await;
+            }
+        }
+        page_can_be_ended(&conn, schema, slow).await;
+        let mut read_only = conn.config.clone();
+        read_only.advanced.read_only = true;
+        page_can_be_ended(&OpenConn::new(conn.db.clone(), read_only), schema, slow).await;
+    }
 }

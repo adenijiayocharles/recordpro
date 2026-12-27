@@ -10,6 +10,8 @@ interface Props {
   filterDraft: string;
   onFilterDraft: (text: string) => void;
   filterError: string | null;
+  /** Given while rows are slow to arrive. */
+  onStop?: () => void;
   orderDraft: string;
   onOrderDraft: (text: string) => void;
   orderError: string | null;
@@ -23,7 +25,7 @@ interface Props {
 }
 
 /** The WHERE and ORDER BY boxes above the grid, with Run and Clear. */
-export function DataFilterBar({ columns, filter, filterDraft, onFilterDraft, filterError, orderDraft, onOrderDraft, orderError, orderApplied, total, onRun, onClearFilter, onClearOrder }: Props) {
+export function DataFilterBar({ columns, filter, filterDraft, onFilterDraft, filterError, onStop, orderDraft, onOrderDraft, orderError, orderApplied, total, onRun, onClearFilter, onClearOrder }: Props) {
   return (
     <div className="orderbar">
       <div className="order-field where-field">
@@ -51,6 +53,11 @@ export function DataFilterBar({ columns, filter, filterDraft, onFilterDraft, fil
           placeholder="Type a column, or click a column header"
         />
       </div>
+      {onStop && (
+        <Button type="button" onClick={onStop}>
+          Stop
+        </Button>
+      )}
       <Button type="button" disabled={filterDraft.trim() === filter && !filterError && orderApplied} onClick={onRun}>
         Run
       </Button>

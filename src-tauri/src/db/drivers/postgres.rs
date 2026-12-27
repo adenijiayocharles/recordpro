@@ -7,14 +7,15 @@ use sqlx::postgres::{
     PgConnectOptions, PgDatabaseError, PgErrorPosition, PgPool, PgPoolOptions, PgRow, PgSslMode,
 };
 use sqlx::{
-    AssertSqlSafe, Column, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo, ValueRef,
+    AssertSqlSafe, Connection, Column, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo, ValueRef,
 };
 
 use crate::connection::config::{ConnectionConfig, SslMode};
 use crate::connection::tunnel::expand_home;
 use crate::db::{
     ColumnInfo, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
-    clamp_paging, order_clause, query_error, where_clause,
+    Db, clamp_paging, order_clause, query_error, where_clause,
+    watch::{Watch, watched},
 };
 use crate::error::{AppError, AppResult};
 
@@ -339,39 +340,16 @@ pub async fn page(
         limit,
         known_total,
         filter,
+        Watch::default(),
     )
     .await
 }
 
-/// `page` in a read-only transaction that is rolled back, so nothing the filter
-/// calls can write, or leave a setting behind on the pooled connection.
+/// A page, ended early when `watch` says so. With `read_only` it runs in a
+/// read-only transaction that is rolled back, so nothing the filter calls can
+/// write, or leave a setting behind on the pooled connection.
 #[allow(clippy::too_many_arguments)]
-pub async fn page_read_only(
-    pool: &PgPool,
-    schema: &str,
-    table: &str,
-    sort: Option<&Sort>,
-    offset: i64,
-    limit: i64,
-    known_total: Option<i64>,
-    filter: Option<&str>,
-) -> AppResult<Page> {
-    page_in(
-        pool,
-        true,
-        schema,
-        table,
-        sort,
-        offset,
-        limit,
-        known_total,
-        filter,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn page_in(
+pub async fn page_in(
     pool: &PgPool,
     read_only: bool,
     schema: &str,
@@ -381,6 +359,7 @@ async fn page_in(
     limit: i64,
     known_total: Option<i64>,
     filter: Option<&str>,
+    watch: Watch<'_>,
 ) -> AppResult<Page> {
     let cols = table_columns(pool, schema, table).await?;
     let tie_break = tie_break(pool, schema, table).await?;
@@ -391,7 +370,26 @@ async fn page_in(
 
     // A count of every row is the slow part of a big table, so a page turn reuses the
     // count the caller already has. Reload and every write ask for a fresh one.
-    let mut conn = pool
+    let mut conn = pool.acquire().await?;
+    let backend: Option<i64> = if watch.is_off() {
+        None
+    } else {
+        Some(
+            sqlx::query("SELECT pg_catalog.pg_backend_pid()::bigint")
+                .fetch_one(&mut *conn)
+                .await?
+                .try_get(0)?,
+        )
+    };
+    let server = Db::Postgres(pool.clone());
+    let cancel = || async {
+        if let Some(backend) = backend {
+            // If it cannot be asked, the wait for the query goes on.
+            let _ = server.cancel(backend).await;
+        }
+    };
+    let work = async {
+    let mut conn = conn
         .begin_with(if read_only {
             "BEGIN READ ONLY"
         } else {
@@ -421,6 +419,8 @@ async fn page_in(
         rows: rows.iter().map(row_values).collect(),
         total,
     })
+    };
+    watched(watch, work, cancel).await
 }
 
 /// The only row a query finds, as `page` would give it.

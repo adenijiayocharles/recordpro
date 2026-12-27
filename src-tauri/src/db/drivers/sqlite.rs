@@ -1,4 +1,6 @@
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
@@ -12,6 +14,7 @@ use sqlx::{
 use crate::db::{
     ColumnInfo, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
     all_columns_tie_break, binary, clamp_paging, order_clause, query_error, where_clause,
+    watch::{Watch, watched},
 };
 use crate::error::{AppError, AppResult};
 
@@ -232,6 +235,32 @@ pub async fn stream_table(
 #[allow(clippy::too_many_arguments)]
 pub async fn page(
     pool: &SqlitePool,
+    schema: &str,
+    table: &str,
+    sort: Option<&Sort>,
+    offset: i64,
+    limit: i64,
+    known_total: Option<i64>,
+    filter: Option<&str>,
+) -> AppResult<Page> {
+    page_watched(
+        pool,
+        schema,
+        table,
+        sort,
+        offset,
+        limit,
+        known_total,
+        filter,
+        Watch::default(),
+    )
+    .await
+}
+
+/// `page`, ended early when `watch` says so.
+#[allow(clippy::too_many_arguments)]
+pub async fn page_watched(
+    pool: &SqlitePool,
     _schema: &str,
     table: &str,
     sort: Option<&Sort>,
@@ -239,6 +268,7 @@ pub async fn page(
     limit: i64,
     known_total: Option<i64>,
     filter: Option<&str>,
+    watch: Watch<'_>,
 ) -> AppResult<Page> {
     let cols = table_columns(pool, table).await?;
     let tie_break = tie_break(pool, table, &cols).await?;
@@ -247,6 +277,17 @@ pub async fn page(
     let wher = where_clause(filter)?;
 
     let quoted = quote_ident(table);
+    let mut conn = pool.acquire().await?;
+    let stopped = Arc::new(AtomicBool::new(false));
+    if !watch.is_off() {
+        let asked = stopped.clone();
+        // Returning false interrupts the statement.
+        conn.lock_handle()
+            .await?
+            .set_progress_handler(1000, move || !asked.load(Ordering::SeqCst));
+    }
+    let cancel = || async { stopped.store(true, Ordering::SeqCst) };
+    let work = async {
     // A count of every row is the slow part of a big table, so a page turn reuses the
     // count the caller already has. Reload and every write ask for a fresh one.
     let total: i64 = match known_total {
@@ -254,7 +295,7 @@ pub async fn page(
         _ => sqlx::query(AssertSqlSafe(format!(
             "SELECT count(*) FROM {quoted}{wher}"
         )))
-        .fetch_one(pool)
+        .fetch_one(&mut *conn)
         .await?
         .try_get(0)?,
     };
@@ -263,12 +304,25 @@ pub async fn page(
     )))
     .bind(limit)
     .bind(offset)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     Ok(Page {
         rows: rows.iter().map(|r| row_values(r, SHOWN)).collect(),
         total,
     })
+    };
+    let page = watched(watch, work, cancel).await;
+    if !watch.is_off() {
+        let removed = conn
+            .lock_handle()
+            .await
+            .map(|mut handle| handle.remove_progress_handler());
+        // A connection that may still be interrupted is not kept.
+        if removed.is_err() {
+            conn.close_on_drop();
+        }
+    }
+    page
 }
 
 /// Run SQL typed by the user.
