@@ -40,7 +40,7 @@ pub fn stale(expected: &[(String, serde_json::Value)], now: &[serde_json::Value]
     let changed: Vec<&str> = expected
         .iter()
         .zip(now)
-        .filter(|((_, then), now)| !same(then, now))
+        .filter(|((_, then), now)| !same(then, now) && !crate::db::binary::unchanged(then, now))
         .map(|((column, _), _)| column.as_str())
         .collect();
     (!changed.is_empty()).then(|| {

@@ -1392,3 +1392,23 @@ fn every_command_that_writes_asks_about_production() {
         assert!(body.contains("may_change(confirmed)") || body.contains("_to_write(&state, &id, confirmed)"), "{name} does not check it");
     }
 }
+
+#[tokio::test]
+async fn a_table_page_with_very_large_values_can_still_be_edited_safely() {
+    let pool = sqlite::open_memory().await.unwrap();
+    for sql in [
+        "CREATE TABLE big (id INTEGER PRIMARY KEY, body TEXT)",
+        "INSERT INTO big SELECT value, printf('%.*c', 2000000, 'x') FROM \
+         (WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM n WHERE value < 10) SELECT value FROM n)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    let conn = OpenConn::new(Db::Sqlite(pool), ConnectionConfig::sqlite("b".into(), "b".into(), String::new()));
+    let page = conn.page("main", "big", None, 0, 10, None, None).await.unwrap();
+    assert_eq!(page.rows.len(), 10);
+    assert_eq!(page.rows[0][1]["$binary"], serde_json::json!(2_000_000));
+    // The check made before saving over such a cell knows it has not changed.
+    let now = vec![serde_json::json!("x".repeat(2_000_000))];
+    let expected = vec![("body".to_string(), page.rows[0][1].clone())];
+    assert_eq!(crate::db::edit::stale(&expected, &now), None);
+}

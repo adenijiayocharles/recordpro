@@ -101,7 +101,7 @@ impl OpenConn {
         known_total: Option<i64>,
         filter: Option<&str>,
     ) -> AppResult<db::Page> {
-        match &self.db {
+        let mut page = match &self.db {
             Db::Postgres(pool) if self.config.advanced.read_only => {
                 db::drivers::postgres::page_read_only(
                     pool, schema, table, sort, offset, limit, known_total, filter,
@@ -113,7 +113,9 @@ impl OpenConn {
                     .page(schema, table, sort, offset, limit, known_total, filter)
                     .await
             }
-        }
+        }?;
+        db::binary::cut_to_fit(&mut page.rows, db::MAX_RESULT_BYTES);
+        Ok(page)
     }
 
     /// The window asks before changing a production source. This is where that

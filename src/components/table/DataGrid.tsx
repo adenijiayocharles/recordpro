@@ -368,7 +368,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
         sqlTable,
         filled,
         actions: {
-          viewJson: () => setJsonView({ row, col: columns[col].name }),
+          viewJson: () => !tooLongToEdit(row, col) && setJsonView({ row, col: columns[col].name }),
           followRef: follow?.has(columns[col].name) ? { label: follow.label(columns[col].name), run: () => follow.go(row, columns[col].name) } : undefined,
           referencing: referencing?.(row),
           editInModal: () => !tooLongToEdit(row, col) && setModal({ row, col }),

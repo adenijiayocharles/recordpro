@@ -68,12 +68,14 @@ export interface Opened {
   schema: Schema;
 }
 
-/** Bytes. `$hex` is left out when the value is too long to send. */
+/** Bytes. `$hex` is left out when the value is too long to send. A very large text value
+ * on a heavy table page comes the same way, marked `$text`. */
 export interface Binary {
   $binary: number;
   $hex?: string;
   /** Sent in place of `$hex`, to tell whether the bytes have changed. */
   $check?: string;
+  $text?: boolean;
 }
 
 /** An infinite number, which JSON cannot hold. */
