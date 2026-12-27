@@ -474,6 +474,7 @@ export default function App() {
           onSettings={() => show("settings", {})}
         />
         {settingsEl}
+        {updateEl}
         {searchEl}
         {dialogEl}
         {importConnsEl}
