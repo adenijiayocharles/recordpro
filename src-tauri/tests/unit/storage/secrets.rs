@@ -69,3 +69,113 @@ fn remove_all_clears_both_slots() {
     remove_all(&store, "a").unwrap();
     assert_eq!(status(&store, "a").unwrap(), SecretStatus::default());
 }
+
+mod moved {
+    use super::*;
+    use crate::connection::config::{ConnectionConfig, Driver, SshAuth};
+
+    fn server() -> ConnectionConfig {
+        let mut c = ConnectionConfig::sqlite("a".into(), "shop".into(), String::new());
+        c.driver = Driver::Postgres;
+        c.host = "db.example.com".into();
+        c.port = 5432;
+        c.user = "app".into();
+        c
+    }
+
+    fn stored() -> MemoryStore {
+        let store = MemoryStore::default();
+        save(&store, "a", &secrets(Some("pw"), Some("ssh"))).unwrap();
+        store
+    }
+
+    fn allowed(saved: &ConnectionConfig, now: &ConnectionConfig, typed: &Secrets) -> bool {
+        check_password_stays(&stored(), Some(saved), now, typed).is_ok()
+    }
+
+    #[test]
+    fn a_saved_password_is_not_used_for_another_server_or_user() {
+        let saved = server();
+        let changes: [fn(&mut ConnectionConfig); 6] = [
+            |c| c.host = "evil.example.com".into(),
+            |c| c.port = 6432,
+            |c| c.user = "admin".into(),
+            |c| c.driver = Driver::Mysql,
+            |c| c.ssh.enabled = true,
+            |c| {
+                c.host = "evil.example.com".into();
+                c.ssl.enabled = true;
+            },
+        ];
+        for change in changes {
+            let mut now = server();
+            change(&mut now);
+            assert!(!allowed(&saved, &now, &secrets(None, None)), "{now:?}");
+        }
+    }
+
+    #[test]
+    fn it_is_used_when_the_destination_is_the_same() {
+        let saved = server();
+        let mut now = server();
+        now.name = "renamed".into();
+        now.database = "other".into();
+        now.host = " DB.Example.com ".into();
+        now.advanced.read_only = true;
+        assert!(allowed(&saved, &now, &secrets(None, None)));
+    }
+
+    #[test]
+    fn a_retyped_or_removed_password_may_go_anywhere() {
+        let saved = server();
+        let mut now = server();
+        now.host = "new.example.com".into();
+        assert!(allowed(&saved, &now, &secrets(Some("again"), None)));
+        assert!(allowed(&saved, &now, &secrets(Some(""), None)));
+    }
+
+    #[test]
+    fn with_nothing_stored_or_nothing_saved_there_is_nothing_to_protect() {
+        let mut now = server();
+        now.host = "new.example.com".into();
+        let empty = MemoryStore::default();
+        let none = secrets(None, None);
+        assert!(check_password_stays(&empty, Some(&server()), &now, &none).is_ok());
+        assert!(check_password_stays(&stored(), None, &now, &none).is_ok());
+    }
+
+    #[test]
+    fn a_saved_ssh_password_is_not_used_for_another_ssh_server() {
+        let mut saved = server();
+        saved.ssh.enabled = true;
+        saved.ssh.host = "jump.example.com".into();
+        saved.ssh.user = "me".into();
+        saved.ssh.auth = SshAuth::Password;
+        let check = |now: &ConnectionConfig, typed: &Secrets| {
+            check_ssh_secret_stays(&stored(), Some(&saved), now, typed).is_ok()
+        };
+        assert!(check(&saved.clone(), &secrets(None, None)));
+        for change in [
+            (|c| c.ssh.host = "evil.example.com".into()) as fn(&mut ConnectionConfig),
+            |c| c.ssh.port = 2222,
+            |c| c.ssh.user = "root".into(),
+        ] {
+            let mut now = saved.clone();
+            change(&mut now);
+            assert!(!check(&now, &secrets(None, None)), "{now:?}");
+            assert!(check(&now, &secrets(None, Some("again"))));
+        }
+        // A key passphrase turned into a password would be sent to the server.
+        let mut keyed = saved.clone();
+        keyed.ssh.auth = SshAuth::Key;
+        assert!(
+            check_ssh_secret_stays(&stored(), Some(&keyed), &saved, &secrets(None, None)).is_err()
+        );
+        // A passphrase only unlocks a file on this machine and is never sent.
+        let mut moved = keyed.clone();
+        moved.ssh.host = "other.example.com".into();
+        assert!(
+            check_ssh_secret_stays(&stored(), Some(&keyed), &moved, &secrets(None, None)).is_ok()
+        );
+    }
+}

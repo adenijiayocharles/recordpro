@@ -22,6 +22,11 @@ pub struct TunnelResult {
 
 // ---- saved data sources ----
 
+/// The data source as it was last saved, if it has been.
+fn saved_as(state: &AppState, id: &str) -> AppResult<Option<ConnectionConfig>> {
+    Ok(state.store.list()?.into_iter().find(|c| c.id == id))
+}
+
 #[tauri::command]
 pub async fn list_connections(state: State<'_, AppState>) -> AppResult<Vec<ConnectionConfig>> {
     state.store.list()
@@ -46,8 +51,14 @@ pub async fn save_connection(
         config.id = uuid::Uuid::new_v4().to_string();
     }
     let store = state.secrets.clone();
-    let account = config.id.clone();
-    blocking(move || secrets::save(store.as_ref(), &account, &secrets)).await?;
+    let saved = saved_as(&state, &config.id)?;
+    let new = config.clone();
+    blocking(move || {
+        secrets::check_password_stays(store.as_ref(), saved.as_ref(), &new, &secrets)?;
+        secrets::check_ssh_secret_stays(store.as_ref(), saved.as_ref(), &new, &secrets)?;
+        secrets::save(store.as_ref(), &new.id, &secrets)
+    })
+    .await?;
     state.store.upsert(config.clone())?;
     Ok(config)
 }
@@ -87,8 +98,14 @@ pub async fn test_connection(
 ) -> AppResult<TestResult> {
     let (password, ssh) = {
         let store = state.secrets.clone();
-        let (account, given) = (config.id.clone(), secrets);
-        blocking(move || secrets::resolve(store.as_ref(), &account, &given)).await?
+        let saved = saved_as(&state, &config.id)?;
+        let (new, given) = (config.clone(), secrets);
+        blocking(move || {
+            secrets::check_password_stays(store.as_ref(), saved.as_ref(), &new, &given)?;
+            secrets::check_ssh_secret_stays(store.as_ref(), saved.as_ref(), &new, &given)?;
+            secrets::resolve(store.as_ref(), &new.id, &given)
+        })
+        .await?
     };
     let outcome = state::test(
         &config,
@@ -120,8 +137,13 @@ pub async fn test_tunnel(
     }
     let (_, ssh) = {
         let store = state.secrets.clone();
-        let (account, given) = (config.id.clone(), secrets);
-        blocking(move || secrets::resolve(store.as_ref(), &account, &given)).await?
+        let saved = saved_as(&state, &config.id)?;
+        let (new, given) = (config.clone(), secrets);
+        blocking(move || {
+            secrets::check_ssh_secret_stays(store.as_ref(), saved.as_ref(), &new, &given)?;
+            secrets::resolve(store.as_ref(), &new.id, &given)
+        })
+        .await?
     };
     let t = tunnel::open(
         &config.ssh,
