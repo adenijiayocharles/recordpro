@@ -1,7 +1,9 @@
 //! Passwords and SSH passphrases. They go to the macOS Keychain and nowhere
 //! else: not to the connections file, not to history, not to logs.
 
-use crate::connection::config::{ConnectionConfig, Driver, SecretStatus, Secrets, SshAuth};
+use crate::connection::config::{
+    ConnectionConfig, Driver, SecretStatus, Secrets, SshAuth, SslMode,
+};
 use crate::error::{AppError, AppResult};
 
 /// A password or passphrase held in memory. Its text is overwritten with zeros
@@ -118,6 +120,24 @@ fn same_bastion(a: &ConnectionConfig, b: &ConnectionConfig) -> bool {
     same_host(&a.ssh.host, &b.ssh.host) && a.ssh.port == b.ssh.port && a.ssh.user == b.ssh.user
 }
 
+/// How much a connection proves about who is at the other end.
+fn server_check(c: &ConnectionConfig) -> u8 {
+    match c.ssl.mode {
+        _ if !c.ssl.enabled => 0,
+        SslMode::Disable => 0,
+        SslMode::Prefer => 1,
+        SslMode::Require => 2,
+        SslMode::VerifyCa => 3,
+        SslMode::VerifyFull => 4,
+    }
+}
+
+/// Whether the server is now checked less, or against another authority.
+fn trusts_more(saved: &ConnectionConfig, now: &ConnectionConfig) -> bool {
+    let (before, after) = (server_check(saved), server_check(now));
+    after < before || (after >= 3 && before >= 3 && saved.ssl.ca_cert != now.ssl.ca_cert)
+}
+
 /// A saved password belongs to the server and user it was saved for. Refuses
 /// to use it anywhere else, so changing the host of a data source (by hand or
 /// by pasting a URL) cannot hand the password to another server.
@@ -135,6 +155,8 @@ pub fn check_password_stays(
         && same_host(&saved.host, &now.host)
         && saved.port == now.port
         && saved.user == now.user
+        // Anyone able to pose as the server would be handed the password.
+        && !trusts_more(saved, now)
         // Through a tunnel the host name is looked up on the SSH server.
         && saved.ssh.enabled == now.ssh.enabled
         && (!now.ssh.enabled || same_bastion(saved, now));
@@ -142,7 +164,7 @@ pub fn check_password_stays(
         return Ok(());
     }
     Err(AppError::Invalid(
-        "The server or user changed, so the saved password was not used. Type the password again, or remove it.".into(),
+        "The server, user or SSL settings changed, so the saved password was not used. Type the password again, or remove it.".into(),
     ))
 }
 

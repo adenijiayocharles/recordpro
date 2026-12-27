@@ -72,7 +72,7 @@ fn remove_all_clears_both_slots() {
 
 mod moved {
     use super::*;
-    use crate::connection::config::{ConnectionConfig, Driver, SshAuth};
+    use crate::connection::config::{ConnectionConfig, Driver, SshAuth, SslMode};
 
     fn server() -> ConnectionConfig {
         let mut c = ConnectionConfig::sqlite("a".into(), "shop".into(), String::new());
@@ -142,6 +142,38 @@ mod moved {
         let none = secrets(None, None);
         assert!(check_password_stays(&empty, Some(&server()), &now, &none).is_ok());
         assert!(check_password_stays(&stored(), None, &now, &none).is_ok());
+    }
+
+    #[test]
+    fn a_saved_password_is_not_used_over_a_weaker_or_different_check_of_the_server() {
+        let mut saved = server();
+        saved.ssl.enabled = true;
+        saved.ssl.mode = SslMode::VerifyFull;
+        saved.ssl.ca_cert = Some("/certs/ours.pem".into());
+        let changes: [fn(&mut ConnectionConfig); 6] = [
+            |c| c.ssl.enabled = false,
+            |c| c.ssl.mode = SslMode::Disable,
+            |c| c.ssl.mode = SslMode::Prefer,
+            |c| c.ssl.mode = SslMode::Require,
+            |c| c.ssl.mode = SslMode::VerifyCa,
+            |c| c.ssl.ca_cert = Some("/tmp/theirs.pem".into()),
+        ];
+        for change in changes {
+            let mut now = saved.clone();
+            change(&mut now);
+            assert!(
+                !allowed(&saved, &now, &secrets(None, None)),
+                "{:?}",
+                now.ssl
+            );
+            assert!(allowed(&saved, &now, &secrets(Some("again"), None)));
+        }
+        // Checking the server more strictly is no reason to ask.
+        let mut loose = server();
+        loose.ssl.enabled = true;
+        loose.ssl.mode = SslMode::Require;
+        assert!(allowed(&loose, &saved, &secrets(None, None)));
+        assert!(allowed(&server(), &loose, &secrets(None, None)));
     }
 
     #[test]
