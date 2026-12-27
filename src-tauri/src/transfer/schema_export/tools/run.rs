@@ -8,6 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 
+use crate::cleanup;
 use crate::error::{AppError, AppResult};
 use crate::transfer::schema_export::output::Output;
 
@@ -36,6 +37,8 @@ pub struct Running {
     name: &'static str,
     child: Child,
     errors: JoinHandle<String>,
+    /// Stops the tool if the app quits while it runs.
+    _listed: Option<cleanup::Guard>,
 }
 
 pub fn start(mut command: Command, name: &'static str) -> AppResult<Running> {
@@ -53,7 +56,9 @@ pub fn start(mut command: Command, name: &'static str) -> AppResult<Running> {
         let from = said.ceil_char_boundary(said.len().saturating_sub(2000));
         said[from..].trim().to_string()
     });
+    let listed = cleanup::process(child.id());
     Ok(Running {
+        _listed: listed,
         name,
         child,
         errors,

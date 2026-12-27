@@ -447,6 +447,8 @@ pub struct FileSink {
     target: PathBuf,
     file: Option<std::fs::File>,
     bytes: u64,
+    /// Removes the unfinished file if the app quits.
+    _listed: crate::cleanup::Guard,
 }
 
 impl FileSink {
@@ -490,7 +492,9 @@ impl FileSink {
             .create_new(true)
             .open(&tmp)
             .map_err(|e| AppError::Invalid(format!("Could not write the file: {e}")))?;
+        let listed = crate::cleanup::LEFT.add(crate::cleanup::Left::Path(tmp.clone()));
         Ok(Self {
+            _listed: listed,
             tmp,
             target,
             file: Some(file),

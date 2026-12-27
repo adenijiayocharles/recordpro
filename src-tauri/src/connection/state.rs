@@ -449,11 +449,10 @@ impl Connections {
         let Some(session) = slot.get().map(|p| p.session.clone()) else {
             return false;
         };
-        let alive = tokio::time::timeout(ANSWERS_WITHIN, async {
-            session.lock().await.alive().await
-        })
-        .await
-        .unwrap_or(false);
+        let alive =
+            tokio::time::timeout(ANSWERS_WITHIN, async { session.lock().await.alive().await })
+                .await
+                .unwrap_or(false);
         if !alive {
             let mut sessions = self.sessions.lock().await;
             if sessions.get(&key).is_some_and(|s| Arc::ptr_eq(s, &slot)) {

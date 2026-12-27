@@ -1,3 +1,4 @@
+mod cleanup;
 mod commands;
 mod connection;
 mod db;
@@ -126,8 +127,14 @@ pub fn run() {
             commands::query::history_keep,
             commands::query::console_txn,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_, event| {
+            // The process ends right after this, without dropping anything.
+            if let tauri::RunEvent::Exit = event {
+                cleanup::LEFT.run();
+            }
+        });
 }
 
 #[cfg(test)]

@@ -279,11 +279,14 @@ async fn a_console_whose_connection_was_dropped_says_so_and_then_works() {
         assert_ne!(message(&mistake).1, Some("session_lost"), "{prefix}");
         run("ROLLBACK").await;
         let kept = run("SELECT * FROM rp_kept").await;
-        assert!(matches!(kept, QueryRun::Ok { .. }), "{prefix}: same session");
+        assert!(
+            matches!(kept, QueryRun::Ok { .. }),
+            "{prefix}: same session"
+        );
 
         let pinned = conns.session("s", "c").await.unwrap();
         let backend = pinned.lock().await.backend_id().await.unwrap();
-        let mut other = connect().await.unwrap();
+        let other = connect().await.unwrap();
         other
             .db
             .run(&kill.replace('$', &backend.to_string()), 1)
