@@ -116,6 +116,17 @@ impl OpenConn {
         }
     }
 
+    /// The window asks before changing a production source. This is where that
+    /// yes is required, so a change that did not ask cannot happen.
+    pub fn may_change(&self, confirmed: bool) -> AppResult<()> {
+        if self.config.advanced.production && !confirmed {
+            return Err(AppError::Invalid(
+                "This data source is marked as production, so this change needs to be confirmed. Reconnect it if you have just changed that setting.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// The local end of the SSH tunnel, when there is one.
     pub fn tunnel_port(&self) -> Option<u16> {
         self._tunnel.as_ref().map(|t| t.local_port)

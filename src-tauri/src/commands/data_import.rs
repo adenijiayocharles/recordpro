@@ -146,9 +146,11 @@ pub async fn import_apply(
     mappings: Vec<ColumnMapping>,
     options: ImportOptions,
     one_transaction: bool,
+    confirmed: bool,
     state: State<'_, AppState>,
 ) -> AppResult<ApplyReport> {
     let conn = state.conns.get(&id).await?;
+    conn.may_change(confirmed)?;
     if conn.config.advanced.read_only {
         return Err(AppError::Invalid("This data source is read-only".into()));
     }

@@ -1360,3 +1360,35 @@ async fn a_table_filter_cannot_switch_off_read_only_on_postgres() {
         .unwrap();
     ran(db, "DROP SCHEMA rp_filter CASCADE").await;
 }
+
+#[tokio::test]
+async fn a_production_source_is_changed_only_after_a_yes() {
+    let config = ConnectionConfig::sqlite("p".into(), "p".into(), String::new());
+    let mut conn = OpenConn::new(Db::Sqlite(db::drivers::sqlite::open_memory().await.unwrap()), config);
+    assert!(conn.may_change(false).is_ok());
+    conn.config.advanced.production = true;
+    assert!(conn.may_change(false).is_err());
+    assert!(conn.may_change(true).is_ok());
+}
+
+/// A new command that writes must ask too, so the list is checked in the source.
+#[test]
+fn every_command_that_writes_asks_about_production() {
+    let sources = [
+        include_str!("../../../src/commands/schema.rs"),
+        include_str!("../../../src/commands/data_import.rs"),
+        include_str!("../../../src/commands/mongo.rs"),
+        include_str!("../../../src/commands/redis.rs"),
+    ]
+    .join("\n");
+    for name in [
+        "apply_changes", "create_table", "create_view", "create_schema", "drop_schema", "apply_edits",
+        "import_apply", "mongo_insert", "mongo_replace", "mongo_delete", "mongo_create_index",
+        "mongo_drop_index", "redis_edit", "redis_rename", "redis_delete", "redis_ttl",
+    ] {
+        let from = sources.find(&format!("pub async fn {name}(")).expect(name);
+        let body = &sources[from..from + sources[from..].find("\n}\n").expect(name)];
+        assert!(body.contains("confirmed: bool"), "{name} takes no confirmation");
+        assert!(body.contains("may_change(confirmed)") || body.contains("_to_write(&state, &id, confirmed)"), "{name} does not check it");
+    }
+}
