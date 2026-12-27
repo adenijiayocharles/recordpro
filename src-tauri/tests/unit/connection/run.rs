@@ -237,3 +237,63 @@ async fn the_rest_of_a_long_read_only_result_is_not_waited_for() {
         );
     }
 }
+
+/// A server ends a console's connection after sleep, a network change or a
+/// restart. The console has to say so and then work again.
+#[tokio::test]
+async fn a_console_whose_connection_was_dropped_says_so_and_then_works() {
+    use crate::connection::config::Driver;
+    for (driver, prefix, kill) in [
+        (Driver::Postgres, "PG", "SELECT pg_terminate_backend($)"),
+        (Driver::Mysql, "MYSQL", "KILL $"),
+    ] {
+        let var = |k: &str| std::env::var(format!("RECORDPRO_TEST_{prefix}_{k}")).ok();
+        let Some(host) = var("HOST") else { continue };
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = ConnectionConfig::sqlite("s".into(), "s".into(), String::new());
+        config.driver = driver;
+        config.file = None;
+        config.host = host;
+        config.port = var("PORT").unwrap().parse().unwrap();
+        config.user = var("USER").unwrap();
+        config.database = var("DB").unwrap_or_default();
+        config.advanced.record_history = false;
+        let password = var("PASSWORD");
+        let connect = || state::open(&config, password.as_deref(), None, dir.path());
+        let conns = Connections::default();
+        conns.insert("s".into(), connect().await.unwrap()).await;
+        let history = History::open_memory().await.unwrap();
+        let run = async |sql: &str| {
+            let request = Request {
+                sql,
+                console: Some("c"),
+                ..Request::default()
+            };
+            run(&conns, &history, "s", request).await.unwrap()
+        };
+
+        // A mistake inside a transaction is not a lost connection.
+        run("CREATE TEMPORARY TABLE rp_kept (n int)").await;
+        run("BEGIN").await;
+        let mistake = run("SELECT * FROM rp_no_such_table").await;
+        assert_ne!(message(&mistake).1, Some("session_lost"), "{prefix}");
+        run("ROLLBACK").await;
+        let kept = run("SELECT * FROM rp_kept").await;
+        assert!(matches!(kept, QueryRun::Ok { .. }), "{prefix}: same session");
+
+        let pinned = conns.session("s", "c").await.unwrap();
+        let backend = pinned.lock().await.backend_id().await.unwrap();
+        let mut other = connect().await.unwrap();
+        other
+            .db
+            .run(&kill.replace('$', &backend.to_string()), 1)
+            .await;
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+        let lost = run("SELECT 1").await;
+        assert_eq!(message(&lost).1, Some("session_lost"), "{prefix}");
+        assert!(message(&lost).0.contains("transaction"), "{prefix}");
+        let next = run("SELECT 1").await;
+        assert!(matches!(next, QueryRun::Ok { .. }), "{prefix}");
+    }
+}

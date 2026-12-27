@@ -168,6 +168,16 @@ pub enum Session {
 }
 
 impl Session {
+    /// Whether the connection still answers. SQLite is a file, so it always does.
+    pub async fn alive(&mut self) -> bool {
+        use sqlx::Connection;
+        match self {
+            Session::Sqlite(..) => true,
+            Session::Postgres(c) => c.ping().await.is_ok(),
+            Session::MySql(c) => c.ping().await.is_ok(),
+        }
+    }
+
     /// The server's id for this connection, which another connection can use
     /// to stop what it is running (`None` for SQLite, which has no server).
     pub async fn backend_id(&mut self) -> Option<i64> {

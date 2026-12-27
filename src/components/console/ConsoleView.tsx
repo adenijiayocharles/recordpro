@@ -10,7 +10,7 @@ import { uniqueColumns, type Outcome } from "@/lib/db/queryOutcome";
 import { Icon, PATHS } from "@/components/common/Icon";
 import { SqlEditor, type EditorError, type EditorHandle } from "@/components/console/SqlEditor";
 import { PlanView } from "@/components/console/PlanView";
-import { api, errorMessage, type ColumnInfo, type Plan, type QueryError } from "@/lib/api";
+import { api, errorCode, errorMessage, type ColumnInfo, type Plan, type QueryError } from "@/lib/api";
 import { describeColumn } from "@/lib/grid/columnKind";
 import { splitStatements } from "@/lib/db/sql";
 import { rangeText } from "@/lib/db/paging";
@@ -148,6 +148,8 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
                 : `${formatCount(res.rows.length)} row${res.rows.length === 1 ? "" : "s"}${res.truncated ? " (more not fetched)" : ""}`;
             line = { time: clock(), text: `${firstWords(st.text)} → ${what} in ${formatCount(res.elapsed_ms)} ms`, ok: true };
           } else {
+            // The connection took its transaction with it.
+            if (r.error.code === "session_lost") setOpen(false);
             failed = true;
             put(i, { kind: "error", error: r.error, at: Date.now() });
             setEditorError({ statementFrom: st.from, position: r.error.position, message: r.error.message, hint: r.error.hint });
@@ -210,6 +212,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
       setOpen(false);
       setLog((l) => [...l, { time: clock(), text: action === "commit" ? "Committed" : "Rolled back", ok: true }]);
     } catch (e) {
+      if (errorCode(e) === "session_lost") setOpen(false);
       setTxnError(errorMessage(e));
     } finally {
       setTxnBusy(false);
@@ -227,6 +230,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
       let next: Outcome;
       try {
         const r = await api.runQuery(conn.id, sql, session, skip);
+        if (r.status === "error" && r.error.code === "session_lost") setOpen(false);
         next = r.status === "ok" ? { kind: "ok", result: r.result, at: Date.now(), sql, from, skip } : { kind: "error", error: r.error, at: Date.now() };
       } catch (e) {
         next = { kind: "error", error: { message: errorMessage(e), code: null, position: null, hint: null }, at: Date.now() };
@@ -236,7 +240,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
       setTurning(false);
       put(at, next);
     },
-    [conn.id, session, cur, put, idle],
+    [conn.id, session, cur, put, idle, setOpen],
   );
 
   // The header's Run button runs what ⌘↵ would.

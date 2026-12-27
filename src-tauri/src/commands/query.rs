@@ -105,7 +105,13 @@ pub async fn console_txn(
     );
     let session = state.conns.session(&id, &console).await?;
     let outcome = session.lock().await.txn(&statements).await;
-    outcome.map_err(|e| AppError::Invalid(e.message))
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(e) if state.conns.drop_dead_session(&id, &console).await => {
+            Err(AppError::SessionLost(e.message))
+        }
+        Err(e) => Err(AppError::Invalid(e.message)),
+    }
 }
 
 /// Drop history older than `days` (the Settings choice).

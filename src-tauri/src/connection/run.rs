@@ -8,7 +8,7 @@ use crate::connection::config::{ConnectionConfig, Driver};
 use crate::connection::state::Connections;
 use crate::db::detail::can_page;
 use crate::db::{QueryError, QueryRun};
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, SESSION_LOST};
 use crate::storage::history::{History, NewEntry};
 
 /// What the window asked to run.
@@ -155,6 +155,14 @@ pub async fn run(
             }
         }
     };
+    if let (Some(c), QueryRun::Error { error }) = (console, &mut run)
+        && session.is_some()
+        && conns.drop_dead_session(id, c).await
+    {
+        error.message = format!("{} {SESSION_LOST}", error.message);
+        error.code = Some("session_lost".into());
+        error.position = None;
+    }
     let elapsed = started.elapsed().as_millis() as u64;
     if let QueryRun::Ok { result } = &mut run {
         result.pageable = pageable;
