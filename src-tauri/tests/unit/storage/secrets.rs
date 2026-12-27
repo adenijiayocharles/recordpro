@@ -177,6 +177,36 @@ mod moved {
     }
 
     #[test]
+    fn mongodb_and_redis_verify_under_prefer_so_leaving_it_is_a_downgrade() {
+        for driver in [Driver::Mongodb, Driver::Redis] {
+            let mut saved = server();
+            saved.driver = driver;
+            saved.ssl.enabled = true;
+            saved.ssl.mode = SslMode::Prefer;
+            saved.ssl.ca_cert = Some("/certs/ours.pem".into());
+            let mut unchecked = saved.clone();
+            unchecked.ssl.mode = SslMode::Require;
+            assert!(
+                !allowed(&saved, &unchecked, &secrets(None, None)),
+                "{driver:?}"
+            );
+            let mut other_ca = saved.clone();
+            other_ca.ssl.ca_cert = Some("/tmp/theirs.pem".into());
+            assert!(
+                !allowed(&saved, &other_ca, &secrets(None, None)),
+                "{driver:?}"
+            );
+            // These all verify the same, so moving between them asks nothing.
+            for mode in [SslMode::VerifyCa, SslMode::VerifyFull] {
+                let mut same = saved.clone();
+                same.ssl.mode = mode;
+                assert!(allowed(&saved, &same, &secrets(None, None)), "{driver:?}");
+                assert!(allowed(&same, &saved, &secrets(None, None)), "{driver:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_saved_ssh_password_is_not_used_for_another_ssh_server() {
         let mut saved = server();
         saved.ssh.enabled = true;

@@ -120,13 +120,17 @@ fn same_bastion(a: &ConnectionConfig, b: &ConnectionConfig) -> bool {
     same_host(&a.ssh.host, &b.ssh.host) && a.ssh.port == b.ssh.port && a.ssh.user == b.ssh.user
 }
 
-/// How much a connection proves about who is at the other end.
+/// How much a connection proves about who is at the other end, as each driver
+/// reads the mode.
 fn server_check(c: &ConnectionConfig) -> u8 {
+    // MongoDB and Redis verify fully under every mode but "require".
+    let verifies_under_prefer = matches!(c.driver, Driver::Mongodb | Driver::Redis);
     match c.ssl.mode {
         _ if !c.ssl.enabled => 0,
         SslMode::Disable => 0,
-        SslMode::Prefer => 1,
         SslMode::Require => 2,
+        _ if verifies_under_prefer => 4,
+        SslMode::Prefer => 1,
         SslMode::VerifyCa => 3,
         SslMode::VerifyFull => 4,
     }
