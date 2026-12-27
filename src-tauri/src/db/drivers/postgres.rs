@@ -319,6 +319,37 @@ pub async fn page(
     known_total: Option<i64>,
     filter: Option<&str>,
 ) -> AppResult<Page> {
+    page_in(pool, false, schema, table, sort, offset, limit, known_total, filter).await
+}
+
+/// `page` in a read-only transaction that is rolled back, so nothing the filter
+/// calls can write, or leave a setting behind on the pooled connection.
+#[allow(clippy::too_many_arguments)]
+pub async fn page_read_only(
+    pool: &PgPool,
+    schema: &str,
+    table: &str,
+    sort: Option<&Sort>,
+    offset: i64,
+    limit: i64,
+    known_total: Option<i64>,
+    filter: Option<&str>,
+) -> AppResult<Page> {
+    page_in(pool, true, schema, table, sort, offset, limit, known_total, filter).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn page_in(
+    pool: &PgPool,
+    read_only: bool,
+    schema: &str,
+    table: &str,
+    sort: Option<&Sort>,
+    offset: i64,
+    limit: i64,
+    known_total: Option<i64>,
+    filter: Option<&str>,
+) -> AppResult<Page> {
     let cols = table_columns(pool, schema, table).await?;
     let tie_break = tie_break(pool, schema, table).await?;
     let order = order_clause(&cols, sort, quote_ident, &tie_break)?;
@@ -328,20 +359,26 @@ pub async fn page(
 
     // A count of every row is the slow part of a big table, so a page turn reuses the
     // count the caller already has. Reload and every write ask for a fresh one.
+    let mut conn = pool.begin_with(if read_only { "BEGIN READ ONLY" } else { "BEGIN" }).await?;
     let total: i64 = match known_total {
         Some(t) if t >= 0 => t,
         _ => sqlx::query(AssertSqlSafe(format!(
             "SELECT count(*) FROM {qualified}{wher}"
         )))
-        .fetch_one(pool)
+        .fetch_one(&mut *conn)
         .await?
         .try_get(0)?,
     };
     let rows = sqlx::raw_sql(AssertSqlSafe(format!(
         "SELECT * FROM {qualified}{wher}{order} LIMIT {limit} OFFSET {offset}"
     )))
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
+    if read_only {
+        conn.rollback().await?;
+    } else {
+        conn.commit().await?;
+    }
     Ok(Page {
         rows: rows.iter().map(row_values).collect(),
         total,

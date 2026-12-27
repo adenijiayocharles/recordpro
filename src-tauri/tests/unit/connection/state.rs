@@ -1307,3 +1307,56 @@ async fn a_commit_that_fails_is_reported_and_leaves_no_transaction_open() {
             .is_some_and(|e| e.contains("FOREIGN KEY"))
     );
 }
+
+#[tokio::test]
+async fn a_table_filter_cannot_switch_off_read_only_on_postgres() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(conn) = live(Driver::Postgres, "PG", "5432", dir.path()).await else {
+        return;
+    };
+    let db = &conn.db;
+    for sql in [
+        "DROP SCHEMA IF EXISTS rp_filter CASCADE",
+        "CREATE SCHEMA rp_filter",
+        "CREATE TABLE rp_filter.t (id int PRIMARY KEY)",
+        "INSERT INTO rp_filter.t VALUES (1)",
+        "CREATE TABLE rp_filter.log (x int)",
+        "CREATE FUNCTION rp_filter.write() RETURNS int LANGUAGE sql AS 'INSERT INTO rp_filter.log VALUES (1) RETURNING x'",
+    ] {
+        ran(db, sql).await;
+    }
+    let mut cfg = conn.config.clone();
+    cfg.advanced.read_only = true;
+    let password = std::env::var("RECORDPRO_TEST_PG_PASSWORD").ok();
+    let safe = open(&cfg, password.as_deref(), None, dir.path()).await.unwrap();
+
+    let unlock = "set_config('default_transaction_read_only', 'off', false) IS NOT NULL";
+    for _ in 0..6 {
+        let _ = safe.page("rp_filter", "t", None, 0, 10, None, Some(unlock)).await;
+        let wrote = safe
+            .page("rp_filter", "t", None, 0, 10, None, Some("rp_filter.write() = 1"))
+            .await;
+        assert!(wrote.is_err(), "a read-only source ran a writing filter");
+    }
+    // Which pooled connection a page gets is not ours to choose, so look at all of them.
+    let Db::Postgres(pool) = &safe.db else { unreachable!() };
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        let mut conn = pool.acquire().await.unwrap();
+        let (setting,): (String,) = sqlx::query_as("SHOW default_transaction_read_only")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(setting, "on", "a filter left a connection writable");
+        held.push(conn);
+    }
+    drop(held);
+    assert_eq!(serde_json::json!(ran(db, "SELECT count(*) FROM rp_filter.log").await), serde_json::json!([["0"]]));
+    // An ordinary filter still works, and a source that may write is unchanged.
+    let page = safe.page("rp_filter", "t", None, 0, 10, None, Some("id = 1")).await.unwrap();
+    assert_eq!((page.total, page.rows.len()), (1, 1));
+    conn.page("rp_filter", "t", None, 0, 10, None, Some("rp_filter.write() = 1"))
+        .await
+        .unwrap();
+    ran(db, "DROP SCHEMA rp_filter CASCADE").await;
+}

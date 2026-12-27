@@ -231,7 +231,6 @@ pub async fn table_page(
         .conns
         .get(&id)
         .await?
-        .db
         .page(
             &schema,
             &table,
