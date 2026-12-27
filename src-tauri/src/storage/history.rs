@@ -52,6 +52,34 @@ fn mentions_secret(sql: &str) -> bool {
         .any(|w| NEEDLES.iter().any(|n| w.contains(n)))
 }
 
+/// Is a password written into a value, as a connection string holds one:
+/// `password=abc` or `scheme://user:abc@host`? A plain read can do that too
+/// (`dblink_connect`). A comparison such as `password = 'x'` is not counted.
+fn carries_secret(sql: &str) -> bool {
+    let text = sql.to_ascii_lowercase();
+    let assigned = ["password", "passwd", "pwd"].iter().any(|key| {
+        text.match_indices(key).any(|(at, _)| {
+            let Some(value) = text[at + key.len()..].trim_start().strip_prefix('=') else {
+                return false;
+            };
+            let value = value.trim_start();
+            // One quote opens an ordinary SQL string; two, or an escaped one,
+            // are a quoted value inside a string.
+            value.starts_with("''") || !(value.is_empty() || value.starts_with(['\'', '"']))
+        })
+    });
+    let in_url = text.match_indices("://").any(|(at, _)| {
+        let authority = text[at + 3..]
+            .split(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '\'' | '"'))
+            .next()
+            .unwrap_or_default();
+        authority
+            .rsplit_once('@')
+            .is_some_and(|(login, _)| login.contains(':'))
+    });
+    assigned || in_url
+}
+
 /// What to keep of a statement and of the error it produced. Anything that is
 /// not provably a plain read and mentions a password or secret (`CREATE USER
 /// ... IDENTIFIED BY`, `ALTER ROLE ... PASSWORD`, `UPDATE users SET password
@@ -62,7 +90,7 @@ fn mentions_secret(sql: &str) -> bool {
 /// also dropped.
 fn kept(sql: &str, message: Option<&str>) -> (String, Option<String>) {
     let plain_read = crate::db::detail::read_only_violation(sql).is_none();
-    if mentions_secret(sql) && !plain_read {
+    if carries_secret(sql) || (mentions_secret(sql) && !plain_read) {
         return (REDACTED.to_string(), message.map(|_| REDACTED.to_string()));
     }
     (
