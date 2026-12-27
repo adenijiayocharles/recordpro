@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use super::binary;
 use super::change::{Planned, check_name, invalid};
+use super::change::Guard;
 use super::detail::{ColumnDetail, TableDetail};
 use super::quote::{literal, q, qualified};
 use crate::connection::config::Driver;
@@ -19,6 +20,35 @@ pub struct Value {
     pub column: String,
     pub value: Option<String>,
     pub kind: Kind,
+}
+
+/// A cell as it was loaded.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct Loaded {
+    pub column: String,
+    pub cell: serde_json::Value,
+}
+
+/// Why an update may not go ahead: someone changed a value it replaces.
+pub fn stale(expected: &[(String, serde_json::Value)], now: &[serde_json::Value]) -> Option<String> {
+    use serde_json::Value as Json;
+    // The window's numbers come back without a trailing `.0`.
+    let same = |a: &Json, b: &Json| match (a.as_f64(), b.as_f64()) {
+        (Some(a), Some(b)) => a == b,
+        _ => a == b,
+    };
+    let changed: Vec<&str> = expected
+        .iter()
+        .zip(now)
+        .filter(|((_, then), now)| !same(then, now))
+        .map(|((column, _), _)| column.as_str())
+        .collect();
+    (!changed.is_empty()).then(|| {
+        format!(
+            "Someone else changed {} since this row was loaded, so nothing was saved over it. Discard this change, reload the table and make it again.",
+            changed.join(", ")
+        )
+    })
 }
 
 /// What `Value::value` holds.
@@ -84,6 +114,9 @@ pub enum RowEdit {
     Update {
         key: Vec<Value>,
         set: Vec<Value>,
+        /// What the changed columns held when the row was loaded.
+        #[serde(default)]
+        expect: Vec<Loaded>,
     },
     /// Columns left out take their defaults.
     Insert {
@@ -103,7 +136,7 @@ pub fn row_count_problem(label: &str, affected: u64) -> Option<String> {
     }
     if affected > 1 {
         return Some(format!(
-            "The statement matched {affected} rows, but only one was expected. Nothing should be changed by it."
+            "The statement matched {affected} rows, but only one was expected."
         ));
     }
     if affected == 0 {
@@ -210,8 +243,9 @@ pub fn plan_edits(
     let qt = qualified(driver, schema, table);
     let mut out = Vec::new();
     for (i, edit) in edits.iter().enumerate() {
+        let mut guard = None;
         let (label, sql) = match edit {
-            RowEdit::Update { key, set } => {
+            RowEdit::Update { key, set, expect } => {
                 let set = assignments(driver, existing, set)?;
                 if set.is_empty() {
                     return invalid(format!("Edit {}: there is nothing to update", i + 1));
@@ -221,6 +255,25 @@ pub fn plan_edits(
                     .iter()
                     .map(|(n, v)| format!("{} = {v}", q(driver, n)))
                     .collect();
+                if !expect.is_empty() {
+                    let columns = expect
+                        .iter()
+                        .map(|l| Ok(q(driver, &column(driver, existing, &l.column)?.name)))
+                        .collect::<AppResult<Vec<_>>>()
+                        .map_err(|e| prefix(i, e))?;
+                    // The servers keep others off the row until this commits.
+                    let lock = match driver {
+                        Driver::Sqlite => "",
+                        _ => " FOR UPDATE",
+                    };
+                    guard = Some(Guard {
+                        sql: format!("SELECT {} FROM {qt} {w}{lock}", columns.join(", ")),
+                        expected: expect
+                            .iter()
+                            .map(|l| (l.column.clone(), l.cell.clone()))
+                            .collect(),
+                    });
+                }
                 ("UPDATE", format!("UPDATE {qt} SET {} {w}", list.join(", ")))
             }
             RowEdit::Insert { values } => {
@@ -251,6 +304,7 @@ pub fn plan_edits(
             label: label.into(),
             change: i,
             no_transaction: false,
+            guard,
             destructive: false,
         });
     }

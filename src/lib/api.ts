@@ -72,6 +72,8 @@ export interface Opened {
 export interface Binary {
   $binary: number;
   $hex?: string;
+  /** Sent in place of `$hex`, to tell whether the bytes have changed. */
+  $check?: string;
 }
 
 /** An infinite number, which JSON cannot hold. */
@@ -365,7 +367,8 @@ export interface Value {
 }
 
 export type RowEdit =
-  | { kind: "update"; key: Value[]; set: Value[] }
+  /** `expect` is what the changed cells held when loaded, so a later change by someone else is not overwritten. */
+  | { kind: "update"; key: Value[]; set: Value[]; expect: { column: string; cell: Cell }[] }
   | { kind: "insert"; values: Value[] }
   | { kind: "delete"; key: Value[] };
 
@@ -514,8 +517,13 @@ export interface ApplyReport {
 
 export function errorMessage(e: unknown): string {
   if (typeof e === "string") return e;
-  if (e instanceof Error) return e.message;
+  if (typeof e === "object" && e !== null && "message" in e && typeof e.message === "string") return e.message;
   return "Something went wrong";
+}
+
+/** The kind of a backend error (`"tunnel"`, `"database"`, …), or nothing for any other failure. */
+export function errorCode(e: unknown): string | undefined {
+  return typeof e === "object" && e !== null && "code" in e && typeof e.code === "string" ? e.code : undefined;
 }
 
 /** Run a write on a data source, after asking first if it is marked Production. */

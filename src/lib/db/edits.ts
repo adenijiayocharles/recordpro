@@ -23,15 +23,17 @@ const sameKey = (e: RowEdit, k: string) => e.kind !== "insert" && keyOf(e.key) =
  * from the edit, and an edit with nothing left disappears. Edits to other rows
  * keep their identity.
  */
-export function editCell(edits: RowEdit[], key: Value[], column: string, original: Value["value"], next: Value["value"]): RowEdit[] {
+export function editCell(edits: RowEdit[], key: Value[], column: string, loaded: Cell, next: Value["value"]): RowEdit[] {
   const k = keyOf(key);
   const at = edits.findIndex((e) => e.kind === "update" && sameKey(e, k));
   const current = at >= 0 ? (edits[at] as Update) : null;
   const others = (current?.set ?? []).filter((v) => v.column !== column);
-  const set = sameValue(next, original) ? others : [...others, { column, value: next }];
+  const set = sameValue(next, cellText(loaded)) ? others : [...others, { column, value: next }];
+  const before = (current?.expect ?? []).filter((v) => v.column !== column);
+  const expect = set.length === others.length ? before : [...before, { column, cell: loaded }];
   const rest = edits.filter((_, i) => i !== at);
   if (set.length === 0) return rest;
-  const updated: Update = { kind: "update", key, set };
+  const updated: Update = { kind: "update", key, set, expect };
   if (at >= 0) return edits.map((e, i) => (i === at ? updated : e));
   return [...rest, updated];
 }

@@ -33,6 +33,10 @@ pub fn run() {
         .setup(|app| {
             let dir = data_dir(app.path().app_data_dir()?);
             std::fs::create_dir_all(&dir)?;
+            storage::crashlog::install(
+                dir.join("crash.log"),
+                app.package_info().version.to_string(),
+            );
             let history = tauri::async_runtime::block_on(storage::history::History::open(
                 &dir.join("history.sqlite"),
             ))?;

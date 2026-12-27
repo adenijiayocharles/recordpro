@@ -3,6 +3,8 @@
 //! that exports, comparisons and row keys work with the real bytes. No SQL
 //! driver returns an object for any other value.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use serde_json::{Value, json};
 
 use crate::connection::config::Driver;
@@ -24,7 +26,10 @@ pub fn hex(bytes: &[u8]) -> String {
 
 pub fn cell(bytes: &[u8], limit: Option<usize>) -> Value {
     if limit.is_some_and(|l| bytes.len() > l) {
-        json!({ "$binary": bytes.len() })
+        // Not the bytes, but enough to tell whether they are still the same.
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        json!({ "$binary": bytes.len(), "$check": format!("{:016X}", hasher.finish()) })
     } else {
         json!({ "$binary": bytes.len(), "$hex": hex(bytes) })
     }

@@ -12,7 +12,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Icon, PATHS } from "@/components/common/Icon";
 import { useSettings } from "@/lib/app/settings";
 import { KINDS, MIN_COLUMN_WIDTH, columnWidth, kindOf, type Kind } from "@/lib/grid/columnKind";
-import type { Cell, ColumnInfo, Driver, Sort } from "@/lib/api";
+import type { Cell, ColumnInfo, Driver, Sort, ColumnDetail } from "@/lib/api";
 
 const ROW_HEIGHTS = { compact: 24, normal: 29, tall: 36 } as const;
 const NUM_WIDTH = 64;
@@ -69,6 +69,7 @@ interface Props {
   driver?: Driver;
   /** The table's quoted name, such as "public"."orders". */
   sqlTable?: string;
+  filled?: Pick<ColumnDetail, "name" | "generated">[];
   /** Add a condition to the table's filter; leave out where there is no filter. */
   onQuickFilter?: (column: ColumnInfo, condition: string) => void;
   /** Foreign key columns: ⌘-click on a value (or the menu item) opens the row it points at. */
@@ -77,7 +78,7 @@ interface Props {
   referencing?: (row: number) => { label: string; run: () => void }[];
 }
 
-export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedColumn, onSelectColumn, resetKey, edit, driver, sqlTable, onQuickFilter, follow, referencing }: Props) {
+export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedColumn, onSelectColumn, resetKey, edit, driver, sqlTable, filled, onQuickFilter, follow, referencing }: Props) {
   const st = useSettings();
   const { nullText } = st;
   const rowH = ROW_HEIGHTS[st.rowHeight];
@@ -365,6 +366,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
         isDeleted,
         driver,
         sqlTable,
+        filled,
         actions: {
           viewJson: () => setJsonView({ row, col: columns[col].name }),
           followRef: follow?.has(columns[col].name) ? { label: follow.label(columns[col].name), run: () => follow.go(row, columns[col].name) } : undefined,

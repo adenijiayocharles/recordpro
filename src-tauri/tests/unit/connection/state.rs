@@ -333,6 +333,7 @@ async fn insert_script(db: &Db, driver: Driver, schema: &str, table: &str) -> St
     })
     .await
     .unwrap();
+    out.push_str(&exporter.end());
     out
 }
 
@@ -556,11 +557,11 @@ async fn a_long_binary_value_is_cut_for_the_window_and_whole_in_an_export() {
     ran(db, "CREATE TABLE a (b BLOB)").await;
     ran(db, "INSERT INTO a VALUES (zeroblob(20000))").await;
     let page = db.page("main", "a", None, 0, 1, None, None).await.unwrap();
-    assert_eq!(page.rows[0][0], serde_json::json!({"$binary": 20000}));
     assert_eq!(
-        ran(db, "SELECT b FROM a").await[0][0],
-        serde_json::json!({"$binary": 20000})
+        crate::db::binary::parts(&page.rows[0][0]),
+        Some((20000, None))
     );
+    assert_eq!(ran(db, "SELECT b FROM a").await[0][0], page.rows[0][0]);
     let script = insert_script(db, Driver::Sqlite, "main", "a").await;
     assert!(script.contains(&format!("X'{}'", "0".repeat(40000))));
 }
@@ -888,6 +889,20 @@ async fn an_exported_postgres_table_with_identity_and_generated_columns_loads_ag
     replay(db, Driver::Postgres, "rp_replay").await;
     let got = ran(db, "SELECT id, n, twice FROM rp_replay.copy").await;
     assert_eq!(serde_json::json!(got), serde_json::json!([["1", "x", "2"]]));
+    // The sequences were moved past the loaded rows, so new rows still get in.
+    ran(db, "INSERT INTO rp_replay.copy (n) VALUES ('y')").await;
+    for sql in [
+        "DROP TABLE rp_replay.a, rp_replay.copy",
+        "CREATE TABLE rp_replay.a (id serial PRIMARY KEY, n text)",
+        "CREATE TABLE rp_replay.copy (LIKE rp_replay.a INCLUDING INDEXES)",
+        "CREATE SEQUENCE rp_replay.copy_id_seq OWNED BY rp_replay.copy.id",
+        "ALTER TABLE rp_replay.copy ALTER id SET DEFAULT nextval('rp_replay.copy_id_seq')",
+        "INSERT INTO rp_replay.a (n) VALUES ('x')",
+    ] {
+        ran(db, sql).await;
+    }
+    replay(db, Driver::Postgres, "rp_replay").await;
+    ran(db, "INSERT INTO rp_replay.copy (n) VALUES ('y')").await;
     ran(db, "DROP SCHEMA rp_replay CASCADE").await;
 }
 
@@ -944,4 +959,351 @@ async fn generated_columns_and_myisam_on_mysql() {
     );
     assert!(report.statements[0].ran);
     ran(db, "DROP DATABASE rp_replay").await;
+}
+
+#[tokio::test]
+async fn a_source_whose_tunnel_died_says_so() {
+    let child = tokio::process::Command::new("true").spawn().unwrap();
+    let conns = Connections::default();
+    let mut conn = memory_conn("t").await;
+    conn._tunnel = Some(crate::connection::tunnel::Tunnel::over(child, 1));
+    conns.insert("t".into(), conn).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let Err(e) = conns.get("t").await else {
+        panic!("the source still looks connected")
+    };
+    assert!(e.to_string().contains("SSH tunnel"), "{e}");
+}
+
+#[tokio::test]
+async fn disconnecting_stops_a_console_and_does_not_wait_for_queries() {
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = conns.get("s").await.unwrap().db.clone();
+    ran(&db, "CREATE TABLE t (x INTEGER)").await;
+    let session = conns.session("s", "c").await.unwrap();
+    let long = "INSERT INTO t WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<6000000) SELECT x FROM c";
+    let console = tokio::spawn(async move { session.lock().await.run_from(long, 0, 1).await });
+    let beside = tokio::spawn({
+        let db = db.clone();
+        let read = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<3000000) SELECT count(*) FROM c";
+        async move { db.run(read, 1).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let asked = std::time::Instant::now();
+    conns.remove("s").await;
+    assert!(
+        asked.elapsed() < Duration::from_millis(500),
+        "waited {:?}",
+        asked.elapsed()
+    );
+    let outcome = soon("the console statement", console).await.unwrap();
+    assert!(
+        matches!(outcome, crate::db::QueryRun::Error { .. }),
+        "it was not stopped"
+    );
+    beside.await.unwrap();
+}
+
+#[tokio::test]
+async fn too_many_rows_without_a_transaction_does_not_claim_nothing_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = &conns.get("s").await.unwrap().db;
+    ran(db, "CREATE TABLE t (x INTEGER)").await;
+    ran(db, "INSERT INTO t VALUES (1), (1)").await;
+    let planned = [crate::db::change::Planned {
+        sql: "UPDATE t SET x = 2".into(),
+        label: "UPDATE".into(),
+        change: 0,
+        no_transaction: false,
+        guard: None,
+        destructive: false,
+    }];
+    let report = db.apply_planned(&planned, false).await.unwrap();
+    let error = report.statements[0].error.clone().unwrap();
+    assert!(
+        error.contains("cannot be undone") && !error.contains("Nothing should"),
+        "{error}"
+    );
+    let report = db.apply_planned(&planned, true).await.unwrap();
+    assert!(
+        !report.statements[0]
+            .error
+            .clone()
+            .unwrap()
+            .contains("cannot be undone")
+    );
+}
+
+// ---- a row someone else changed ----
+
+/// Load the first row of `t`, change it underneath, then save an edit made
+/// from what was loaded. Returns the columns that are wrongly seen as changed.
+async fn edits_are_refused_only_over_changes(
+    db: &Db,
+    driver: Driver,
+    schema: &str,
+    elsewhere: &str,
+) {
+    let detail = db.table_detail(schema, "t").await.unwrap();
+    let load = || async {
+        let page = db.page(schema, "t", None, 0, 1, None, None).await.unwrap();
+        // Through text, as the window does.
+        let row: Vec<serde_json::Value> =
+            serde_json::from_str(&serde_json::to_string(&page.rows[0]).unwrap()).unwrap();
+        row
+    };
+    let apply = |row: Vec<serde_json::Value>| {
+        let detail = detail.clone();
+        async move {
+            let columns: Vec<_> = detail.columns.iter().map(|c| c.name.clone()).collect();
+            let expect: Vec<_> = columns
+                .iter()
+                .zip(&row)
+                .map(|(c, v)| serde_json::json!({"column": c, "cell": v}))
+                .collect();
+            // Every column but the key is set to NULL, so each one is compared.
+            let set: Vec<_> = columns
+                .iter()
+                .skip(1)
+                .map(|c| serde_json::json!({"column": c, "value": null}))
+                .collect();
+            let edit: crate::db::edit::RowEdit = serde_json::from_value(serde_json::json!({
+                "kind": "update", "key": [{"column": "id", "value": "1"}], "set": set, "expect": expect,
+            }))
+            .unwrap();
+            let planned =
+                crate::db::edit::plan_edits(driver, schema, "t", &detail, &[edit]).unwrap();
+            db.apply_planned(&planned, true).await.unwrap()
+        }
+    };
+
+    let loaded = load().await;
+    ran(db, elsewhere).await;
+    let report = apply(loaded).await;
+    let error = report.statements[0].error.clone().unwrap_or_default();
+    assert!(
+        !report.committed && error.contains("changed") && error.contains('n'),
+        "{error}"
+    );
+    assert!(
+        load().await.iter().all(|v| !v.is_null()),
+        "the other change was overwritten"
+    );
+
+    // Values of every type are recognised as the same when nothing changed.
+    let report = apply(load().await).await;
+    assert!(report.committed, "{:?}", report.statements[0].error);
+}
+
+#[tokio::test]
+async fn a_row_changed_elsewhere_is_not_overwritten_on_sqlite() {
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = &conns.get("s").await.unwrap().db;
+    ran(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, n TEXT, r REAL, whole REAL, big INTEGER, b BLOB, inf REAL)").await;
+    ran(
+        db,
+        "INSERT INTO t VALUES (1, 'a', 1.1, 2.0, 9007199254740993, x'00FF', 9e999)",
+    )
+    .await;
+    edits_are_refused_only_over_changes(db, Driver::Sqlite, "main", "UPDATE t SET n = 'theirs'")
+        .await;
+}
+
+#[tokio::test]
+async fn a_row_changed_elsewhere_is_not_overwritten_on_postgres() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(conn) = live(Driver::Postgres, "PG", "5432", dir.path()).await else {
+        return;
+    };
+    let db = &conn.db;
+    for sql in [
+        "DROP SCHEMA IF EXISTS rp_stale CASCADE",
+        "CREATE SCHEMA rp_stale",
+        "CREATE TABLE rp_stale.t (id int PRIMARY KEY, n text, r real, at timestamptz, j json, y bytea, ok boolean, d numeric(8,3), a int[])",
+        "INSERT INTO rp_stale.t VALUES (1, 'a', 1.1, '2026-01-02 03:04:05.6+01', '{\"b\": 1}', '\\x00ff', true, 1.5, '{1,2}')",
+    ] {
+        ran(db, sql).await;
+    }
+    edits_are_refused_only_over_changes(
+        db,
+        Driver::Postgres,
+        "rp_stale",
+        "UPDATE rp_stale.t SET n = 'theirs'",
+    )
+    .await;
+    ran(db, "DROP SCHEMA rp_stale CASCADE").await;
+}
+
+#[tokio::test]
+async fn a_row_changed_elsewhere_is_not_overwritten_on_mysql() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(conn) = live(Driver::Mysql, "MYSQL", "3306", dir.path()).await else {
+        return;
+    };
+    let db = &conn.db;
+    for sql in [
+        "DROP DATABASE IF EXISTS rp_stale",
+        "CREATE DATABASE rp_stale",
+        "CREATE TABLE rp_stale.t (id int PRIMARY KEY, n text, r float, at datetime(3), j json, y varbinary(4), d decimal(8,3), bit1 bit(1))",
+        "INSERT INTO rp_stale.t VALUES (1, 'a', 1.1, '2026-01-02 03:04:05.6', '{\"b\": 1}', x'00ff', 1.5, b'1')",
+    ] {
+        ran(db, sql).await;
+    }
+    edits_are_refused_only_over_changes(
+        db,
+        Driver::Mysql,
+        "rp_stale",
+        "UPDATE rp_stale.t SET n = 'theirs'",
+    )
+    .await;
+    ran(db, "DROP DATABASE rp_stale").await;
+}
+
+#[tokio::test]
+async fn a_dead_tunnel_closes_the_pool_so_nothing_reconnects() {
+    let child = tokio::process::Command::new("sleep")
+        .arg("30")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = child.id().unwrap().to_string();
+    let tunnel = crate::connection::tunnel::Tunnel::over(child, 1);
+    let db = memory_conn("t").await.db.clone();
+    close_when_tunnel_dies(&tunnel, db.clone());
+    let Db::Sqlite(pool) = &db else {
+        panic!("sqlite")
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!pool.is_closed());
+    std::process::Command::new("kill")
+        .arg(&pid)
+        .status()
+        .unwrap();
+    for _ in 0..40 {
+        if pool.is_closed() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the pool can still open connections");
+}
+
+#[tokio::test]
+async fn without_one_transaction_the_check_and_the_update_still_share_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(conn) = live(Driver::Postgres, "PG", "5432", dir.path()).await else {
+        return;
+    };
+    let db = &conn.db;
+    for sql in [
+        "DROP SCHEMA IF EXISTS rp_guard CASCADE",
+        "CREATE SCHEMA rp_guard",
+        "CREATE TABLE rp_guard.t (id int PRIMARY KEY, n text)",
+        "INSERT INTO rp_guard.t VALUES (1, 'a')",
+        // Before the update touches anything, the row must still be locked by
+        // this transaction, which is what a check in it leaves behind.
+        "CREATE FUNCTION rp_guard.locked() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         IF (SELECT xmax::text::bigint FROM rp_guard.t WHERE id = 1) <> pg_catalog.txid_current() % 4294967296 THEN RAISE EXCEPTION 'the lock was let go'; END IF; \
+         RETURN NULL; END $$",
+        "CREATE TRIGGER locked BEFORE UPDATE ON rp_guard.t FOR EACH STATEMENT EXECUTE FUNCTION rp_guard.locked()",
+    ] {
+        ran(db, sql).await;
+    }
+    let edit: crate::db::edit::RowEdit = serde_json::from_value(serde_json::json!({
+        "kind": "update", "key": [{"column": "id", "value": "1"}], "set": [{"column": "n", "value": "b"}],
+        "expect": [{"column": "n", "cell": "a"}],
+    }))
+    .unwrap();
+    let detail = db.table_detail("rp_guard", "t").await.unwrap();
+    let planned =
+        crate::db::edit::plan_edits(Driver::Postgres, "rp_guard", "t", &detail, &[edit]).unwrap();
+    let report = db.apply_planned(&planned, false).await.unwrap();
+    assert!(report.committed, "{:?}", report.statements[0].error);
+    assert_eq!(
+        serde_json::json!(ran(db, "SELECT n FROM rp_guard.t").await),
+        serde_json::json!([["b"]])
+    );
+    ran(db, "DROP SCHEMA rp_guard CASCADE").await;
+}
+
+#[tokio::test]
+async fn a_long_binary_value_changed_elsewhere_is_noticed() {
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = &conns.get("s").await.unwrap().db;
+    ran(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, b BLOB)").await;
+    ran(db, "INSERT INTO t VALUES (1, zeroblob(20000))").await;
+    let load = db
+        .page("main", "t", None, 0, 1, None, None)
+        .await
+        .unwrap()
+        .rows
+        .remove(0);
+    let detail = db.table_detail("main", "t").await.unwrap();
+    let edit: crate::db::edit::RowEdit = serde_json::from_value(serde_json::json!({
+        "kind": "update", "key": [{"column": "id", "value": "1"}], "set": [{"column": "b", "value": null}],
+        "expect": [{"column": "b", "cell": load[1]}],
+    }))
+    .unwrap();
+    let planned =
+        crate::db::edit::plan_edits(Driver::Sqlite, "main", "t", &detail, &[edit]).unwrap();
+    // Another value of the same length.
+    ran(
+        db,
+        "UPDATE t SET b = CAST(replace(hex(zeroblob(10000)), '0', 'x') AS BLOB)",
+    )
+    .await;
+    assert_eq!(
+        serde_json::json!(ran(db, "SELECT length(b) FROM t").await),
+        serde_json::json!([[20000]])
+    );
+    assert!(
+        !db.apply_planned(&planned, true).await.unwrap().committed,
+        "it overwrote the other value"
+    );
+    ran(db, "UPDATE t SET b = zeroblob(20000)").await;
+    assert!(db.apply_planned(&planned, true).await.unwrap().committed);
+}
+
+#[tokio::test]
+async fn a_commit_that_fails_is_reported_and_leaves_no_transaction_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let conns = sqlite_file(dir.path()).await;
+    let db = &conns.get("s").await.unwrap().db;
+    ran(db, "CREATE TABLE p (id INTEGER PRIMARY KEY)").await;
+    ran(db, "CREATE TABLE c (id INTEGER PRIMARY KEY, p INTEGER REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED)").await;
+    ran(db, "INSERT INTO p VALUES (1)").await;
+    ran(db, "INSERT INTO c VALUES (1, 1)").await;
+    let detail = db.table_detail("main", "c").await.unwrap();
+    let edit: crate::db::edit::RowEdit = serde_json::from_value(serde_json::json!({
+        "kind": "update", "key": [{"column": "id", "value": "1"}], "set": [{"column": "p", "value": "9"}],
+        "expect": [{"column": "p", "cell": 1}],
+    }))
+    .unwrap();
+    let planned =
+        crate::db::edit::plan_edits(Driver::Sqlite, "main", "c", &detail, &[edit]).unwrap();
+    for one_tx in [true, false] {
+        let report = db
+            .apply_planned(&planned, one_tx)
+            .await
+            .expect("a report, not a bare error");
+        assert!(!report.committed, "one_tx {one_tx}");
+        let error = report.statements[0].error.clone().unwrap_or_default();
+        assert!(error.contains("FOREIGN KEY"), "{error}");
+        assert_eq!(
+            serde_json::json!(ran(db, "SELECT p FROM c").await),
+            serde_json::json!([[1]])
+        );
+    }
+    // Nothing is left open on the pool's connections.
+    let report = db.apply_planned(&planned, true).await.unwrap();
+    assert!(
+        report.statements[0]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("FOREIGN KEY"))
+    );
 }

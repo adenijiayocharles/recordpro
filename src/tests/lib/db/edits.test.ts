@@ -17,7 +17,7 @@ describe("row edits", () => {
   it("edits a cell, merges further edits to the row, and drops edits that restore the original", () => {
     let e: RowEdit[] = [];
     e = editCell(e, key("1"), "name", "Ann", "Anna");
-    expect(e).toEqual([{ kind: "update", key: key("1"), set: [{ column: "name", value: "Anna" }] }]);
+    expect(e).toEqual([{ kind: "update", key: key("1"), set: [{ column: "name", value: "Anna" }], expect: [{ column: "name", cell: "Ann" }] }]);
     e = editCell(e, key("1"), "plan", "free", null);
     expect((e[0] as { set: Value[] }).set.map((v) => v.column)).toEqual(["name", "plan"]);
     e = editCell(e, key("1"), "name", "Ann", "Ann");
@@ -60,6 +60,17 @@ describe("row edits", () => {
     expect(cellText(null)).toBeNull();
     expect(cellText(5)).toBe("5");
     expect(cellText(true)).toBe("true");
+  });
+});
+
+describe("what an update replaces", () => {
+  it("records each changed cell as it was loaded, and forgets it with the change", () => {
+    let e = editCell([], key("1"), "n", 5, "6");
+    e = editCell(e, key("1"), "b", { $binary: 1, $hex: "00" }, null);
+    expect((e[0] as { expect: unknown }).expect).toEqual([{ column: "n", cell: 5 }, { column: "b", cell: { $binary: 1, $hex: "00" } }]);
+    // Typing the loaded value back drops the change.
+    e = editCell(e, key("1"), "n", 5, "5");
+    expect((e[0] as { expect: unknown }).expect).toEqual([{ column: "b", cell: { $binary: 1, $hex: "00" } }]);
   });
 });
 

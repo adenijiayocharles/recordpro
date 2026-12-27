@@ -377,7 +377,18 @@ fn destructive_statement(driver: Driver, tokens: &[Token]) -> Option<&'static st
         Some("DO") if driver == Driver::Postgres => {
             return Some("A DO block runs code that can change or remove data.");
         }
+        Some("ALTER") if drops_data(tokens) => {
+            return Some("This DROP removes a column or partition and the data in it for good.");
+        }
         _ => {}
+    }
+    let is = |t: &Token, w: &str| matches!(t, Token::Word(x) if x == w);
+    if tokens.iter().any(|t| is(t, "MERGE"))
+        && tokens
+            .windows(2)
+            .any(|p| is(&p[0], "THEN") && is(&p[1], "DELETE"))
+    {
+        return Some("This MERGE deletes rows.");
     }
     for (i, token) in tokens.iter().enumerate() {
         let Token::Word(verb) = token else { continue };
@@ -400,15 +411,71 @@ fn destructive_statement(driver: Driver, tokens: &[Token]) -> Option<&'static st
     None
 }
 
+/// Whether an `ALTER TABLE` drops something that holds data. What else `DROP`
+/// can name in one (a constraint, an index, a default) loses none.
+fn drops_data(tokens: &[Token]) -> bool {
+    const KEEPS_DATA: &[&str] = &[
+        "CONSTRAINT",
+        "INDEX",
+        "KEY",
+        "PRIMARY",
+        "FOREIGN",
+        "CHECK",
+        "DEFAULT",
+        "NOT",
+        "IDENTITY",
+        "EXPRESSION",
+    ];
+    matches!(tokens.get(1), Some(Token::Word(w)) if w == "TABLE")
+        && tokens.windows(2).any(|p| {
+            matches!(&p[0], Token::Word(w) if w == "DROP")
+                && !matches!(&p[1], Token::Word(w) if KEEPS_DATA.contains(&w.as_str()))
+        })
+}
+
+/// Whether a condition is one of the usual ways of saying "every row".
+fn always_true(tokens: &[Token]) -> bool {
+    let mut depth = 0usize;
+    let end = tokens
+        .iter()
+        .position(|t| match t {
+            Token::Open => {
+                depth += 1;
+                false
+            }
+            Token::Close if depth == 0 => true,
+            Token::Close => {
+                depth -= 1;
+                false
+            }
+            Token::Word(w) => depth == 0 && ["RETURNING", "ORDER", "LIMIT"].contains(&w.as_str()),
+            _ => false,
+        })
+        .unwrap_or(tokens.len());
+    let mut condition = &tokens[..end];
+    while let [Token::Open, inside @ .., Token::Close] = condition {
+        condition = inside;
+    }
+    match condition {
+        [Token::Word(w)] => w == "TRUE" || w == "1",
+        [Token::Word(a), Token::Other, Token::Word(b)] => {
+            a == b && a.chars().all(|c| c.is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
 /// Whether a WHERE follows at the same depth of brackets, before they close.
 fn has_own_where(tokens: &[Token]) -> bool {
     let mut depth = 0usize;
-    for t in tokens {
+    for (i, t) in tokens.iter().enumerate() {
         match t {
             Token::Open => depth += 1,
             Token::Close if depth == 0 => return false,
             Token::Close => depth -= 1,
-            Token::Word(w) if depth == 0 && w == "WHERE" => return true,
+            Token::Word(w) if depth == 0 && w == "WHERE" => {
+                return !always_true(&tokens[i + 1..]);
+            }
             _ => {}
         }
     }

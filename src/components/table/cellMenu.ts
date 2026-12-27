@@ -1,4 +1,4 @@
-import type { Cell, ColumnInfo, Driver } from "@/lib/api";
+import type { Cell, ColumnDetail, ColumnInfo, Driver } from "@/lib/api";
 import type { MenuItem } from "@/components/common/ContextMenu";
 import { isBinary, plainText } from "@/lib/grid/binary";
 import { copyText } from "@/lib/app/clipboard";
@@ -30,6 +30,8 @@ export interface CellMenuContext {
   driver?: Driver;
   /** The table's quoted name, for Copy as SQL. Unknown for a query result. */
   sqlTable?: string;
+  /** The table's columns, to know which ones the database fills in. */
+  filled?: Pick<ColumnDetail, "name" | "generated">[];
   actions: {
     viewJson: () => void;
     /** Open the row this cell's foreign key points at; absent for a column that is not one. */
@@ -185,7 +187,7 @@ export function buildCellMenu(ctx: CellMenuContext): MenuItem[] {
   ];
   if (ctx.sqlTable && ctx.driver) {
     const { driver, sqlTable } = ctx;
-    copies.push({ label: many ? `Copy ${rows.length} rows as SQL` : "Copy row as SQL", onSelect: copy(toInsertSql(driver, sqlTable, rowsBlock(ctx, rows))) });
+    copies.push({ label: many ? `Copy ${rows.length} rows as SQL` : "Copy row as SQL", onSelect: copy(toInsertSql(driver, sqlTable, rowsBlock(ctx, rows), ctx.filled)) });
   }
   if (ctx.driver) {
     const { driver } = ctx;
