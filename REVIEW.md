@@ -1,5 +1,7 @@
 # RecordPro review: stage 1 (no code changed)
 
+> **Historical.** This describes the code as it was on 2026-12-17. Much of what it lists has since been built or fixed; check the code before relying on any of it.
+
 Reviewed `development` at `d410980`, 2026-12-17. The build plan in this repo is `doc.md` (the request named `RecordPro-build-plan.md`, which does not exist).
 
 ## How this was done, and what it does not cover

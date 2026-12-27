@@ -39,7 +39,7 @@ fn sorts_rows_into_identical_changed_and_one_sided() {
     assert_eq!(changed.kind, DiffKind::Changed);
     assert_eq!(changed.differs, [false, false, true, true]);
     assert_eq!(d.rows[1].kind, DiffKind::OnlyLeft);
-    assert_eq!(d.rows[1].key, [Some("3".to_string())]);
+    assert_eq!(d.rows[1].key, [Some(Datum::Text("3".into()))]);
     assert_eq!(d.rows[2].kind, DiffKind::OnlyRight);
 }
 
@@ -140,7 +140,7 @@ fn composite_keys_match_on_every_part() {
     assert_eq!(d.rows.len(), 1);
     assert_eq!(
         d.rows[0].key,
-        [Some("1".to_string()), Some("1".to_string())]
+        [Some(Datum::Text("1".into())), Some(Datum::Text("1".into()))]
     );
 }
 

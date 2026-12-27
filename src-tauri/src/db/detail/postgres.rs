@@ -17,12 +17,12 @@ use crate::error::{AppError, AppResult};
 /// the dialog adds `[]` itself.
 pub async fn custom_types(pool: &PgPool) -> AppResult<Vec<String>> {
     let rows = sqlx::query(
-        "SELECT CASE WHEN n.nspname = 'public' THEN t.typname::text ELSE n.nspname || '.' || t.typname END \
+        "SELECT CASE WHEN n.nspname = 'public' THEN t.typname::text ELSE n.nspname::text || '.' || t.typname::text END \
          FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace \
          WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') \
-           AND n.nspname NOT LIKE 'pg\\_temp\\_%' AND n.nspname NOT LIKE 'pg\\_toast\\_temp\\_%' \
+           AND n.nspname::text NOT LIKE 'pg\\_temp\\_%' AND n.nspname::text NOT LIKE 'pg\\_toast\\_temp\\_%' \
            AND t.typtype IN ('b', 'd', 'e') AND t.typcategory <> 'A' \
-           AND t.typname ~ '^[a-z_][a-z0-9_]*$' AND n.nspname ~ '^[a-z_][a-z0-9_]*$' \
+           AND t.typname::text ~ '^[a-z_][a-z0-9_]*$' AND n.nspname::text ~ '^[a-z_][a-z0-9_]*$' \
          ORDER BY 1 LIMIT 500",
     )
     .fetch_all(pool)
@@ -166,10 +166,10 @@ fn action(code: &str) -> String {
 }
 
 const FK_SELECT: &str = "SELECT con.conname::text, ns.nspname::text, cl.relname::text, \
-    (SELECT array_agg(att.attname::text ORDER BY k.ord) FROM unnest(con.conkey) WITH ORDINALITY k(attnum, ord) \
+    (SELECT pg_catalog.array_agg(att.attname::text ORDER BY k.ord) FROM pg_catalog.unnest(con.conkey) WITH ORDINALITY k(attnum, ord) \
        JOIN pg_attribute att ON att.attrelid = con.conrelid AND att.attnum = k.attnum), \
     rns.nspname::text, rcl.relname::text, \
-    (SELECT array_agg(att.attname::text ORDER BY k.ord) FROM unnest(con.confkey) WITH ORDINALITY k(attnum, ord) \
+    (SELECT pg_catalog.array_agg(att.attname::text ORDER BY k.ord) FROM pg_catalog.unnest(con.confkey) WITH ORDINALITY k(attnum, ord) \
        JOIN pg_attribute att ON att.attrelid = con.confrelid AND att.attnum = k.attnum), \
     con.confdeltype::text, con.confupdtype::text \
     FROM pg_constraint con \
@@ -195,8 +195,8 @@ pub async fn table_detail(pool: &PgPool, schema: &str, table: &str) -> AppResult
     let rel = find(pool, schema, table).await?;
 
     let cols = sqlx::query(
-        "SELECT a.attname::text, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_get_expr(d.adbin, d.adrelid), \
-                a.attidentity::text, a.attgenerated::text, col_description(a.attrelid, a.attnum) \
+        "SELECT a.attname::text, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_catalog.pg_get_expr(d.adbin, d.adrelid), \
+                a.attidentity::text, a.attgenerated::text, pg_catalog.col_description(a.attrelid, a.attnum) \
          FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
          WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum",
     )
@@ -205,8 +205,8 @@ pub async fn table_detail(pool: &PgPool, schema: &str, table: &str) -> AppResult
     .await?;
 
     let idx_rows = sqlx::query(
-        "SELECT ic.relname::text, i.indisunique, i.indisprimary, am.amname::text, pg_relation_size(ic.oid)::bigint, \
-                (SELECT array_agg(pg_get_indexdef(i.indexrelid, k, true) ORDER BY k) FROM generate_series(1, i.indnkeyatts::int) k) \
+        "SELECT ic.relname::text, i.indisunique, i.indisprimary, am.amname::text, pg_catalog.pg_relation_size(ic.oid)::bigint, \
+                (SELECT pg_catalog.array_agg(pg_catalog.pg_get_indexdef(i.indexrelid, k, true) ORDER BY k) FROM pg_catalog.generate_series(1, i.indnkeyatts::int) k) \
          FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_am am ON am.oid = ic.relam \
          WHERE i.indrelid = $1 ORDER BY ic.relname",
     )
@@ -245,8 +245,8 @@ pub async fn table_detail(pool: &PgPool, schema: &str, table: &str) -> AppResult
     .collect::<AppResult<_>>()?;
 
     let check_rows = sqlx::query(
-        "SELECT con.conname::text, pg_get_constraintdef(con.oid, true), \
-                (SELECT array_agg(att.attname::text) FROM unnest(con.conkey) k(attnum) \
+        "SELECT con.conname::text, pg_catalog.pg_get_constraintdef(con.oid, true), \
+                (SELECT pg_catalog.array_agg(att.attname::text) FROM pg_catalog.unnest(con.conkey) k(attnum) \
                    JOIN pg_attribute att ON att.attrelid = con.conrelid AND att.attnum = k.attnum) \
          FROM pg_constraint con WHERE con.conrelid = $1 AND con.contype = 'c' ORDER BY con.conname",
     )
@@ -302,7 +302,7 @@ pub async fn table_detail(pool: &PgPool, schema: &str, table: &str) -> AppResult
             },
             generated: match (identity.as_str(), generated.as_str()) {
                 ("a" | "d", _) => Some("identity".into()),
-                (_, "s") => Some("generated".into()),
+                (_, "s" | "v") => Some("generated".into()),
                 _ => None,
             },
             keys,
@@ -312,8 +312,8 @@ pub async fn table_detail(pool: &PgPool, schema: &str, table: &str) -> AppResult
     }
 
     let st = sqlx::query(
-        "SELECT c.reltuples::bigint, pg_total_relation_size(c.oid)::bigint, pg_get_userbyid(c.relowner)::text, obj_description(c.oid, 'pg_class'), \
-                (SELECT to_char(greatest(s.last_analyze, s.last_autoanalyze) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
+        "SELECT c.reltuples::bigint, pg_catalog.pg_total_relation_size(c.oid)::bigint, pg_catalog.pg_get_userbyid(c.relowner)::text, pg_catalog.obj_description(c.oid, 'pg_class'), \
+                (SELECT pg_catalog.to_char(greatest(s.last_analyze, s.last_autoanalyze) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
                    FROM pg_stat_all_tables s WHERE s.relid = c.oid) \
          FROM pg_class c WHERE c.oid = $1",
     )
@@ -355,13 +355,68 @@ pub async fn table_ddl(
     options: DdlOptions,
 ) -> AppResult<String> {
     let parts = table_ddl_parts(pool, schema, table, options).await?;
-    Ok([parts.create, parts.foreign_keys, parts.rest].concat())
+    Ok([parts.create, parts.indexes, parts.foreign_keys, parts.rest].concat())
+}
+
+/// The options of an identity column's sequence that are not what it would get
+/// anyway, as ` (…)`.
+async fn identity_options(pool: &PgPool, table: sqlx::postgres::types::Oid, column: &str) -> AppResult<String> {
+    // Only columns are selected and the text is made here, so nothing is called
+    // that could be planted on the search path.
+    let row = sqlx::query(
+        "SELECT s.seqincrement, s.seqmin, s.seqmax, s.seqstart, s.seqcache, s.seqcycle, a.atttypid::int8 \
+         FROM pg_catalog.pg_attribute a \
+         JOIN pg_catalog.pg_depend d ON d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid AND d.refobjid = a.attrelid \
+             AND d.refobjsubid = a.attnum AND d.deptype = 'i' \
+         JOIN pg_catalog.pg_sequence s ON s.seqrelid = d.objid \
+         WHERE a.attrelid = $1 AND a.attname = $2",
+    )
+    .bind(table)
+    .bind(column)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(String::new());
+    };
+    let (increment, min, max, start): (i64, i64, i64, i64) =
+        (row.try_get(0)?, row.try_get(1)?, row.try_get(2)?, row.try_get(3)?);
+    let (cache, cycle, type_oid): (i64, bool, i64) = (row.try_get(4)?, row.try_get(5)?, row.try_get(6)?);
+    // int2, else int4, else int8.
+    let (low, high) = match type_oid {
+        21 => (i64::from(i16::MIN), i64::from(i16::MAX)),
+        23 => (i64::from(i32::MIN), i64::from(i32::MAX)),
+        _ => (i64::MIN, i64::MAX),
+    };
+    let up = increment > 0;
+    let mut options = Vec::new();
+    if increment != 1 {
+        options.push(format!("INCREMENT BY {increment}"));
+    }
+    if min != if up { 1 } else { low } {
+        options.push(format!("MINVALUE {min}"));
+    }
+    if max != if up { high } else { -1 } {
+        options.push(format!("MAXVALUE {max}"));
+    }
+    if start != if up { min } else { max } {
+        options.push(format!("START WITH {start}"));
+    }
+    if cache != 1 {
+        options.push(format!("CACHE {cache}"));
+    }
+    if cycle {
+        options.push("CYCLE".into());
+    }
+    let options = options.join(" ");
+    Ok(if options.is_empty() { options } else { format!(" ({options})") })
 }
 
 /// A table's DDL in pieces, so a whole schema can put every foreign key after every table.
 pub struct DdlParts {
-    /// The table or view, and its indexes.
+    /// The table or view.
     pub create: String,
+    /// A table's indexes that no constraint made.
+    pub indexes: String,
     /// Only with `fk_last`.
     pub foreign_keys: String,
     /// Comments and grants.
@@ -382,7 +437,7 @@ pub async fn table_ddl_parts(
     };
 
     if rel.kind == TableKind::View {
-        let def: String = sqlx::query("SELECT pg_get_viewdef($1, true)")
+        let def: String = sqlx::query("SELECT pg_catalog.pg_get_viewdef($1, true)")
             .bind(rel.oid)
             .fetch_one(pool)
             .await?
@@ -392,8 +447,22 @@ pub async fn table_ddl_parts(
         } else {
             "VIEW"
         };
+        let unfilled = if options.no_data && rel.relkind == "m" {
+            "\nWITH NO DATA"
+        } else {
+            ""
+        };
+        // `pg_get_viewdef` leaves these out, and they decide who may see what.
+        // Joined here: a function called from SQL is looked up along the
+        // search path, where one may have been planted.
+        let reloptions: Option<Vec<String>> = sqlx::query("SELECT reloptions FROM pg_catalog.pg_class WHERE oid = $1")
+            .bind(rel.oid)
+            .fetch_one(pool)
+            .await?
+            .try_get(0)?;
+        let with = reloptions.map_or_else(String::new, |o| format!(" WITH ({})", o.join(", ")));
         let mut out = format!(
-            "CREATE {what} {name} AS\n{};\n",
+            "CREATE {what} {name}{with} AS\n{}{unfilled};\n",
             def.trim().trim_end_matches(';')
         );
         if options.comments {
@@ -404,6 +473,7 @@ pub async fn table_ddl_parts(
         }
         return Ok(DdlParts {
             create: out,
+            indexes: String::new(),
             foreign_keys: String::new(),
             rest: String::new(),
         });
@@ -412,7 +482,11 @@ pub async fn table_ddl_parts(
     let detail = table_detail(pool, schema, table).await?;
     let mut lines: Vec<String> = Vec::new();
     for c in &detail.columns {
-        let (data_type, default) = serial_form(&c.data_type, &c.default);
+        let (data_type, default) = if options.keep_sequences {
+            (c.data_type.clone(), c.default.clone())
+        } else {
+            serial_form(&c.data_type, &c.default)
+        };
         let mut l = format!("    {} {}", qi(&c.name), data_type);
         match c.generated.as_deref() {
             Some("identity") => {
@@ -427,22 +501,23 @@ pub async fn table_ddl_parts(
                 } else {
                     " GENERATED BY DEFAULT AS IDENTITY"
                 });
+                l.push_str(&identity_options(pool, rel.oid, &c.name).await?);
             }
             Some(_) => {
-                let expr: Option<String> = sqlx::query(
-                    "SELECT pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum \
+                let row = sqlx::query(
+                    "SELECT pg_catalog.pg_get_expr(d.adbin, d.adrelid), a.attgenerated::text FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum \
                      WHERE d.adrelid = $1 AND a.attname = $2",
                 )
                 .bind(rel.oid)
                 .bind(&c.name)
                 .fetch_optional(pool)
-                .await?
-                .map(|r| r.try_get(0))
-                .transpose()?;
-                l.push_str(&format!(
-                    " GENERATED ALWAYS AS ({}) STORED",
-                    expr.unwrap_or_default()
-                ));
+                .await?;
+                let (expr, stored): (String, String) = match row {
+                    Some(r) => (r.try_get(0)?, r.try_get(1)?),
+                    None => Default::default(),
+                };
+                let kind = if stored == "v" { "VIRTUAL" } else { "STORED" };
+                l.push_str(&format!(" GENERATED ALWAYS AS ({expr}) {kind}"));
             }
             None => {}
         }
@@ -456,7 +531,7 @@ pub async fn table_ddl_parts(
     }
     // Primary key, unique, foreign key, then check: the order pg_dump uses.
     let cons = sqlx::query(
-        "SELECT conname::text, pg_get_constraintdef(oid, true), contype::text FROM pg_constraint WHERE conrelid = $1 AND contype IN ('p', 'u', 'f', 'c') \
+        "SELECT conname::text, pg_catalog.pg_get_constraintdef(oid, true), contype::text FROM pg_constraint WHERE conrelid = $1 AND contype IN ('p', 'u', 'f', 'c', 'x') \
          ORDER BY CASE contype WHEN 'p' THEN 1 WHEN 'u' THEN 2 WHEN 'f' THEN 3 ELSE 4 END, conname",
     )
     .bind(rel.oid)
@@ -473,11 +548,12 @@ pub async fn table_ddl_parts(
             lines.push(format!("    CONSTRAINT {} {def}", qi(&n)));
         }
     }
-    let mut out = format!("CREATE TABLE {name} (\n{}\n);\n", lines.join(",\n"));
+    let out = format!("CREATE TABLE {name} (\n{}\n);\n", lines.join(",\n"));
 
+    let mut indexes = String::new();
     if options.indexes {
         let rows = sqlx::query(
-            "SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid \
+            "SELECT pg_catalog.pg_get_indexdef(i.indexrelid) FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid \
              WHERE i.indrelid = $1 AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid AND c.conrelid = i.indrelid) \
              ORDER BY ic.relname",
         )
@@ -485,7 +561,7 @@ pub async fn table_ddl_parts(
         .fetch_all(pool)
         .await?;
         if !rows.is_empty() {
-            out.push('\n');
+            indexes.push('\n');
         }
         for r in rows {
             let mut def: String = r.try_get(0)?;
@@ -496,8 +572,8 @@ pub async fn table_ddl_parts(
                     1,
                 );
             }
-            out.push_str(&def);
-            out.push_str(";\n");
+            indexes.push_str(&def);
+            indexes.push_str(";\n");
         }
     }
     let mut foreign_keys = String::new();
@@ -519,6 +595,7 @@ pub async fn table_ddl_parts(
     }
     Ok(DdlParts {
         create: out,
+        indexes,
         foreign_keys,
         rest,
     })
@@ -527,7 +604,7 @@ pub async fn table_ddl_parts(
 /// The owner and the privileges other roles hold. What the owner holds on its own object is implied, so it is not
 /// repeated, and column-level privileges are not read.
 async fn access(pool: &PgPool, rel: &Rel, name: &str, out: &mut String) -> AppResult<()> {
-    let owner: String = sqlx::query("SELECT pg_get_userbyid(relowner)::text FROM pg_class WHERE oid = $1")
+    let owner: String = sqlx::query("SELECT pg_catalog.pg_get_userbyid(relowner)::text FROM pg_class WHERE oid = $1")
         .bind(rel.oid)
         .fetch_one(pool)
         .await?
@@ -538,8 +615,8 @@ async fn access(pool: &PgPool, rel: &Rel, name: &str, out: &mut String) -> AppRe
         _ => "TABLE",
     };
     let rows = sqlx::query(
-        "SELECT CASE WHEN a.grantee = 0 THEN NULL ELSE pg_get_userbyid(a.grantee)::text END, a.privilege_type::text, a.is_grantable \
-         FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a WHERE c.oid = $1 AND a.grantee <> c.relowner",
+        "SELECT CASE WHEN a.grantee = 0::pg_catalog.oid THEN NULL ELSE pg_catalog.pg_get_userbyid(a.grantee)::text END, a.privilege_type::text, a.is_grantable \
+         FROM pg_class c CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a WHERE c.oid = $1 AND a.grantee <> c.relowner",
     )
     .bind(rel.oid)
     .fetch_all(pool)
@@ -581,14 +658,14 @@ fn literal(s: &str) -> String {
 }
 
 async fn comments(pool: &PgPool, rel: &Rel, name: &str, out: &mut String) -> AppResult<()> {
-    let table_comment: Option<String> = sqlx::query("SELECT obj_description($1, 'pg_class')")
+    let table_comment: Option<String> = sqlx::query("SELECT pg_catalog.obj_description($1, 'pg_class')")
         .bind(rel.oid)
         .fetch_one(pool)
         .await?
         .try_get(0)?;
     let cols = sqlx::query(
-        "SELECT attname::text, col_description(attrelid, attnum) FROM pg_attribute WHERE attrelid = $1 AND attnum > 0 AND NOT attisdropped \
-         AND col_description(attrelid, attnum) IS NOT NULL ORDER BY attnum",
+        "SELECT attname::text, pg_catalog.col_description(attrelid, attnum) FROM pg_attribute WHERE attrelid = $1 AND attnum > 0 AND NOT attisdropped \
+         AND pg_catalog.col_description(attrelid, attnum) IS NOT NULL ORDER BY attnum",
     )
     .bind(rel.oid)
     .fetch_all(pool)
@@ -600,10 +677,10 @@ async fn comments(pool: &PgPool, rel: &Rel, name: &str, out: &mut String) -> App
     if let Some(c) = table_comment {
         out.push_str(&format!(
             "COMMENT ON {} {name} IS {};\n",
-            if rel.kind == TableKind::View {
-                "VIEW"
-            } else {
-                "TABLE"
+            match rel.relkind.as_str() {
+                "m" => "MATERIALIZED VIEW",
+                "v" => "VIEW",
+                _ => "TABLE",
             },
             literal(&c)
         ));

@@ -44,6 +44,7 @@ fn plan_column(
         label: label.into(),
         change: idx,
         no_transaction: no_tx,
+        guard: None,
         destructive: false,
     };
     let mut out = Vec::new();
@@ -219,6 +220,7 @@ fn destructive(idx: usize, label: &str, sql: String) -> Vec<Planned> {
         label: label.into(),
         change: idx,
         no_transaction: false,
+        guard: None,
         destructive: true,
     }]
 }
@@ -331,6 +333,7 @@ fn plan_rename(
         label: "ALTER TABLE".into(),
         change: idx,
         no_transaction: false,
+        guard: None,
         // Queries and code that use the old name stop working, so it is confirmed too.
         destructive: true,
     }])
@@ -487,6 +490,7 @@ fn plan_index(
         label: "CREATE INDEX".into(),
         change: idx,
         no_transaction: no_tx,
+        guard: None,
         destructive: false,
     }])
 }
