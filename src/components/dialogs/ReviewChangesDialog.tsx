@@ -187,14 +187,16 @@ export function ReviewChangesDialog<T extends object>({ conn, subject, changes, 
                     aria-label={`Include ${noun} ${i + 1}: ${source.summarize(c)}`}
                     checked={included(c)}
                     disabled={applying}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      // The tick below was for the statements as they were.
+                      setConfirmed(false);
                       setExcluded((cur) => {
                         const next = new Set(cur);
                         if (e.target.checked) next.delete(c);
                         else next.add(c);
                         return next;
-                      })
-                    }
+                      });
+                    }}
                   />
                   <div className="review-item">
                     <div className="review-item-head">
