@@ -21,6 +21,8 @@ pub struct AppState {
     pub store: Arc<ConnectionStore>,
     pub secrets: Arc<dyn SecretStore>,
     pub history: History,
+    /// The new name of a damaged history file that was replaced at startup.
+    pub history_set_aside: Option<String>,
     pub conns: Connections,
     pub exports: Exports,
 }

@@ -38,15 +38,16 @@ pub fn run() {
                 dir.join("crash.log"),
                 app.package_info().version.to_string(),
             );
-            let history = tauri::async_runtime::block_on(storage::history::History::open(
-                &dir.join("history.sqlite"),
-            ))?;
+            let (history, history_set_aside) = tauri::async_runtime::block_on(
+                storage::history::History::open_or_replace(&dir.join("history.sqlite")),
+            )?;
             app.manage(connection::state::AppState {
                 store: Arc::new(storage::store::ConnectionStore::new(
                     dir.join("connections.json"),
                 )),
                 secrets: Arc::new(storage::secrets::Keychain),
                 history,
+                history_set_aside,
                 conns: connection::state::Connections::default(),
                 exports: Default::default(),
                 dir,
@@ -123,6 +124,7 @@ pub fn run() {
             commands::query::check_sql,
             commands::query::cancel_query,
             commands::query::history_list,
+            commands::query::history_set_aside,
             commands::query::history_clear,
             commands::query::history_keep,
             commands::query::console_txn,

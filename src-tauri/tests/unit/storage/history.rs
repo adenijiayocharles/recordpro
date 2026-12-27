@@ -283,3 +283,28 @@ async fn a_history_file_from_an_older_version_keeps_its_entries_and_gains_the_so
         .collect();
     assert_eq!(ids, [Some("s".into()), None]);
 }
+
+#[tokio::test]
+async fn a_damaged_file_is_set_aside_and_history_starts_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.sqlite");
+    let damaged = vec![b'x'; 4096];
+    std::fs::write(&path, &damaged).unwrap();
+
+    let (history, aside) = History::open_or_replace(&path).await.unwrap();
+
+    let aside = aside.expect("the damaged file was kept");
+    assert_eq!(std::fs::read(dir.path().join(&aside)).unwrap(), damaged);
+    assert!(history.list(None, 10).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_file_that_only_cannot_be_opened_is_left_where_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.sqlite");
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("inside"), "x").unwrap();
+
+    assert!(History::open_or_replace(&path).await.is_err());
+    assert!(path.join("inside").exists());
+}

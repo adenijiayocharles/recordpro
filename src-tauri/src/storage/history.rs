@@ -9,7 +9,7 @@ use serde::Serialize;
 use sqlx::Row;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 
 /// The longest the "Keep history for" setting can ask for.
 const MAX_RETENTION_DAYS: i64 = 365;
@@ -101,6 +101,32 @@ fn kept(sql: &str, message: Option<&str>) -> (String, Option<String>) {
     )
 }
 
+/// Whether SQLite says the file itself is broken (`SQLITE_CORRUPT` or
+/// `SQLITE_NOTADB`), as opposed to busy, unreadable or on a full disk.
+fn is_damaged(error: &AppError) -> bool {
+    let AppError::Database(sqlx::Error::Database(e)) = error else {
+        return false;
+    };
+    e.code()
+        .and_then(|c| c.parse::<u32>().ok())
+        .is_some_and(|c| matches!(c & 0xff, 11 | 26))
+}
+
+/// Rename a damaged file, and the journals SQLite keeps beside it, which must
+/// not be applied to a new one. Returns the file's new name.
+fn set_aside(path: &Path) -> std::io::Result<String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let aside = format!("{name}.damaged-{}", now_ms());
+    std::fs::rename(path, path.with_file_name(&aside))?;
+    for journal in ["-wal", "-shm", "-journal"] {
+        let from = path.with_file_name(format!("{name}{journal}"));
+        if from.exists() {
+            std::fs::rename(from, path.with_file_name(format!("{aside}{journal}")))?;
+        }
+    }
+    Ok(aside)
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct HistoryEntry {
     pub id: i64,
@@ -172,6 +198,19 @@ impl History {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         }
         Self::init(pool).await
+    }
+
+    /// `open`, but a damaged file is renamed and a new one started, so that it
+    /// cannot keep the app from starting. Also returns the old file's new name.
+    pub async fn open_or_replace(path: &Path) -> AppResult<(Self, Option<String>)> {
+        match Self::open(path).await {
+            Ok(history) => Ok((history, None)),
+            Err(e) if is_damaged(&e) => {
+                let aside = set_aside(path)?;
+                Ok((Self::open(path).await?, Some(aside)))
+            }
+            Err(e) => Err(e),
+        }
     }
 
     #[cfg(test)]

@@ -19,6 +19,10 @@ const when = (ms: number) =>
 
 export function HistoryView({ conns, saved, active, onOpen }: Props) {
   const { historyDays } = useSettings();
+  const [setAside, setSetAside] = useState<string | null>(null);
+  useEffect(() => {
+    api.historySetAside().then(setSetAside, () => undefined);
+  }, []);
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -91,6 +95,11 @@ export function HistoryView({ conns, saved, active, onOpen }: Props) {
       </div>
 
       <div className="history-detail">
+        {setAside && (
+          <div className="banner error" role="status">
+            The history file was damaged, so a new one was started. The old one is kept as {setAside} in the app’s data folder.
+          </div>
+        )}
         {error && (
           <div className="banner error" role="alert">
             {error}
