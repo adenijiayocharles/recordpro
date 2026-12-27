@@ -77,10 +77,14 @@ pub async fn history_list(
     state.history.list(search.as_deref(), limit).await
 }
 
-/// The name a damaged history file was given when a new one replaced it.
+/// The name a damaged history file was given when a new one replaced it, while
+/// that file is still there.
 #[tauri::command]
 pub async fn history_set_aside(state: State<'_, AppState>) -> AppResult<Option<String>> {
-    Ok(state.history_set_aside.clone())
+    Ok(state
+        .history_set_aside
+        .clone()
+        .filter(|name| state.dir.join(name).exists()))
 }
 
 #[tauri::command]

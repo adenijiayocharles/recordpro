@@ -24,4 +24,10 @@ describe("history", () => {
     render(<HistoryView conns={[]} saved={[]} active onOpen={() => {}} />);
     expect(await screen.findByText(/history\.sqlite\.damaged-1/)).toBeTruthy();
   });
+
+  it("lets a damaged copy be cleared when there is nothing else", async () => {
+    render(<HistoryView conns={[]} saved={[]} active onOpen={() => {}} />);
+    await screen.findByText(/history\.sqlite\.damaged-1/);
+    expect((screen.getByRole("button", { name: "Clear history" }) as HTMLButtonElement).disabled).toBe(false);
+  });
 });

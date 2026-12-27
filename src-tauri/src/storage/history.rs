@@ -3,7 +3,7 @@
 //! statements are stored as typed, so the file is private to the user (mode
 //! 0600) like the connections file.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use sqlx::Row;
@@ -112,10 +112,35 @@ fn is_damaged(error: &AppError) -> bool {
         .is_some_and(|c| matches!(c & 0xff, 11 | 26))
 }
 
+/// Delete the damaged copies of `path`, and their journals, that were set aside
+/// before `before`. They hold the statements the history did, so clearing and
+/// the retention period apply to them too.
+fn remove_set_aside(path: &Path, before: i64) -> std::io::Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let prefix = format!("{name}.damaged-");
+    let Some(dir) = path.parent() else {
+        return Ok(());
+    };
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let file = entry.file_name();
+        let at = file
+            .to_string_lossy()
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.split('-').next()?.parse::<i64>().ok());
+        if at.is_some_and(|at| at < before) {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Rename a damaged file, and the journals SQLite keeps beside it, which must
 /// not be applied to a new one. Returns the file's new name.
 fn set_aside(path: &Path) -> std::io::Result<String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
+    // One copy is enough to look into what went wrong.
+    remove_set_aside(path, i64::MAX)?;
     let aside = format!("{name}.damaged-{}", now_ms());
     std::fs::rename(path, path.with_file_name(&aside))?;
     for journal in ["-wal", "-shm", "-journal"] {
@@ -159,6 +184,8 @@ pub struct NewEntry<'a> {
 
 pub struct History {
     pool: SqlitePool,
+    /// `None` in memory.
+    path: Option<PathBuf>,
 }
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history (
@@ -197,7 +224,7 @@ impl History {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         }
-        Self::init(pool).await
+        Self::init(pool, Some(path.into())).await
     }
 
     /// `open`, but a damaged file is renamed and a new one started, so that it
@@ -215,10 +242,10 @@ impl History {
 
     #[cfg(test)]
     pub async fn open_memory() -> AppResult<Self> {
-        Self::init(crate::db::drivers::sqlite::open_memory().await?).await
+        Self::init(crate::db::drivers::sqlite::open_memory().await?, None).await
     }
 
-    async fn init(pool: SqlitePool) -> AppResult<Self> {
+    async fn init(pool: SqlitePool, path: Option<PathBuf>) -> AppResult<Self> {
         sqlx::query(SCHEMA).execute(&pool).await?;
         let has_id: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pragma_table_info('history') WHERE name = 'connection_id'",
@@ -233,7 +260,7 @@ impl History {
         sqlx::query("CREATE INDEX IF NOT EXISTS history_ts ON history (ts_ms)")
             .execute(&pool)
             .await?;
-        let history = Self { pool };
+        let history = Self { pool, path };
         // The "Keep history for" setting only arrives once the window is up, so
         // nothing a longer choice would keep is deleted here.
         history.purge_days(now_ms(), MAX_RETENTION_DAYS).await?;
@@ -243,6 +270,10 @@ impl History {
     /// Delete entries older than `days` as of `now` (1 to 365, so a bad value can never wipe everything).
     pub async fn purge_days(&self, now: i64, days: i64) -> AppResult<u64> {
         let cutoff = now - days.clamp(1, MAX_RETENTION_DAYS) * 24 * 60 * 60 * 1000;
+        if let Some(path) = &self.path {
+            // Tried again at the next start; it must not stop the app opening.
+            let _ = remove_set_aside(path, cutoff);
+        }
         Ok(sqlx::query("DELETE FROM history WHERE ts_ms < ?1")
             .bind(cutoff)
             .execute(&self.pool)
@@ -314,6 +345,9 @@ impl History {
         sqlx::query("DELETE FROM history")
             .execute(&self.pool)
             .await?;
+        if let Some(path) = &self.path {
+            remove_set_aside(path, i64::MAX)?;
+        }
         Ok(())
     }
 }
