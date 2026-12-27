@@ -6,7 +6,7 @@ import { ContextMenu, type MenuItem } from "@/components/common/ContextMenu";
 import { buildCellMenu, cellsText, planNewRows, planPaste, targetCells } from "@/components/table/cellMenu";
 import { useFlash } from "@/lib/hooks/useFlash";
 import { cellColor, cellText } from "@/lib/grid/cellDisplay";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { columnSizingFeature, createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Icon, PATHS } from "@/components/common/Icon";
@@ -78,6 +78,11 @@ interface Props {
   referencing?: (row: number) => { label: string; run: () => void }[];
 }
 
+/** Whether a row still holds what it did; binary values are new objects on each load. */
+function sameCells(a: Cell[], b: Cell[] | undefined): boolean {
+  return a === b || (!!b && a.length === b.length && a.every((v, i) => v === b[i] || JSON.stringify(v) === JSON.stringify(b[i])));
+}
+
 export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedColumn, onSelectColumn, resetKey, edit, driver, sqlTable, filled, onQuickFilter, follow, referencing }: Props) {
   const st = useSettings();
   const { nullText } = st;
@@ -87,7 +92,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   const scrollRef = useRef<HTMLDivElement>(null);
   type Span = { r1: number; c1: number; r2: number; c2: number };
   // `span` is set when the editor was opened over several selected cells: its value goes to all of them.
-  const [editing, setEditing] = useState<{ row: number; col: string; span?: Span; typed?: string } | null>(null);
+  const [editing, setEditing] = useState<{ row: number; col: string; cells: Cell[]; span?: Span; typed?: string } | null>(null);
   // Dragging across cells selects a block of them; typing a value then sets every cell in it.
   const [range, setRange] = useState<Span | null>(null);
   const [selecting, setSelecting] = useState(false);
@@ -102,10 +107,10 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   // Dragging down the row numbers picks a run of rows; a plain click on the only picked row lets go of it.
   const drag = useRef<{ anchor: number; moved: boolean; wasOnly: boolean } | null>(null);
   const editRef = useRef(edit);
-  const live = useRef({ range, doubleClick: st.doubleClickEdit, headerIds: [] as string[] });
+  const live = useRef({ range, rows, doubleClick: st.doubleClickEdit, headerIds: [] as string[] });
   useEffect(() => {
     editRef.current = edit;
-    live.current = { range, doubleClick: st.doubleClickEdit, headerIds: live.current.headerIds };
+    live.current = { range, rows, doubleClick: st.doubleClickEdit, headerIds: live.current.headerIds };
   });
   useEffect(() => {
     const up = () => {
@@ -117,7 +122,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
       setSelecting(false);
       // In click-to-edit mode, letting go over a block opens it for editing right away.
       const { range: r, doubleClick, headerIds } = live.current;
-      if (c?.moved && r && editRef.current && !doubleClick && headerIds[r.c1]) setEditing({ row: r.r1, col: headerIds[r.c1], span: r });
+      if (c?.moved && r && editRef.current && !doubleClick && headerIds[r.c1]) setEditing({ row: r.r1, col: headerIds[r.c1], cells: live.current.rows[r.r1], span: r });
     };
     window.addEventListener("mouseup", up);
     return () => window.removeEventListener("mouseup", up);
@@ -126,8 +131,9 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   const [active, setActive] = useState<{ row: number; col: number } | null>(null);
   // Right-click menu on a cell, and the side panel that shows a JSON cell.
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
-  const [jsonView, setJsonView] = useState<{ row: number; col: string } | null>(null);
-  const [modal, setModal] = useState<{ row: number; col: number } | null>(null);
+  // `cells` is the row as it was when opened.
+  const [jsonView, setJsonView] = useState<{ row: number; col: string; cells: Cell[] } | null>(null);
+  const [modal, setModal] = useState<{ row: number; col: number; cells: Cell[] } | null>(null);
   const [notice, flashNotice] = useFlash<string>(3500);
   const gridRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -137,6 +143,15 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
     setMenu(null);
     setModal(null);
   }, [resetKey, columns]);
+
+  // Rows can change under an open cell (a filter, a reload). What is open there
+  // would then be saved to whichever row took its place, so it closes.
+  useLayoutEffect(() => {
+    const moved = (open: { row: number; cells: Cell[] } | null) => !!open && !sameCells(open.cells, rows[open.row]);
+    if (moved(jsonView)) setJsonView(null);
+    if (moved(modal)) setModal(null);
+    if (moved(editing)) setEditing(null);
+  }, [rows, jsonView, modal, editing]);
 
   const meta = useMemo(() => {
     const byId = new Map<string, Meta>();
@@ -241,8 +256,8 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
   const startEdit = (row: number, col: number, typed?: string) => {
     const id = headers[col]?.id;
     if (!id || tooLongToEdit(row, col)) return;
-    if (inRange(row, col) && range) setEditing({ row: range.r1, col: headers[range.c1].id, span: range, typed });
-    else setEditing({ row, col: id, typed });
+    if (inRange(row, col) && range) setEditing({ row: range.r1, col: headers[range.c1].id, cells: rows[range.r1], span: range, typed });
+    else setEditing({ row, col: id, cells: rows[row], typed });
   };
 
   /** A value whose bytes were not sent can be replaced by pasting or set to NULL, but not edited. */
@@ -277,7 +292,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
         if (edit && id && active && edit.rowState(at.row) !== "deleted") {
           e.preventDefault();
           if (e.shiftKey) {
-            if (!tooLongToEdit(at.row, at.col)) setModal({ row: at.row, col: at.col });
+            if (!tooLongToEdit(at.row, at.col)) setModal({ row: at.row, col: at.col, cells: rows[at.row] });
           }
           else startEdit(at.row, at.col);
         }
@@ -368,10 +383,10 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
         sqlTable,
         filled,
         actions: {
-          viewJson: () => !tooLongToEdit(row, col) && setJsonView({ row, col: columns[col].name }),
+          viewJson: () => !tooLongToEdit(row, col) && setJsonView({ row, col: columns[col].name, cells: rows[row] }),
           followRef: follow?.has(columns[col].name) ? { label: follow.label(columns[col].name), run: () => follow.go(row, columns[col].name) } : undefined,
           referencing: referencing?.(row),
-          editInModal: () => !tooLongToEdit(row, col) && setModal({ row, col }),
+          editInModal: () => !tooLongToEdit(row, col) && setModal({ row, col, cells: rows[row] }),
           setNull,
           quickFilter: onQuickFilter,
           notify: flashNotice,

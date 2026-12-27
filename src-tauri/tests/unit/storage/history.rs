@@ -33,6 +33,7 @@ fn statements_with_passwords_are_not_kept_but_reads_are() {
 async fn the_file_never_holds_a_password_statement() {
     let h = History::open_memory().await.unwrap();
     let entry = |sql| NewEntry {
+        connection_id: "s",
         connection: "c",
         database: "d",
         sql,
@@ -47,6 +48,7 @@ async fn the_file_never_holds_a_password_statement() {
     h.add(entry("SELECT 1")).await.unwrap();
     // A failed password statement: the error echoes the value.
     h.add(NewEntry {
+        connection_id: "s",
         ok: false,
         message: Some("syntax error near 'hunter2'"),
         ..entry("ALTER USER bob PASSWORD 'hunter2' oops")
@@ -77,6 +79,7 @@ fn long_statements_and_messages_are_clipped_on_a_character_boundary() {
 
 fn entry<'a>(sql: &'a str, ok: bool) -> NewEntry<'a> {
     NewEntry {
+        connection_id: "s",
         connection: "local",
         database: "main",
         sql,
@@ -243,4 +246,40 @@ fn a_password_inside_a_connection_string_is_not_kept_even_in_a_read() {
     ] {
         assert_eq!(kept(sql, None).0, sql);
     }
+}
+
+/// A file written before entries named their data source is still read and added to.
+#[tokio::test]
+async fn a_history_file_from_an_older_version_keeps_its_entries_and_gains_the_source_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.sqlite");
+    let old = SqlitePoolOptions::new()
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    sqlx::query(SCHEMA).execute(&old).await.unwrap();
+    sqlx::query(
+        "INSERT INTO history (ts_ms, connection, database, sql, status, duration_ms) VALUES (?1, 'shop', 'main', 'SELECT 1', 'ok', 1)",
+    )
+    .bind(now_ms() - 1000)
+    .execute(&old)
+    .await
+    .unwrap();
+    old.close().await;
+    // Twice: the column is added once.
+    drop(History::open(&path).await.unwrap());
+    let history = History::open(&path).await.unwrap();
+    history.add(entry("SELECT 2", true)).await.unwrap();
+    let ids: Vec<Option<String>> = history
+        .list(None, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.connection_id)
+        .collect();
+    assert_eq!(ids, [Some("s".into()), None]);
 }

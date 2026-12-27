@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -16,7 +16,7 @@ vi.mock("@/lib/api", async () => {
   };
 });
 import { ConnectDialog } from "@/components/dialogs/ConnectDialog";
-import { blankConfig } from "@/lib/api";
+import { api, blankConfig } from "@/lib/api";
 
 afterEach(cleanup);
 
@@ -140,5 +140,17 @@ describe("ConnectDialog", () => {
     render(<ConnectDialog editing={editing} connected={false} onClose={noop} onSave={saveStub} />);
     await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
     await waitFor(() => expect(screen.getByText(/Connected · PostgreSQL 16.1 · 12 ms/)).toBeTruthy());
+  });
+
+  it("forgets a test whose settings have changed since it started", async () => {
+    let finish!: (v: { version: string; millis: number }) => void;
+    vi.mocked(api.testConnection).mockReturnValueOnce(new Promise((r) => (finish = r)));
+    render(<ConnectDialog editing={null} connected={false} onClose={noop} onSave={saveStub} />);
+    await userEvent.type(screen.getByLabelText("Password"), "a");
+    const host = screen.getByRole("textbox", { name: "Host" });
+    await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    await userEvent.type(host, "x");
+    await act(async () => finish({ version: "16.1", millis: 12 }));
+    expect(screen.queryByText(/Connected ·/)).toBeNull();
   });
 });

@@ -1,20 +1,24 @@
 import { useEffect, useState } from "react";
 import { formatCount } from "@/lib/grid/format";
-import { api, errorMessage, type HistoryEntry } from "@/lib/api";
+import { useSettings } from "@/lib/app/settings";
+import { api, errorMessage, type ConnectionConfig, type HistoryEntry } from "@/lib/api";
+import { historyTarget } from "@/lib/app/historyTarget";
 import type { Conn } from "@/lib/types";
 import { Button, TextInput } from "@/components/common/ui";
 
 interface Props {
   conns: Conn[];
+  saved: ConnectionConfig[];
   active: boolean;
-  /** Open the statement in a console on the connection with this name. */
+  /** Open the statement in a console on the data source it ran on. */
   onOpen: (entry: HistoryEntry, run: boolean) => void;
 }
 
 const when = (ms: number) =>
   new Date(ms).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
-export function HistoryView({ conns, active, onOpen }: Props) {
+export function HistoryView({ conns, saved, active, onOpen }: Props) {
+  const { historyDays } = useSettings();
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -46,7 +50,9 @@ export function HistoryView({ conns, active, onOpen }: Props) {
   }, [active, search, reloads]);
 
   const selected = entries.find((e) => e.id === selectedId) ?? null;
-  const target = selected && conns.find((c) => c.config.name === selected.connection);
+  const found = selected ? historyTarget(selected, conns, saved) : null;
+  const target = found?.conn;
+  const why = found && !found.conn ? found.why : undefined;
   const clear = async () => {
     try {
       await api.historyClear();
@@ -119,10 +125,10 @@ export function HistoryView({ conns, active, onOpen }: Props) {
               </>
             )}
             <div className="history-actions">
-              <Button type="button" disabled={!target} title={target ? undefined : `Connect to ${selected.connection} first`} onClick={() => onOpen(selected, false)}>
+              <Button type="button" disabled={!target} title={why} onClick={() => onOpen(selected, false)}>
                 Open in editor
               </Button>
-              <Button type="button" variant="primary" disabled={!target} title={target ? undefined : `Connect to ${selected.connection} first`} onClick={() => onOpen(selected, true)}>
+              <Button type="button" variant="primary" disabled={!target} title={why} onClick={() => onOpen(selected, true)}>
                 Run
               </Button>
             </div>
@@ -133,7 +139,7 @@ export function HistoryView({ conns, active, onOpen }: Props) {
         <div className="grow" />
         <div className="history-foot">
           <span>
-            {formatCount(entries.length)} {entries.length === 1 ? "query" : "queries"} · history is kept for 90 days
+            {formatCount(entries.length)} {entries.length === 1 ? "query" : "queries"} · history is kept for {historyDays === 365 ? "1 year" : `${historyDays} days`}
           </span>
           {confirmClear ? (
             <span className="confirm">

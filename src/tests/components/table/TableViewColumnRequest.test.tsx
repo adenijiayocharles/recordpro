@@ -26,9 +26,10 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+const unsaved = vi.fn();
 const view = (request: ColumnRequest | undefined, done: () => void, conn = source()) => (
   <StrictMode>
-    <TableView conn={conn} schema="main" table={table} active view="structure" onView={() => undefined} onStatus={() => undefined} onOpenInEditor={() => undefined} onSchemaChanged={() => undefined} externalReload={0} onOpenReference={() => undefined} columnRequest={request} onColumnRequestDone={done} />
+    <TableView conn={conn} schema="main" table={table} onUnsaved={unsaved} active view="structure" onView={() => undefined} onStatus={() => undefined} onOpenInEditor={() => undefined} onSchemaChanged={() => undefined} externalReload={0} onOpenReference={() => undefined} columnRequest={request} onColumnRequestDone={done} />
   </StrictMode>
 );
 const queued = () => screen.queryByRole("button", { name: /Review & apply \(\d+\)/ })?.textContent ?? null;
@@ -42,6 +43,12 @@ describe("a column action asked for from the Explorer", () => {
     r.rerender(view({ action: "drop", column: "plan", seq: 2 }, done));
     await waitFor(() => expect(done).toHaveBeenCalledTimes(2));
     expect(queued()).toContain("(1)");
+  });
+  it("says it holds unapplied work, and that it no longer does once gone", async () => {
+    const r = render(view({ action: "drop", column: "plan", seq: 1 }, vi.fn()));
+    await waitFor(() => expect(unsaved).toHaveBeenLastCalledWith(true));
+    r.unmount();
+    expect(unsaved).toHaveBeenLastCalledWith(false);
   });
   it("opens the rename box", async () => {
     render(view({ action: "rename", column: "plan", seq: 1 }, vi.fn()));

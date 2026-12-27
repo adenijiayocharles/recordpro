@@ -52,12 +52,14 @@ interface Props {
   /** A column action picked in the Explorer; `onColumnRequestDone` once it has been carried out. */
   columnRequest?: ColumnRequest;
   onColumnRequestDone?: () => void;
+  /** Told whether this tab holds edits or structure changes that have not been applied. */
+  onUnsaved?: (dirty: boolean) => void;
 }
 
-export function TableView({ conn, schema, table, active, onStatus, view, onView, onOpenInEditor, onSchemaChanged, externalReload, onOpenReference, openFilter, columnRequest, onColumnRequestDone }: Props) {
+export function TableView({ conn, schema, table, active, onStatus, view, onView, onOpenInEditor, onSchemaChanged, externalReload, onOpenReference, openFilter, columnRequest, onColumnRequestDone, onUnsaved }: Props) {
   const [picked, setPicked] = useState<{ from: number; to: number } | null>(null);
   const {
-    sort, setSort, pageIndex, setPageIndex, page, error, setError, loading, filter, filterDraft, setFilterDraft, filterError, slow, stop,
+    sort, setSort, pageIndex, setPageIndex, page, error, loading, filter, filterDraft, setFilterDraft, filterError, slow, stop,
     orderDraft, setOrderDraft, orderError, applyFilter, run, cycleSort, reloads, reload, offset, total, shown, from, to, lastPage,
   } = useTablePage({ conn, schema, table, view, externalReload, onFilterApplied: () => setPicked(null) });
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
@@ -72,6 +74,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   }, [openFilter?.seq]);
   const [ddl, setDdl] = useState<string | null>(null);
   const [copied, flashCopy] = useFlash<"Copied" | "Copy failed">();
+  const [saveError, setSaveError] = useState<string | null>(null);
   // Why the keys could not be read, shown instead of a loading message that would never end.
   const [pending, setPending] = useState<Change[]>([]);
   const [dialog, setDialog] = useState<"column" | "index" | "review" | "review-rows" | null>(null);
@@ -81,6 +84,15 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   // Rows waiting for the answer to "Delete this row?", when they came from the right-click menu.
   const [toDelete, setToDelete] = useState<number[] | null>(null);
   const [edit, setEdit] = useState<{ mode: "rename" | "type"; column: string } | null>(null);
+  const dirty = rowEdits.length > 0 || pending.length > 0;
+  const unsavedRef = useRef(onUnsaved);
+  useEffect(() => {
+    unsavedRef.current = onUnsaved;
+  });
+  useEffect(() => {
+    unsavedRef.current?.(dirty);
+  }, [dirty]);
+  useEffect(() => () => unsavedRef.current?.(false), []);
   const queue = (c: Change) => setPending((p) => [...p, c]);
   const onRowAction = (a: RowAction) => {
     if (a.kind === "rename" || a.kind === "type") setEdit({ mode: a.kind, column: a.column });
@@ -265,11 +277,12 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   // The system dialog asks about replacing a file, so a chosen path may be overwritten.
   const saveDdl = async () => {
     if (!ddl) return;
+    setSaveError(null);
     try {
       const path = await save({ defaultPath: `${table.name}.sql`, filters: [{ name: "SQL", extensions: ["sql"] }] });
       if (path) await api.saveText(path, ddl, true);
     } catch (e) {
-      setError(errorMessage(e));
+      setSaveError(errorMessage(e));
     }
   };
 
@@ -422,7 +435,14 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       {view === "structure" ? (
         <StructureView table={table.name} detail={detail} error={detailError} pending={pending} pendingSql={pendingSql} pendingProblem={pendingProblem} onDiscard={() => setPending([])} onAction={detail && detail.kind !== "view" && !conn.config.advanced.read_only ? onRowAction : null} canChangeType={conn.config.driver === "postgres"} />
       ) : view === "ddl" ? (
-        <DdlView conn={conn} schema={schema} table={table.name} reloads={reloads} onLoaded={setDdl} />
+        <>
+          {saveError && (
+            <div className="banner error" role="alert">
+              Could not save the DDL: {saveError}
+            </div>
+          )}
+          <DdlView conn={conn} schema={schema} table={table.name} reloads={reloads} onLoaded={setDdl} />
+        </>
       ) : (
         <>
       <DataFilterBar

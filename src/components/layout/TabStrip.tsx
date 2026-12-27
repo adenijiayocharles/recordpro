@@ -38,9 +38,20 @@ export function TabStrip({ tabs, activeKey, onSelect, onClose }: Props) {
     ];
   };
 
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const buttons = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')];
+    const at = buttons.indexOf(e.target as HTMLElement);
+    const to = { ArrowRight: at + 1, ArrowLeft: at - 1 + tabs.length, Home: 0, End: tabs.length - 1 }[e.key];
+    if (at < 0 || to === undefined) return;
+    e.preventDefault();
+    const next = to % tabs.length;
+    buttons[next].focus();
+    onSelect(tabs[next].key);
+  };
+
   if (tabs.length === 0) return null;
   return (
-    <div className="tabstrip" role="tablist" aria-label="Open tabs">
+    <div className="tabstrip" role="tablist" aria-label="Open tabs" onKeyDown={onKeyDown}>
       {tabs.map((t) => {
         const active = t.key === activeKey;
         return (

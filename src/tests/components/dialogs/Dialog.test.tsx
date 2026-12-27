@@ -55,3 +55,23 @@ describe("Dialog", () => {
     expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Escape with one dialog over another", () => {
+  it("closes only the one on top", () => {
+    const under = vi.fn();
+    const over = vi.fn();
+    render(
+      <>
+        <Dialog title="Form" onClose={under}>
+          x
+        </Dialog>
+        <Dialog title="Sure?" onClose={over}>
+          y
+        </Dialog>
+      </>,
+    );
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(over).toHaveBeenCalledTimes(1);
+    expect(under).not.toHaveBeenCalled();
+  });
+});

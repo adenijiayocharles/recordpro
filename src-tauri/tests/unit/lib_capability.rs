@@ -17,6 +17,8 @@ fn the_window_gets_only_the_permissions_it_uses() {
         granted,
         [
             "core:default",
+            // Closing the window after asking about unsaved work.
+            "core:window:allow-destroy",
             "dialog:allow-open",
             "dialog:allow-save",
             "updater:allow-check",

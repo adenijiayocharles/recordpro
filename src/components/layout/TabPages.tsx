@@ -2,7 +2,7 @@ import { lazy, Suspense, type ReactNode } from "react";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { HistoryView } from "@/components/console/HistoryView";
 import { TableView } from "@/components/table/TableView";
-import type { HistoryEntry } from "@/lib/api";
+import type { ConnectionConfig, HistoryEntry } from "@/lib/api";
 import type { Conn, Status, Tab, TableViewMode } from "@/lib/types";
 
 // Screens that are not needed to start working load when they are first opened.
@@ -43,11 +43,15 @@ interface Props {
   onRefresh: (conn: Conn) => void;
   /** A console reports whether it has an open transaction. */
   onTxn: (key: string, open: boolean) => void;
+  /** A table tab reports whether it has unapplied work. */
+  onUnsaved: (key: string, dirty: boolean) => void;
+  /** Saved data sources, for history entries. */
+  saved: ConnectionConfig[];
   registerRun: (fn: (() => void) | null) => void;
 }
 
 /** Every open tab's page, shown or hidden. */
-export function TabPages({ tabs, activeKey, conns, sqlConns, importTick, onStatus, onTableView, onColumnRequestDone, onOpenTable, onOpenConsole, onOpenHistory, onOpenFromHistory, onRefresh, onTxn, registerRun }: Props) {
+export function TabPages({ tabs, activeKey, conns, sqlConns, importTick, onStatus, onTableView, onColumnRequestDone, onOpenTable, onOpenConsole, onOpenHistory, onOpenFromHistory, onRefresh, onTxn, onUnsaved, saved, registerRun }: Props) {
   return (
     <>
       {tabs.map((t) => {
@@ -57,7 +61,7 @@ export function TabPages({ tabs, activeKey, conns, sqlConns, importTick, onStatu
             {children}
           </Pane>
         );
-        if (t.kind === "history") return pane(<HistoryView conns={conns} active={active} onOpen={onOpenFromHistory} />);
+        if (t.kind === "history") return pane(<HistoryView conns={conns} saved={saved} active={active} onOpen={onOpenFromHistory} />);
         if (t.kind === "compare") {
           return pane(<CompareView conns={sqlConns} initial={t.left} active={active} onStatus={onStatus} onOpenInEditor={(conn, sql) => onOpenConsole(conn, sql, false)} />);
         }
@@ -104,6 +108,7 @@ export function TabPages({ tabs, activeKey, conns, sqlConns, importTick, onStatu
                   openFilter={t.filter}
                   columnRequest={t.columnRequest}
                   onColumnRequestDone={() => onColumnRequestDone(t.key)}
+                  onUnsaved={(dirty) => onUnsaved(t.key, dirty)}
                   onOpenReference={(schema, tbl, filter) => onOpenTable(conn, schema, tbl, "data", filter)}
                 />
               ) : (

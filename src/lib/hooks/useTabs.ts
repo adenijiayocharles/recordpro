@@ -3,6 +3,14 @@ import { api, type TableAction } from "@/lib/api";
 import { afterClose, afterDrop, afterSchemaDrop, afterTableAction, tabConnId } from "@/lib/app/tabs";
 import type { ColumnActionName, Conn, Tab, TableViewMode } from "@/lib/types";
 
+/** A question that has to be answered before work is thrown away. */
+export interface PendingClose {
+  txn: boolean;
+  edits: boolean;
+  run: () => void;
+  cancel?: () => void;
+}
+
 const HISTORY_TAB: Tab = { key: "history", kind: "history", title: "History" };
 
 /**
@@ -15,7 +23,9 @@ export function useTabs(onActiveChanged: () => void) {
   const [activeKey, setActiveKey] = useState<string | null>(null);
   /** Consoles with a manual transaction open, and a close waiting for a yes. */
   const openTxns = useRef(new Set<string>());
-  const [pendingClose, setPendingClose] = useState<{ keys: string[]; keep?: string } | null>(null);
+  /** Table tabs with edits or structure changes that have not been applied. */
+  const unsaved = useRef(new Set<string>());
+  const [pendingClose, setPendingClose] = useState<PendingClose | null>(null);
   const consoles = useRef(0);
   const compares = useRef(0);
   const filters = useRef(0);
@@ -97,7 +107,8 @@ export function useTabs(onActiveChanged: () => void) {
   const closeNow = (keys: string[], keep?: string) => {
     const gone = new Set(keys);
     if (gone.size === 0) return;
-    gone.forEach((k) => openTxns.current.delete(k));
+    const { tabs, activeKey } = latest.current;
+    gone.forEach((k) => (openTxns.current.delete(k), unsaved.current.delete(k)));
     for (const t of tabs) {
       // Closing a console closes its pinned connection, rolling back anything left open.
       if (gone.has(t.key) && t.kind === "console") void api.endSession(t.connId, t.key).catch(() => undefined);
@@ -110,17 +121,37 @@ export function useTabs(onActiveChanged: () => void) {
     }
   };
 
-  /** Close several tabs at once. If the open tab goes, `keep` (or the nearest one left) takes its place. */
-  const closeTabs = (keys: string[], keep?: string) => {
-    if (keys.some((k) => openTxns.current.has(k))) setPendingClose({ keys, keep });
-    else closeNow(keys, keep);
+  /** Run `run` now if the tabs in `keys` hold nothing that would be lost, else once the person says so. */
+  const guard = (keys: string[], run: () => void, cancel?: () => void) => {
+    const txn = keys.some((k) => openTxns.current.has(k));
+    const edits = keys.some((k) => unsaved.current.has(k));
+    if (txn || edits) setPendingClose({ txn, edits, run, cancel });
+    else run();
   };
+
+  /** Close several tabs at once. If the open tab goes, `keep` (or the nearest one left) takes its place. */
+  const closeTabs = (keys: string[], keep?: string) => guard(keys, () => closeNow(keys, keep));
+
+  /** Ask before a data source's tabs go. Resolves false if the answer is no. */
+  const confirmLosing = (connId: string) =>
+    new Promise<boolean>((resolve) => {
+      const keys = latest.current.tabs.filter((t) => tabConnId(t) === connId).map((t) => t.key);
+      guard(keys, () => resolve(true), () => resolve(false));
+    });
+
+  /** Whether closing everything would lose something. */
+  const hasUnsaved = () => openTxns.current.size > 0 || unsaved.current.size > 0;
+  const guardAll = (run: () => void) => guard(latest.current.tabs.map((t) => t.key), run);
 
   const confirmClose = () => {
     if (!pendingClose) return;
-    const { keys, keep } = pendingClose;
     setPendingClose(null);
-    closeNow(keys, keep);
+    pendingClose.run();
+  };
+
+  const cancelClose = () => {
+    setPendingClose(null);
+    pendingClose?.cancel?.();
   };
 
   /** A console reports whether it has a transaction open. */
@@ -129,8 +160,18 @@ export function useTabs(onActiveChanged: () => void) {
     else openTxns.current.delete(key);
   };
 
+  const setUnsaved = (key: string, dirty: boolean) => {
+    if (dirty) unsaved.current.add(key);
+    else unsaved.current.delete(key);
+  };
+
   /** A data source went away: drop its tabs. */
   const dropConnTabs = (connId: string) => {
+    const { tabs, activeKey } = latest.current;
+    for (const t of tabs.filter((t) => tabConnId(t) === connId)) {
+      openTxns.current.delete(t.key);
+      unsaved.current.delete(t.key);
+    }
     const next = afterDrop(tabs, activeKey, connId);
     setTabs(next.rest);
     if (next.activeChanged) {
@@ -177,9 +218,13 @@ export function useTabs(onActiveChanged: () => void) {
     openHistory,
     closeTabs,
     pendingClose,
-    cancelClose: () => setPendingClose(null),
+    cancelClose,
     confirmClose,
+    confirmLosing,
+    hasUnsaved,
+    guardAll,
     setTxn,
+    setUnsaved,
     dropConnTabs,
   };
 }

@@ -243,7 +243,7 @@ export function Explorer(props: Props) {
     setMenu({ x: e.clientX, y: e.clientY, target });
   };
 
-  const renderTables = (conn: Conn, schema: SchemaInfo) => {
+  const renderTables = (conn: Conn, schema: SchemaInfo, level: number) => {
     const redis = conn.config.driver === "redis";
     // Collections and key groups have no fixed columns to open out.
     const mongo = conn.config.driver === "mongodb" || redis;
@@ -262,6 +262,7 @@ export function Explorer(props: Props) {
             type="button"
             className="row folder"
             role="treeitem"
+            aria-level={level}
             aria-expanded={gOpen}
             onClick={() => toggle(gKey, true)}
             onContextMenu={(e) => onMenu(e, { kind: "folder", conn, schema, folder: g.key })}
@@ -281,6 +282,7 @@ export function Explorer(props: Props) {
                   <div
                     className={"row table-row" + (active ? " active" : "")}
                     role="treeitem"
+                    aria-level={level + 1}
                     aria-expanded={mongo ? undefined : tOpen}
                     aria-selected={active}
                     onContextMenu={(e) => onMenu(e, { kind: "table", conn, schema, table: t })}
@@ -307,6 +309,8 @@ export function Explorer(props: Props) {
                             key={c.name}
                             className="col-row"
                             role="treeitem"
+                            aria-level={level + 2}
+                            tabIndex={-1}
                             style={{ color: c.primary_key ? "var(--k-e0af68)" : c.foreign_key ? "var(--k-7aa2f7)" : "var(--text-2)" }}
                             title={`${c.name} · ${c.data_type || "any type"} · ${kind.label}`}
                             onContextMenu={(e) => onMenu(e, { kind: "column", conn, schema, table: t, column: c })}
@@ -331,6 +335,37 @@ export function Explorer(props: Props) {
     });
   };
 
+  /** Arrows move through the rows shown; Right and Left open, close, or step to a child or parent. */
+  const treeKeys = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const items = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="treeitem"]')];
+    const at = items.findIndex((i) => i.contains(e.target as Node));
+    if (at < 0) return;
+    const item = items[at];
+    const level = (i: HTMLElement) => Number(i.getAttribute("aria-level"));
+    const main = (i: HTMLElement) => i.querySelector<HTMLElement>(".row-main") ?? i;
+    const open = item.getAttribute("aria-expanded");
+    const flip = () => (item.querySelector<HTMLElement>(".twisty[aria-label]") ?? main(item)).click();
+    let to: HTMLElement | undefined;
+    switch (e.key) {
+      case "ArrowDown": to = items[at + 1]; break;
+      case "ArrowUp": to = items[at - 1]; break;
+      case "Home": to = items[0]; break;
+      case "End": to = items[items.length - 1]; break;
+      case "ArrowRight":
+        if (open === "false") flip();
+        else if (items[at + 1] && level(items[at + 1]) > level(item)) to = items[at + 1];
+        break;
+      case "ArrowLeft":
+        if (open === "true") flip();
+        else to = items.slice(0, at).reverse().find((i) => level(i) < level(item));
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+    if (to) main(to).focus();
+  };
+
   const anyMatch = conns.some((c) => c.schema.schemas.some((s) => s.tables.some((t) => t.name.toLowerCase().includes(needle))));
 
   return (
@@ -342,7 +377,7 @@ export function Explorer(props: Props) {
         </button>
       </div>
       <TextInput type="text" className="filter" aria-label="Filter objects" placeholder="Filter" value={filter} onChange={(e) => setFilter(e.target.value)} />
-      <div className="tree" role="tree">
+      <div className="tree" role="tree" onKeyDown={treeKeys}>
         {rows.map(({ config, conn }) => {
           const busy = connecting.has(config.id);
           const connOpen = !!conn && (filtering || isOpen(conn.id, true));
@@ -351,6 +386,7 @@ export function Explorer(props: Props) {
               <div
                 className="row conn-row"
                 role="treeitem"
+                aria-level={1}
                 aria-expanded={conn ? connOpen : undefined}
                 onContextMenu={(e) => onMenu(e, { kind: "source", config, conn })}
               >
@@ -389,6 +425,7 @@ export function Explorer(props: Props) {
                               type="button"
                               className="row folder schema-row"
                               role="treeitem"
+                              aria-level={2}
                               aria-expanded={sOpen}
                               onClick={() => toggle(sKey, def)}
                               onContextMenu={(e) => onMenu(e, { kind: "schema", conn, schema: s })}
@@ -398,11 +435,11 @@ export function Explorer(props: Props) {
                               <span className="ellipsis">{s.name}</span>
                               <span className="count">{s.tables.length}</span>
                             </button>
-                            {sOpen && <div className="nested">{renderTables(conn, s)}</div>}
+                            {sOpen && <div className="nested">{renderTables(conn, s, 3)}</div>}
                           </div>
                         );
                       })
-                  : conn.schema.schemas.map((s) => <div key={s.name} role="none">{renderTables(conn, s)}</div>))}
+                  : conn.schema.schemas.map((s) => <div key={s.name} role="none">{renderTables(conn, s, 2)}</div>))}
             </div>
           );
         })}
