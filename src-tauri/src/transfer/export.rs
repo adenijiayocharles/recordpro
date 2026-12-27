@@ -382,9 +382,9 @@ pub fn expand_path(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// File types the app writes: exports, saved DDL and document dumps.
+/// File types the app writes: exports, saved DDL, document dumps and diagrams.
 const WRITE_EXTENSIONS: &[&str] = &[
-    "csv", "tsv", "txt", "json", "jsonl", "ndjson", "sql", "md", "markdown",
+    "csv", "tsv", "txt", "json", "jsonl", "ndjson", "sql", "md", "markdown", "svg",
 ];
 /// File types the importer reads.
 pub const READ_EXTENSIONS: &[&str] = &["csv", "tsv", "txt"];

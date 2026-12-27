@@ -17,9 +17,11 @@ export function setProductionAsker(fn: ((what: string) => Promise<boolean>) | nu
 
 export const CANCELLED = "Cancelled. Nothing was changed.";
 
-/** Resolves when the write may go ahead, and throws if the person says no. */
-export async function guard(connId: string, what: string): Promise<void> {
-  if (!marked.get(connId)) return;
+/** Resolves when the write may go ahead, and throws if the person says no.
+ *  The answer is whether they were asked and said yes, for the backend. */
+export async function guard(connId: string, what: string): Promise<boolean> {
+  if (!marked.get(connId)) return false;
   // Without a window to ask, a production source is never changed.
   if (!asker || !(await asker(what))) throw new Error(CANCELLED);
+  return true;
 }

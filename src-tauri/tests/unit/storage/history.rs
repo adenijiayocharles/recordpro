@@ -191,3 +191,29 @@ async fn the_file_persists_across_opens_and_is_private() {
         );
     }
 }
+
+#[test]
+fn a_password_inside_a_connection_string_is_not_kept_even_in_a_read() {
+    for sql in [
+        "SELECT dblink_connect('host=db user=a password=hunter2')",
+        "SELECT * FROM dblink('dbname=x PassWord = hunter2', 'SELECT 1') t(a int)",
+        "SELECT dblink_connect('password=''hunter 2''')",
+        r"SELECT dblink_connect('password=\'hunter 2\'')",
+        "SELECT dblink_connect('postgresql://app:hunter2@db/shop')",
+        "SELECT * FROM remote WHERE dsn = 'Server=x;Pwd=hunter2'",
+    ] {
+        let (kept_sql, message) = kept(sql, Some("could not connect: hunter2"));
+        assert_eq!(kept_sql, REDACTED, "{sql}");
+        assert_eq!(message.as_deref(), Some(REDACTED), "{sql}");
+    }
+    // Reads that only mention a password, or hold an ordinary address, are kept.
+    for sql in [
+        "SELECT password FROM users",
+        "SELECT * FROM users WHERE password = 'x'",
+        "SELECT * FROM users WHERE password IS NULL",
+        "SELECT 'https://example.com:8080/a@b'",
+        "SELECT 'mailto:a@example.com'",
+    ] {
+        assert_eq!(kept(sql, None).0, sql);
+    }
+}

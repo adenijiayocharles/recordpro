@@ -88,6 +88,45 @@ pub struct OpenConn {
 }
 
 impl OpenConn {
+    /// A page of a table. The filter is SQL the user typed, so on a read-only
+    /// source it runs where it cannot write.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn page(
+        &self,
+        schema: &str,
+        table: &str,
+        sort: Option<&db::Sort>,
+        offset: i64,
+        limit: i64,
+        known_total: Option<i64>,
+        filter: Option<&str>,
+    ) -> AppResult<db::Page> {
+        match &self.db {
+            Db::Postgres(pool) if self.config.advanced.read_only => {
+                db::drivers::postgres::page_read_only(
+                    pool, schema, table, sort, offset, limit, known_total, filter,
+                )
+                .await
+            }
+            other => {
+                other
+                    .page(schema, table, sort, offset, limit, known_total, filter)
+                    .await
+            }
+        }
+    }
+
+    /// The window asks before changing a production source. This is where that
+    /// yes is required, so a change that did not ask cannot happen.
+    pub fn may_change(&self, confirmed: bool) -> AppResult<()> {
+        if self.config.advanced.production && !confirmed {
+            return Err(AppError::Invalid(
+                "This data source is marked as production, so this change needs to be confirmed. Reconnect it if you have just changed that setting.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// The local end of the SSH tunnel, when there is one.
     pub fn tunnel_port(&self) -> Option<u16> {
         self._tunnel.as_ref().map(|t| t.local_port)
