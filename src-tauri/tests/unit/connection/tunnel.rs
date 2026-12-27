@@ -67,12 +67,10 @@ fn password_auth_disables_keys() {
 #[test]
 fn batch_mode_only_when_there_is_no_secret_to_give() {
     assert!(
-        build_args(&ssh(SshAuth::Key), 1, "h", 1, false, 10)
-            .contains(&"BatchMode=yes".to_string())
+        build_args(&ssh(SshAuth::Key), 1, "h", 1, false, 10).contains(&"BatchMode=yes".to_string())
     );
     assert!(
-        !build_args(&ssh(SshAuth::Key), 1, "h", 1, true, 10)
-            .contains(&"BatchMode=yes".to_string())
+        !build_args(&ssh(SshAuth::Key), 1, "h", 1, true, 10).contains(&"BatchMode=yes".to_string())
     );
 }
 
@@ -203,4 +201,68 @@ async fn live_tunnel_forwards_to_the_remote_side() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn a_tunnel_whose_ssh_has_exited_is_not_open() {
+    let child = Command::new("sleep")
+        .arg("30")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = child.id().unwrap().to_string();
+    let tunnel = Tunnel::over(child, 1);
+    assert!(tunnel.is_open());
+    std::process::Command::new("kill")
+        .arg(&pid)
+        .status()
+        .unwrap();
+    for _ in 0..50 {
+        if !tunnel.is_open() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the dead tunnel still counts as open");
+}
+
+#[tokio::test]
+async fn the_port_of_a_dead_tunnel_is_not_left_for_another_program() {
+    use tokio::io::AsyncReadExt;
+    let port = free_local_port().unwrap();
+    let child = Command::new("true").spawn().unwrap();
+    let tunnel = Tunnel::over(child, port);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!tunnel.is_open());
+    assert!(
+        std::net::TcpListener::bind(("127.0.0.1", port)).is_err(),
+        "anyone could take the port"
+    );
+    // A client that tries to reconnect is hung up on before it sends anything.
+    let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let read = tokio::time::timeout(Duration::from_secs(2), client.read(&mut [0u8; 8]))
+        .await
+        .expect("left waiting");
+    assert!(matches!(read, Ok(0) | Err(_)));
+    drop(tunnel);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(),
+        "the port is given back"
+    );
+}
+
+#[tokio::test]
+async fn a_port_already_taken_is_claimed_as_soon_as_it_is_free() {
+    let squatter = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = squatter.local_addr().unwrap().port();
+    let tunnel = Tunnel::over(Command::new("true").spawn().unwrap(), port);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(squatter);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        std::net::TcpListener::bind(("127.0.0.1", port)).is_err(),
+        "the watcher gave up"
+    );
+    drop(tunnel);
 }

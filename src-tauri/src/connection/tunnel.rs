@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
 use tokio::process::{Child, Command};
 
 use crate::connection::config::{SshAuth, SshConfig};
@@ -21,9 +23,17 @@ use crate::error::{AppError, AppResult};
 const SECRET_ENV: &str = "RECORDPRO_SSH_SECRET";
 
 pub struct Tunnel {
-    /// Held so the process is killed when the tunnel is dropped.
-    _child: Child,
+    /// Owns `ssh`, so aborting it kills the process.
+    watcher: JoinHandle<()>,
+    /// True once `ssh` has exited.
+    died: watch::Receiver<bool>,
     pub local_port: u16,
+}
+
+impl Drop for Tunnel {
+    fn drop(&mut self) {
+        self.watcher.abort();
+    }
 }
 
 /// `~/x` to the home folder; anything else is returned as is.
@@ -160,6 +170,53 @@ fn only_listener(found: Option<Vec<u32>>, ssh_pid: Option<u32>) -> bool {
     }
 }
 
+impl Tunnel {
+    /// Watch over a running `ssh`. When it exits its port is free again, and
+    /// a client reconnecting there would hand the database password to
+    /// whatever took it. So the port is taken over at once, and held until
+    /// this is dropped, hanging up on everyone who calls.
+    pub(crate) fn over(mut child: Child, local_port: u16) -> Self {
+        let (report, died) = watch::channel(false);
+        let watcher = tokio::spawn(async move {
+            // An error means the process cannot be followed, which is as bad.
+            let _ = child.wait().await;
+            let _ = report.send(true);
+            let pause = || tokio::time::sleep(Duration::from_millis(50));
+            // Neither step gives up: a port that is let go of can be taken.
+            let holder = loop {
+                match TcpListener::bind(("127.0.0.1", local_port)).await {
+                    Ok(holder) => break holder,
+                    Err(_) => pause().await,
+                }
+            };
+            loop {
+                match holder.accept().await {
+                    Ok((caller, _)) => drop(caller),
+                    Err(_) => pause().await,
+                }
+            }
+        });
+        Self {
+            watcher,
+            died,
+            local_port,
+        }
+    }
+
+    /// Whether `ssh` is still running. It exits when the server stops answering
+    /// (`ServerAliveInterval`), and the forwarded port goes with it.
+    pub fn is_open(&self) -> bool {
+        !*self.died.borrow()
+    }
+
+    /// Resolves when `ssh` exits, with `true`; with `false` if the tunnel is
+    /// dropped first.
+    pub fn closed(&self) -> impl Future<Output = bool> + Send + 'static {
+        let mut died = self.died.clone();
+        async move { died.wait_for(|dead| *dead).await.is_ok() }
+    }
+}
+
 pub async fn open(
     ssh: &SshConfig,
     remote_host: &str,
@@ -234,10 +291,7 @@ pub async fn open(
                     "port {local_port} on this machine is in use by another program; not using it. Try again."
                 )));
             }
-            return Ok(Tunnel {
-                _child: child,
-                local_port,
-            });
+            return Ok(Tunnel::over(child, local_port));
         }
         if Instant::now() >= deadline {
             return Err(AppError::Tunnel(format!(

@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use redis::aio::MultiplexedConnection;
@@ -45,6 +46,8 @@ pub struct Redis {
     production: bool,
     /// One multiplexed connection per logical database, opened on first use.
     conns: Arc<tokio::sync::Mutex<HashMap<i64, MultiplexedConnection>>>,
+    /// Set by `close`, after which nothing is dialled again.
+    closed: Arc<AtomicBool>,
 }
 
 fn failed(e: redis::RedisError) -> AppError {
@@ -144,6 +147,7 @@ pub async fn connect(
         read_only: config.advanced.read_only,
         production: config.advanced.production,
         conns: Arc::default(),
+        closed: Arc::default(),
     };
     // The client connects lazily; a PING makes a bad host or login fail now.
     r.ping().await?;
@@ -204,6 +208,15 @@ pub struct KeyDetail {
     pub value: RedisValue,
 }
 
+/// What stands for bytes that are not text in a name or value shown.
+const UNREADABLE: char = '\u{FFFD}';
+
+fn not_text(what: &str) -> AppError {
+    AppError::Invalid(format!(
+        "That {what} is not text, so saving it here would change it. Use the console instead."
+    ))
+}
+
 fn lossy(bytes: &[u8]) -> (String, bool) {
     match std::str::from_utf8(bytes) {
         Ok(s) => (s.to_string(), false),
@@ -230,6 +243,9 @@ impl Redis {
             return Err(AppError::Invalid("No such Redis database".into()));
         }
         let mut map = self.conns.lock().await;
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(AppError::Invalid("This data source is disconnected.".into()));
+        }
         if let Some(c) = map.get(&db) {
             return Ok(c.clone());
         }
@@ -255,7 +271,9 @@ impl Redis {
     }
 
     pub async fn close(&self) {
-        self.conns.lock().await.clear();
+        let mut conns = self.conns.lock().await;
+        self.closed.store(true, Ordering::SeqCst);
+        conns.clear();
     }
 
     async fn info(&self, section: &str) -> AppResult<String> {
@@ -722,6 +740,17 @@ impl Redis {
     }
 
     /// Change one entry of an existing key.
+    /// Refuses to overwrite a hash value that is not text with its readable form.
+    async fn keeps_bytes(&self, db: i64, key: &str, field: &str, value: &str) -> AppResult<()> {
+        let current: Option<Vec<u8>> = self.run(db, redis::cmd("HGET").arg(key).arg(field)).await?;
+        match current {
+            Some(bytes) if value.contains(UNREADABLE) && std::str::from_utf8(&bytes).is_err() => {
+                Err(not_text("value"))
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub async fn edit(&self, db: i64, key: &str, edit: &RedisEdit) -> AppResult<()> {
         self.writable()?;
         if edit.payload() > MAX_STRING_BYTES {
@@ -738,6 +767,27 @@ impl Redis {
                 "That key is a {kind}, not a {}",
                 edit.kind()
             )));
+        }
+        // A name that is not text is shown with U+FFFD in it. Writing that
+        // back would add a second entry and leave the first.
+        match edit {
+            RedisEdit::HashSet { field, value } if field.contains(UNREADABLE) => {
+                let exists: bool = self.run(db, redis::cmd("HEXISTS").arg(key).arg(field)).await?;
+                if !exists {
+                    return Err(not_text("field name"));
+                }
+                self.keeps_bytes(db, key, field, value).await?;
+            }
+            RedisEdit::HashSet { field, value } if value.contains(UNREADABLE) => {
+                self.keeps_bytes(db, key, field, value).await?;
+            }
+            RedisEdit::ZAdd { member, .. } if member.contains(UNREADABLE) => {
+                let score: Option<f64> = self.run(db, redis::cmd("ZSCORE").arg(key).arg(member)).await?;
+                if score.is_none() {
+                    return Err(not_text("member"));
+                }
+            }
+            _ => {}
         }
         match edit {
             RedisEdit::SetString { value } => {

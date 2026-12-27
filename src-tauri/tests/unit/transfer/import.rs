@@ -238,8 +238,7 @@ async fn imports_a_file_into_a_table_and_rolls_back_on_a_bad_row() {
     assert_eq!(count(&db).await, 0);
 
     // Without that row everything goes in, converted.
-    let planned =
-        plan_edits(Driver::Sqlite, "main", "customers", &existing, &edits[..2]).unwrap();
+    let planned = plan_edits(Driver::Sqlite, "main", "customers", &existing, &edits[..2]).unwrap();
     assert!(db.apply_planned(&planned, true).await.unwrap().committed);
     assert_eq!(count(&db).await, 2);
     let crate::db::QueryRun::Ok { result } = db
@@ -254,4 +253,24 @@ async fn imports_a_file_into_a_table_and_rolls_back_on_a_bad_row() {
     assert_eq!(result.rows[0][0].as_str(), Some("Northwind"));
     assert_eq!(result.rows[0][2].as_str(), Some("2023-04-18"));
     assert!(result.rows[0][1].to_string().contains("1200"));
+}
+
+#[test]
+fn number_clean_up_refuses_what_it_would_change_the_meaning_of() {
+    for v in [
+        "1.200,50",
+        "1,5",
+        "1e5",
+        "12-34",
+        "1,00,000",
+        "5 kg",
+        "1.200.000",
+    ] {
+        assert!(clean_number(v).is_err(), "{v} -> {:?}", clean_number(v));
+    }
+    assert_eq!(clean_number("1,234,567.5").unwrap(), "1234567.5");
+    assert_eq!(clean_number("-$1,000").unwrap(), "-1000");
+    assert_eq!(clean_number("€ 12.50").unwrap(), "12.50");
+    assert_eq!(clean_number("12 500 £").unwrap(), "12500");
+    assert!(!guess(&["1.200,50", "3,75"]).needs_number_cleanup);
 }

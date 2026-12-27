@@ -409,7 +409,9 @@ fn changes_deserialize_from_the_front_end_shape() {
         matches!(&c[0], Change::AddColumn(a) if a.key == ColumnKey::PrimaryKey && a.position == Position::After("id".into()))
     );
     assert!(matches!(&c[1], Change::AddIndex(i) if i.columns == ["a"]));
-    assert!(serde_json::from_str::<Vec<Change>>(r#"[{"kind":"drop_database","name":"x"}]"#).is_err());
+    assert!(
+        serde_json::from_str::<Vec<Change>>(r#"[{"kind":"drop_database","name":"x"}]"#).is_err()
+    );
 }
 
 // ---- execution ----
@@ -458,6 +460,7 @@ async fn sqlite_applies_in_one_transaction_and_rolls_everything_back_on_failure(
             label: "ALTER TABLE".into(),
             change: 0,
             no_transaction: false,
+            guard: None,
             destructive: false,
         },
         Planned {
@@ -465,6 +468,7 @@ async fn sqlite_applies_in_one_transaction_and_rolls_everything_back_on_failure(
             label: "CREATE INDEX".into(),
             change: 1,
             no_transaction: false,
+            guard: None,
             destructive: false,
         },
     ];
@@ -491,6 +495,7 @@ async fn without_a_transaction_earlier_statements_stay_and_the_run_stops() {
             label: "ALTER TABLE".into(),
             change: 0,
             no_transaction: false,
+            guard: None,
             destructive: false,
         },
         Planned {
@@ -498,6 +503,7 @@ async fn without_a_transaction_earlier_statements_stay_and_the_run_stops() {
             label: "ALTER TABLE".into(),
             change: 1,
             no_transaction: false,
+            guard: None,
             destructive: false,
         },
         Planned {
@@ -505,6 +511,7 @@ async fn without_a_transaction_earlier_statements_stay_and_the_run_stops() {
             label: "ALTER TABLE".into(),
             change: 2,
             no_transaction: false,
+            guard: None,
             destructive: false,
         },
     ];
@@ -598,6 +605,7 @@ async fn live_postgres_apply() {
             label: "ALTER TABLE".into(),
             change: 0,
             no_transaction: false,
+            guard: None,
             destructive: false,
         },
         Planned {
@@ -605,6 +613,7 @@ async fn live_postgres_apply() {
             label: "ALTER TABLE".into(),
             change: 1,
             no_transaction: false,
+            guard: None,
             destructive: false,
         },
     ];
@@ -719,6 +728,7 @@ async fn live_mysql_apply() {
             label: "ALTER TABLE".into(),
             change: 0,
             no_transaction: false,
+            guard: None,
             destructive: false,
         },
         Planned {
@@ -726,6 +736,7 @@ async fn live_mysql_apply() {
             label: "ALTER TABLE".into(),
             change: 1,
             no_transaction: false,
+            guard: None,
             destructive: false,
         },
     ];
@@ -1010,7 +1021,9 @@ fn destructive_changes_deserialize_and_unknown_kinds_still_fail() {
     )
     .unwrap();
     assert_eq!(c.len(), 4);
-    assert!(serde_json::from_str::<Vec<Change>>(r#"[{"kind":"drop_database","name":"a"}]"#).is_err());
+    assert!(
+        serde_json::from_str::<Vec<Change>>(r#"[{"kind":"drop_database","name":"a"}]"#).is_err()
+    );
 }
 
 #[tokio::test]
@@ -1086,6 +1099,7 @@ fn val(c: &str, v: Option<&str>) -> Value {
     Value {
         column: c.into(),
         value: v.map(str::to_string),
+        kind: Default::default(),
     }
 }
 
@@ -1103,6 +1117,7 @@ async fn exercise_edits(db: &crate::db::Db, driver: Driver, schema: &str, table:
         RowEdit::Update {
             key: id("2"),
             set: vec![val("name", Some("two"))],
+            expect: vec![],
         },
         RowEdit::Delete { key: id("1") },
     ];
@@ -1129,6 +1144,7 @@ async fn exercise_edits(db: &crate::db::Db, driver: Driver, schema: &str, table:
         &[RowEdit::Update {
             key: id("2"),
             set: vec![val("name", Some("it's \\ me"))],
+            expect: vec![],
         }],
     )
     .unwrap();
@@ -1186,8 +1202,11 @@ async fn live_postgres_row_edits() {
     let var = |k: &str, d: &str| {
         std::env::var(format!("RECORDPRO_TEST_PG_{k}")).unwrap_or_else(|_| d.into())
     };
-    let mut c =
-        crate::connection::config::ConnectionConfig::sqlite("pg-edit".into(), "pg-edit".into(), String::new());
+    let mut c = crate::connection::config::ConnectionConfig::sqlite(
+        "pg-edit".into(),
+        "pg-edit".into(),
+        String::new(),
+    );
     c.driver = Driver::Postgres;
     c.file = None;
     c.host = host;
@@ -1228,8 +1247,11 @@ async fn live_mysql_row_edits() {
     let var = |k: &str, d: &str| {
         std::env::var(format!("RECORDPRO_TEST_MYSQL_{k}")).unwrap_or_else(|_| d.into())
     };
-    let mut c =
-        crate::connection::config::ConnectionConfig::sqlite("my-edit".into(), "my-edit".into(), String::new());
+    let mut c = crate::connection::config::ConnectionConfig::sqlite(
+        "my-edit".into(),
+        "my-edit".into(),
+        String::new(),
+    );
     c.driver = Driver::Mysql;
     c.file = None;
     c.host = host;
@@ -1371,8 +1393,11 @@ async fn live_postgres_destructive() {
     let var = |k: &str, d: &str| {
         std::env::var(format!("RECORDPRO_TEST_PG_{k}")).unwrap_or_else(|_| d.into())
     };
-    let mut c =
-        crate::connection::config::ConnectionConfig::sqlite("pg-d".into(), "pg-d".into(), String::new());
+    let mut c = crate::connection::config::ConnectionConfig::sqlite(
+        "pg-d".into(),
+        "pg-d".into(),
+        String::new(),
+    );
     c.driver = Driver::Postgres;
     c.file = None;
     c.host = host;
@@ -1415,8 +1440,11 @@ async fn live_mysql_destructive() {
     let var = |k: &str, d: &str| {
         std::env::var(format!("RECORDPRO_TEST_MYSQL_{k}")).unwrap_or_else(|_| d.into())
     };
-    let mut c =
-        crate::connection::config::ConnectionConfig::sqlite("my-d".into(), "my-d".into(), String::new());
+    let mut c = crate::connection::config::ConnectionConfig::sqlite(
+        "my-d".into(),
+        "my-d".into(),
+        String::new(),
+    );
     c.driver = Driver::Mysql;
     c.file = None;
     c.host = host;
@@ -1540,9 +1568,8 @@ fn views_can_only_be_dropped() {
 #[test]
 fn rename_target_is_checked() {
     let others = vec!["customers".to_string(), "Orders".to_string()];
-    let check = |d, to: &str| {
-        check_rename_target(d, "customers", to, &others, d == Driver::Postgres)
-    };
+    let check =
+        |d, to: &str| check_rename_target(d, "customers", to, &others, d == Driver::Postgres);
     assert!(check(Driver::Sqlite, "orders").is_err());
     assert!(check(Driver::Mysql, "ORDERS").is_err());
     assert!(check(Driver::Postgres, "orders").is_ok());
@@ -1581,7 +1608,13 @@ async fn sqlite_runs_each_table_action() {
         .execute(&pool)
         .await
         .unwrap();
-    run("customers", Change::RenameTable { to: "clients".into() }).await;
+    run(
+        "customers",
+        Change::RenameTable {
+            to: "clients".into(),
+        },
+    )
+    .await;
     run("clients", Change::TruncateTable).await;
     let (rows,): (i64,) = sqlx::query_as("SELECT count(*) FROM clients")
         .fetch_one(&pool)
@@ -1594,7 +1627,10 @@ async fn sqlite_runs_each_table_action() {
 
 // ---- a locked table ----
 
-fn server(prefix: &str, driver: Driver) -> Option<(crate::connection::config::ConnectionConfig, Option<String>)> {
+fn server(
+    prefix: &str,
+    driver: Driver,
+) -> Option<(crate::connection::config::ConnectionConfig, Option<String>)> {
     let var = |k: &str| std::env::var(format!("RECORDPRO_TEST_{prefix}_{k}")).ok();
     let host = var("HOST")?;
     let mut c = crate::connection::config::ConnectionConfig::sqlite(
@@ -1617,6 +1653,7 @@ fn drop_of(table: &str) -> Vec<Planned> {
         label: "DROP TABLE".into(),
         change: 0,
         no_transaction: false,
+        guard: None,
         destructive: true,
     }]
 }
@@ -1629,7 +1666,10 @@ async fn live_postgres_gives_up_on_a_locked_table() {
     let pool = crate::db::drivers::postgres::connect(&c, password.as_deref(), None)
         .await
         .unwrap();
-    for s in ["DROP TABLE IF EXISTS rp_locked", "CREATE TABLE rp_locked (id int)"] {
+    for s in [
+        "DROP TABLE IF EXISTS rp_locked",
+        "CREATE TABLE rp_locked (id int)",
+    ] {
         sqlx::raw_sql(s).execute(&pool).await.unwrap();
     }
     let mut holder = pool.acquire().await.unwrap();
@@ -1646,10 +1686,22 @@ async fn live_postgres_gives_up_on_a_locked_table() {
     .await
     .expect("the drop waited on the lock")
     .unwrap();
-    assert!(report.statements[0].error.as_deref().unwrap().contains("lock timeout"));
+    assert!(
+        report.statements[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("lock timeout")
+    );
     assert!(report.rolled_back);
-    sqlx::raw_sql("ROLLBACK").execute(&mut *holder).await.unwrap();
-    sqlx::raw_sql("DROP TABLE rp_locked").execute(&pool).await.unwrap();
+    sqlx::raw_sql("ROLLBACK")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    sqlx::raw_sql("DROP TABLE rp_locked")
+        .execute(&pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1660,7 +1712,10 @@ async fn live_mysql_gives_up_on_a_locked_table() {
     let pool = crate::db::drivers::mysql::connect(&c, password.as_deref(), None)
         .await
         .unwrap();
-    for s in ["DROP TABLE IF EXISTS rp_locked", "CREATE TABLE rp_locked (id int)"] {
+    for s in [
+        "DROP TABLE IF EXISTS rp_locked",
+        "CREATE TABLE rp_locked (id int)",
+    ] {
         sqlx::raw_sql(s).execute(&pool).await.unwrap();
     }
     let mut holder = pool.acquire().await.unwrap();
@@ -1678,8 +1733,17 @@ async fn live_mysql_gives_up_on_a_locked_table() {
     .await
     .expect("the drop waited on the lock")
     .unwrap();
-    assert!(report.statements[0].error.as_deref().unwrap().contains("Lock wait timeout"));
-    sqlx::raw_sql("ROLLBACK").execute(&mut *holder).await.unwrap();
+    assert!(
+        report.statements[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("Lock wait timeout")
+    );
+    sqlx::raw_sql("ROLLBACK")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
     drop(holder);
     // The short wait must not stay on the pooled connection.
     for _ in 0..4 {
@@ -1689,7 +1753,10 @@ async fn live_mysql_gives_up_on_a_locked_table() {
             .unwrap();
         assert!(wait > 1000, "lock_wait_timeout left at {wait}");
     }
-    sqlx::raw_sql("DROP TABLE rp_locked").execute(&pool).await.unwrap();
+    sqlx::raw_sql("DROP TABLE rp_locked")
+        .execute(&pool)
+        .await
+        .unwrap();
 }
 
 #[test]
@@ -1747,7 +1814,10 @@ async fn live_postgres_drops_materialized_views_and_foreign_tables() {
         assert_eq!(planned[0].sql, expected);
         assert!(db.apply_planned(&planned, true).await.unwrap().committed);
     }
-    sqlx::raw_sql("DROP SERVER rp_far").execute(&pool).await.unwrap();
+    sqlx::raw_sql("DROP SERVER rp_far")
+        .execute(&pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1758,7 +1828,10 @@ async fn live_postgres_gives_up_on_a_locked_table_outside_a_transaction() {
     let pool = crate::db::drivers::postgres::connect(&c, password.as_deref(), None)
         .await
         .unwrap();
-    for s in ["DROP TABLE IF EXISTS rp_locked2", "CREATE TABLE rp_locked2 (id int)"] {
+    for s in [
+        "DROP TABLE IF EXISTS rp_locked2",
+        "CREATE TABLE rp_locked2 (id int)",
+    ] {
         sqlx::raw_sql(s).execute(&pool).await.unwrap();
     }
     let mut holder = pool.acquire().await.unwrap();
@@ -1775,8 +1848,17 @@ async fn live_postgres_gives_up_on_a_locked_table_outside_a_transaction() {
     .await
     .expect("the drop waited on the lock")
     .unwrap();
-    assert!(report.statements[0].error.as_deref().unwrap().contains("lock timeout"));
-    sqlx::raw_sql("ROLLBACK").execute(&mut *holder).await.unwrap();
+    assert!(
+        report.statements[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("lock timeout")
+    );
+    sqlx::raw_sql("ROLLBACK")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
     drop(holder);
     // The limit must not stay on the pooled connection.
     for _ in 0..4 {
@@ -1786,7 +1868,10 @@ async fn live_postgres_gives_up_on_a_locked_table_outside_a_transaction() {
             .unwrap();
         assert_eq!(wait, "0");
     }
-    sqlx::raw_sql("DROP TABLE rp_locked2").execute(&pool).await.unwrap();
+    sqlx::raw_sql("DROP TABLE rp_locked2")
+        .execute(&pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

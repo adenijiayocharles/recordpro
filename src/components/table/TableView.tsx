@@ -1,3 +1,4 @@
+import { fromText } from "@/lib/grid/binary";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatCount } from "@/lib/grid/format";
 import { DataGrid, type GridEdit } from "@/components/table/DataGrid";
@@ -185,13 +186,14 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       valueAt,
       rowState: (row) => (isNew(row) ? "new" : deletes.has(keyOf(keyAt(row))) ? "deleted" : undefined),
       isChanged: (row, column) => (isNew(row) ? !!inserts[row - loaded.length]?.values.some((v) => v.column === column) : !!updates.get(keyOf(keyAt(row)))?.set.some((v) => v.column === column)),
-      commit: (row, column, text) => {
+      commit: (row, column, typed) => {
+        const at = table.columns.findIndex((c) => c.name === column);
+        const text = typed === null ? null : fromText(typed, table.columns[at]?.data_type ?? "", loaded[row]?.[at] ?? null);
         if (isNew(row)) {
           setRowEdits((e) => editInsertCell(e, row - loaded.length, column, text));
           return;
         }
-        const original = cellText(loaded[row][table.columns.findIndex((c) => c.name === column)] ?? null);
-        setRowEdits((e) => editCell(e, keyAt(row), column, original, text));
+        setRowEdits((e) => editCell(e, keyAt(row), column, loaded[row][at] ?? null, text));
       },
       selection: picked,
       onSelect: setPicked,
@@ -213,7 +215,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       addRows: (made) =>
         setRowEdits((e) =>
           made.reduce(
-            (acc, cells) => addInsertValues(acc, cells.flatMap((v, i) => (v === undefined || !table.columns[i] ? [] : [{ column: table.columns[i].name, value: v }]))),
+            (acc, cells) => addInsertValues(acc, cells.flatMap((v, i) => (v === undefined || !table.columns[i] ? [] : [{ column: table.columns[i].name, value: v === null ? null : fromText(v, table.columns[i].data_type, null) }]))),
             e,
           ),
         ),
@@ -466,6 +468,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
               onSelectColumn={setSelected}
               driver={conn.config.driver}
               sqlTable={qualifiedName(conn.config.driver, schema, table.name)}
+              filled={detail?.columns}
               onQuickFilter={(_, condition) => applyFilter(joinFilter(filter, condition))}
               follow={follow}
               referencing={referencing}
