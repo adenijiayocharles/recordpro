@@ -12,7 +12,7 @@ Package manager is pnpm. Run from the repo root unless noted.
 
 - `pnpm install`, then `pnpm tauri dev` runs the desktop app (Vite on port 1420 plus the Rust backend).
 - `pnpm build` type-checks (`tsc`) and builds the front end. `pnpm exec tsc --noEmit` is the type check alone.
-- In `src-tauri/`: `cargo test` runs the database-layer tests, `cargo test pages_and_counts` runs one test by name (a substring matches), `cargo clippy --all-targets` lints.
+- In `src-tauri/`: `cargo test` runs the database-layer tests, `cargo test pages_and_counts` runs one test by name (a substring matches), `cargo clippy --all-targets` lints, `cargo fmt` formats (CI runs `cargo fmt --check`).
 - `pnpm lint` runs ESLint (typescript-eslint and the React hooks rules). Two hook rules are off on purpose, see `eslint.config.js`.
 - `pnpm package` (`tauri build`) makes the release `.app` and `.dmg` under `src-tauri/target/release/bundle/`. It is a full release build (LTO, one codegen unit), so it takes minutes and adds a few GB to `target/`. The app is unsigned unless `APPLE_SIGNING_IDENTITY` is set; notarization also needs `APPLE_ID`, `APPLE_PASSWORD` (an app-specific password) and `APPLE_TEAM_ID` in the environment, never in the repo. The icon is drawn in `design/app-icon.svg` (the app's own database mark, not a vendor logo); regenerate every size with `rsvg-convert -w 1024 -h 1024 design/app-icon.svg -o /tmp/icon.png && pnpm tauri icon /tmp/icon.png`, then delete the `android/` and `ios/` folders it adds under `src-tauri/icons`.
 - `pnpm test` runs the front-end unit tests (vitest, SQL statement splitting and generation in `src/tests/lib/db/sql.test.ts`).
