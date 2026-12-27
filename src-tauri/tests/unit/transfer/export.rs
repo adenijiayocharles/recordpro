@@ -304,3 +304,12 @@ fn writes_files_safely() {
     assert!(write_file("", b"x", true).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_diagram_can_be_saved_as_svg() {
+    // The usual temporary folder is hidden, which the file check refuses.
+    let dir = tempfile::Builder::new().prefix("rp").tempdir().unwrap();
+    let path = dir.path().join("shop.svg");
+    write_file(path.to_str().unwrap(), b"<svg/>", false).unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "<svg/>");
+}
