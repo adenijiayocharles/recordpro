@@ -75,7 +75,11 @@ pub async fn export(pool: &SqlitePool, req: &ExportRequest, out: &mut Output) ->
     write(&mut tx, req, out).await
 }
 
-async fn write(conn: &mut SqliteConnection, req: &ExportRequest, out: &mut Output) -> AppResult<()> {
+async fn write(
+    conn: &mut SqliteConnection,
+    req: &ExportRequest,
+    out: &mut Output,
+) -> AppResult<()> {
     let special = special(&mut *conn).await?;
     let rows = sqlx::query(
         r"SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER BY name",
@@ -106,7 +110,10 @@ async fn write(conn: &mut SqliteConnection, req: &ExportRequest, out: &mut Outpu
 
     out.write("-- RecordPro schema export (SQLite, built in)\n")?;
     for what in left_out(&special) {
-        out.write(&format!("-- Not included: {}\n", what.replace(['\r', '\n'], " ")))?;
+        out.write(&format!(
+            "-- Not included: {}\n",
+            what.replace(['\r', '\n'], " ")
+        ))?;
     }
     if !req.structure() {
         out.write("-- Data only: triggers already in the target run as rows are added.\n")?;
@@ -145,7 +152,9 @@ async fn write(conn: &mut SqliteConnection, req: &ExportRequest, out: &mut Outpu
         if req.wants(ObjectKind::Triggers) {
             for t in of("trigger") {
                 // A trigger on a view cannot be made without the view.
-                let on_view = objects.iter().any(|o| o.kind == "view" && o.name == t.table);
+                let on_view = objects
+                    .iter()
+                    .any(|o| o.kind == "view" && o.name == t.table);
                 if !on_view || req.wants(ObjectKind::Views) {
                     out.write(&statement(&t.sql))?;
                 }
@@ -181,7 +190,10 @@ fn is_shell_terminator(line: &str) -> bool {
             .map(|_| &line[2..])
     });
     rest.is_some_and(|r| {
-        r.is_empty() || r.starts_with(char::is_whitespace) || r.starts_with("/*") || r.starts_with("--")
+        r.is_empty()
+            || r.starts_with(char::is_whitespace)
+            || r.starts_with("/*")
+            || r.starts_with("--")
     })
 }
 
@@ -203,8 +215,7 @@ fn check_definition(o: &Object) -> AppResult<()> {
     // and would read the lines after it as its own commands.
     let mut before = 0;
     let shell_ends_early = body.split_inclusive('\n').any(|line| {
-        let ends = is_shell_terminator(line)
-            && is_complete(&format!("{}\n;", &body[..before]));
+        let ends = is_shell_terminator(line) && is_complete(&format!("{}\n;", &body[..before]));
         before += line.len();
         ends
     });
@@ -223,13 +234,14 @@ fn check_definition(o: &Object) -> AppResult<()> {
 
 async fn rows_of(conn: &mut SqliteConnection, table: &str, out: &mut Output) -> AppResult<()> {
     // Generated columns (hidden 2 and 3) are worked out again on load.
-    let columns: Vec<String> = sqlx::query("SELECT name FROM pragma_table_xinfo(?1) WHERE hidden = 0 ORDER BY cid")
-        .bind(table)
-        .fetch_all(&mut *conn)
-        .await?
-        .iter()
-        .map(|r| Ok(quote_ident(&r.try_get::<String, _>(0)?)))
-        .collect::<AppResult<_>>()?;
+    let columns: Vec<String> =
+        sqlx::query("SELECT name FROM pragma_table_xinfo(?1) WHERE hidden = 0 ORDER BY cid")
+            .bind(table)
+            .fetch_all(&mut *conn)
+            .await?
+            .iter()
+            .map(|r| Ok(quote_ident(&r.try_get::<String, _>(0)?)))
+            .collect::<AppResult<_>>()?;
     // `quote` stops text at a NUL character, so such a value is written as bytes.
     let literals: Vec<String> = columns
         .iter()

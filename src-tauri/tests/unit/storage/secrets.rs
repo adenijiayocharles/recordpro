@@ -241,3 +241,21 @@ mod moved {
         );
     }
 }
+
+#[test]
+fn a_save_that_fails_leaves_the_secrets_as_they_were() {
+    let store = MemoryStore::default();
+    let secrets = |p: Option<&str>, s: Option<&str>| Secrets {
+        password: p.map(|v| Secret::new(v.into())),
+        ssh_secret: s.map(|v| Secret::new(v.into())),
+    };
+    save(&store, "a", &secrets(Some("old"), None)).unwrap();
+    let failed = save_with(&store, "a", &secrets(Some("new"), Some("ssh")), || {
+        Err(AppError::Invalid("disk full".into()))
+    });
+    assert!(failed.is_err());
+    let now = status(&store, "a").unwrap();
+    assert!(now.password && !now.ssh_secret);
+    let (password, _) = resolve(&store, "a", &Secrets::default()).unwrap();
+    assert_eq!(password.unwrap().as_str(), "old");
+}

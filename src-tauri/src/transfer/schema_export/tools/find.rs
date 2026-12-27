@@ -45,22 +45,38 @@ fn probe(dir: &Path, name: &str) -> Option<(Tool, bool)> {
     let output = Command::new(&path).arg("--version").output().ok()?;
     let version = String::from_utf8_lossy(&output.stdout);
     let (major, mariadb) = parse_version(&version)?;
-    let stable = !["alpha", "beta", "devel", "rc"]
-        .iter()
-        .any(|early| version.contains(&format!("{major}{early}")) || version.contains(&format!("-{early}")));
-    Some((Tool { path, major, mariadb }, stable))
+    let stable = !["alpha", "beta", "devel", "rc"].iter().any(|early| {
+        version.contains(&format!("{major}{early}")) || version.contains(&format!("-{early}"))
+    });
+    Some((
+        Tool {
+            path,
+            major,
+            mariadb,
+        },
+        stable,
+    ))
 }
 
 /// The tool in the folder chosen in Settings, else the best one in `dirs`: new
 /// enough for a server of version `minimum`, then finished, then newest.
 pub fn find_for(name: &str, extra: Option<&Path>, dirs: &[PathBuf], minimum: u32) -> Option<Tool> {
-    extra.and_then(|dir| probe(dir, name)).map(|(tool, _)| tool).or_else(|| {
-        let rank = |(tool, stable): &(Tool, bool)| (tool.major >= minimum, *stable, tool.major);
-        dirs.iter()
-            .filter_map(|dir| probe(dir, name))
-            .reduce(|best, next| if rank(&next) > rank(&best) { next } else { best })
-            .map(|(tool, _)| tool)
-    })
+    extra
+        .and_then(|dir| probe(dir, name))
+        .map(|(tool, _)| tool)
+        .or_else(|| {
+            let rank = |(tool, stable): &(Tool, bool)| (tool.major >= minimum, *stable, tool.major);
+            dirs.iter()
+                .filter_map(|dir| probe(dir, name))
+                .reduce(|best, next| {
+                    if rank(&next) > rank(&best) {
+                        next
+                    } else {
+                        best
+                    }
+                })
+                .map(|(tool, _)| tool)
+        })
 }
 
 #[cfg(test)]
@@ -88,7 +104,11 @@ pub fn default_dirs() -> Vec<PathBuf> {
         .unwrap_or_default();
     // A relative entry would run whatever sits in the current folder.
     dirs.retain(|dir| dir.is_absolute());
-    for fixed in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/local/mysql/bin"] {
+    for fixed in [
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/local/mysql/bin",
+    ] {
         dirs.push(fixed.into());
     }
     dirs.extend(bins("/opt/homebrew/opt"));

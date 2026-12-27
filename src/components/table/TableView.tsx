@@ -57,7 +57,7 @@ interface Props {
 export function TableView({ conn, schema, table, active, onStatus, view, onView, onOpenInEditor, onSchemaChanged, externalReload, onOpenReference, openFilter, columnRequest, onColumnRequestDone }: Props) {
   const [picked, setPicked] = useState<{ from: number; to: number } | null>(null);
   const {
-    sort, setSort, pageIndex, setPageIndex, page, error, setError, loading, filter, filterDraft, setFilterDraft, filterError,
+    sort, setSort, pageIndex, setPageIndex, page, error, setError, loading, filter, filterDraft, setFilterDraft, filterError, slow, stop,
     orderDraft, setOrderDraft, orderError, applyFilter, run, cycleSort, reloads, reload, offset, total, shown, from, to, lastPage,
   } = useTablePage({ conn, schema, table, view, externalReload, onFilterApplied: () => setPicked(null) });
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
@@ -431,6 +431,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
         filterDraft={filterDraft}
         onFilterDraft={setFilterDraft}
         filterError={filterError}
+        onStop={slow ? stop : undefined}
         orderDraft={orderDraft}
         onOrderDraft={setOrderDraft}
         orderError={orderError}

@@ -41,7 +41,9 @@ pub fn run() {
                 &dir.join("history.sqlite"),
             ))?;
             app.manage(connection::state::AppState {
-                store: storage::store::ConnectionStore::new(dir.join("connections.json")),
+                store: Arc::new(storage::store::ConnectionStore::new(
+                    dir.join("connections.json"),
+                )),
                 secrets: Arc::new(storage::secrets::Keychain),
                 history,
                 conns: connection::state::Connections::default(),
@@ -66,6 +68,7 @@ pub fn run() {
             commands::connections::disconnect,
             commands::connections::get_schema,
             commands::connections::table_page,
+            commands::connections::cancel_page,
             commands::schema::table_detail,
             commands::schema::list_column_types,
             commands::schema::table_ddl,

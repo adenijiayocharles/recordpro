@@ -1,4 +1,9 @@
 # Run with `cargo deny check advisories` (cargo install cargo-deny).
+# Only what is released is audited: the app ships for macOS alone. Remove this
+# before releasing for another system, so its libraries are audited too.
+[graph]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+
 [advisories]
 yanked = "deny"
 ignore = [

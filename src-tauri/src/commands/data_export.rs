@@ -138,18 +138,22 @@ pub async fn export_rows(
     to: Destination,
     state: State<'_, AppState>,
 ) -> AppResult<ExportOutcome> {
-    export::check_complete(&rows)?;
     let driver = state.conns.get(&id).await?.config.driver;
-    let mut exporter = Exporter::new(
-        options.clone(),
-        columns,
-        driver,
-        crate::db::quote::q(driver, &name),
-    )?;
-    let mut text = exporter.begin();
-    text.push_str(&exporter.rows(&rows));
-    text.push_str(&exporter.end());
-    deliver(text, rows.len() as u64, &options, &to)
+    // Formatting and writing are off the threads other commands run on.
+    blocking(move || {
+        export::check_complete(&rows)?;
+        let mut exporter = Exporter::new(
+            options.clone(),
+            columns,
+            driver,
+            crate::db::quote::q(driver, &name),
+        )?;
+        let mut text = exporter.begin();
+        text.push_str(&exporter.rows(&rows));
+        text.push_str(&exporter.end());
+        deliver(text, rows.len() as u64, &options, &to)
+    })
+    .await
 }
 
 /// What the first rows will look like, for the dialog's preview.
@@ -163,17 +167,23 @@ pub async fn export_preview(
     state: State<'_, AppState>,
 ) -> AppResult<String> {
     let driver = state.conns.get(&id).await?.config.driver;
-    let mut exporter = Exporter::new(options, columns, driver, name)?;
-    let mut text = exporter.begin();
-    text.push_str(&exporter.rows(&rows));
-    text.push_str(&exporter.end());
-    Ok(text)
+    blocking(move || {
+        let mut exporter = Exporter::new(options, columns, driver, name)?;
+        let mut text = exporter.begin();
+        text.push_str(&exporter.rows(&rows));
+        text.push_str(&exporter.end());
+        Ok(text)
+    })
+    .await
 }
 
 /// Save text the user asked to save (a table's DDL, for one), to a path they chose.
 #[tauri::command]
 pub async fn save_text(path: String, text: String, overwrite: bool) -> AppResult<String> {
-    Ok(export::write_file(&path, text.as_bytes(), overwrite)?
-        .display()
-        .to_string())
+    blocking(move || {
+        Ok(export::write_file(&path, text.as_bytes(), overwrite)?
+            .display()
+            .to_string())
+    })
+    .await
 }

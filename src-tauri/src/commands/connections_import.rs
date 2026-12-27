@@ -54,7 +54,9 @@ pub async fn import_scan(state: State<'_, AppState>) -> AppResult<Vec<Found>> {
 pub async fn import_read_file(path: String, state: State<'_, AppState>) -> AppResult<Found> {
     let path = std::path::PathBuf::from(path);
     if !path.is_absolute() {
-        return Err(AppError::Invalid("Choose a file from the file picker".into()));
+        return Err(AppError::Invalid(
+            "Choose a file from the file picker".into(),
+        ));
     }
     read(None, path, &state).await
 }

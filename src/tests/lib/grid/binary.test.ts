@@ -5,7 +5,7 @@ import { cellText as shown } from "@/lib/grid/cellDisplay";
 import { toInList, toInsertSql, toJson, toMarkdown, toTsv } from "@/lib/grid/copyFormats";
 import { quickCondition } from "@/lib/db/quickFilter";
 import { cellText, editCell, keyOf } from "@/lib/db/edits";
-import { fromText } from "@/lib/grid/binary";
+import { binaryText, fromText } from "@/lib/grid/binary";
 
 const col = (name: string): ColumnInfo => ({ name, data_type: "varbinary(8)", not_null: false, primary_key: false, foreign_key: false });
 const bytes: Cell = { $binary: 2, $hex: "0AFF" };
@@ -76,4 +76,11 @@ describe("infinite numbers", () => {
     expect(fromText("-Infinity", "TEXT", "a")).toBe("-Infinity");
     expect(editCell([], [{ column: "id", value: "1" }], "r", inf, { $real: "-Infinity" })).toEqual([]);
   });
+});
+
+describe("a text value too large to be sent", () => {
+  const cut = { $binary: 2000000, $text: true, $check: "AB" };
+  it("says it is text", () => expect(binaryText(cut)).toBe("<text 2000000 bytes>"));
+  it("stays without its contents when copied and pasted back", () => expect(fromText("<text 2000000 bytes>", "text", "a")).toEqual({ $binary: 2000000 }));
+  it("is replaced by typed text, never read as bytes", () => expect(fromText("0x41", "varchar", cut)).toBe("0x41"));
 });

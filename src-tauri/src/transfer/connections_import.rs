@@ -139,7 +139,11 @@ fn cand(
     file: Option<&str>,
 ) -> Candidate {
     let sqlite = driver == Driver::Sqlite;
-    let host = if sqlite { String::new() } else { clean(host, 255) };
+    let host = if sqlite {
+        String::new()
+    } else {
+        clean(host, 255)
+    };
     let port = match port {
         _ if sqlite => 0,
         Some(p) if (1..=65535).contains(&p) => p as u16,
@@ -154,9 +158,21 @@ fn cand(
         driver,
         host,
         port,
-        database: if sqlite { String::new() } else { clean(database, 255) },
-        user: if sqlite { String::new() } else { clean(user, 255) },
-        file: if sqlite { file.map(|f| clean(f, 4096)) } else { None },
+        database: if sqlite {
+            String::new()
+        } else {
+            clean(database, 255)
+        },
+        user: if sqlite {
+            String::new()
+        } else {
+            clean(user, 255)
+        },
+        file: if sqlite {
+            file.map(|f| clean(f, 4096))
+        } else {
+            None
+        },
         existing: false,
     }
 }
@@ -267,7 +283,11 @@ pub fn datagrip(main: &str, local: Option<&str>, project: Option<&str>) -> AppRe
             .or_else(|| child_text(n, "user-name"))
             .unwrap_or_default();
         c.name = clean(name, 120);
-        c.user = if c.driver == Driver::Sqlite { String::new() } else { clean(&user, 255) };
+        c.user = if c.driver == Driver::Sqlite {
+            String::new()
+        } else {
+            clean(&user, 255)
+        };
         out.push(c);
     }
     Ok(out.finish())
@@ -285,16 +305,24 @@ fn child_text(n: roxmltree::Node, tag: &str) -> Option<String> {
 
 pub fn dbeaver(text: &str) -> AppResult<Parsed> {
     let root: Value = serde_json::from_str(text).map_err(|_| bad("a DBeaver connections file"))?;
-    let root = root.as_object().ok_or_else(|| bad("a DBeaver connections file"))?;
+    let root = root
+        .as_object()
+        .ok_or_else(|| bad("a DBeaver connections file"))?;
     let mut out = Parsed::default();
     let Some(conns) = root.get("connections") else {
         return Ok(out);
     };
-    let conns = conns.as_object().ok_or_else(|| bad("a DBeaver connections file"))?;
+    let conns = conns
+        .as_object()
+        .ok_or_else(|| bad("a DBeaver connections file"))?;
     for v in conns.values() {
         let name = json_text(v.get("name"));
         let kind = json_text(v.get("provider"));
-        let kind = if kind.is_empty() { json_text(v.get("driver")) } else { kind };
+        let kind = if kind.is_empty() {
+            json_text(v.get("driver"))
+        } else {
+            kind
+        };
         let Some(driver) = driver_of(&kind) else {
             out.skip();
             continue;
@@ -325,11 +353,16 @@ pub fn dbeaver(text: &str) -> AppResult<Parsed> {
 pub fn tableplus(bytes: &[u8]) -> AppResult<Parsed> {
     let value = plist::Value::from_reader(std::io::Cursor::new(bytes))
         .map_err(|_| bad("a TablePlus connections file"))?;
-    let list = value.as_array().ok_or_else(|| bad("a TablePlus connections file"))?;
+    let list = value
+        .as_array()
+        .ok_or_else(|| bad("a TablePlus connections file"))?;
     let text = |d: &plist::Dictionary, k: &str| -> String {
         match d.get(k) {
             Some(plist::Value::String(s)) => s.clone(),
-            Some(v) => v.as_signed_integer().map(|i| i.to_string()).unwrap_or_default(),
+            Some(v) => v
+                .as_signed_integer()
+                .map(|i| i.to_string())
+                .unwrap_or_default(),
             None => String::new(),
         }
     };
@@ -345,7 +378,15 @@ pub fn tableplus(bytes: &[u8]) -> AppResult<Parsed> {
         };
         let name = text(d, "ConnectionName");
         if driver == Driver::Sqlite {
-            out.push(cand(&name, driver, "", None, "", "", Some(&text(d, "DatabasePath"))));
+            out.push(cand(
+                &name,
+                driver,
+                "",
+                None,
+                "",
+                "",
+                Some(&text(d, "DatabasePath")),
+            ));
         } else {
             out.push(cand(
                 &name,
@@ -423,13 +464,19 @@ async fn rows(path: &Path, sql: &'static str, what: &str) -> AppResult<Vec<Sqlit
     let mut conn = sqlx::SqliteConnection::connect_with(&opts)
         .await
         .map_err(|_| bad(what))?;
-    let rows = sqlx::query(sql).fetch_all(&mut conn).await.map_err(|_| bad(what));
+    let rows = sqlx::query(sql)
+        .fetch_all(&mut conn)
+        .await
+        .map_err(|_| bad(what));
     let _ = conn.close().await;
     rows
 }
 
 fn opt_text(r: &SqliteRow, i: usize) -> String {
-    r.try_get::<Option<String>, _>(i).ok().flatten().unwrap_or_default()
+    r.try_get::<Option<String>, _>(i)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 fn opt_int(r: &SqliteRow, i: usize) -> Option<i64> {
@@ -500,18 +547,25 @@ pub fn read_capped(path: &Path) -> AppResult<Vec<u8>> {
         return Err(AppError::Invalid("That is not a file".into()));
     }
     if meta.len() > MAX_FILE {
-        return Err(AppError::Invalid("That file is too large to be a connections file".into()));
+        return Err(AppError::Invalid(
+            "That file is too large to be a connections file".into(),
+        ));
     }
     let mut buf = Vec::new();
-    std::fs::File::open(path)?.take(MAX_FILE + 1).read_to_end(&mut buf)?;
+    std::fs::File::open(path)?
+        .take(MAX_FILE + 1)
+        .read_to_end(&mut buf)?;
     if buf.len() as u64 > MAX_FILE {
-        return Err(AppError::Invalid("That file is too large to be a connections file".into()));
+        return Err(AppError::Invalid(
+            "That file is too large to be a connections file".into(),
+        ));
     }
     Ok(buf)
 }
 
 fn read_text(path: &Path) -> AppResult<String> {
-    String::from_utf8(read_capped(path)?).map_err(|_| AppError::Invalid("That file is not text".into()))
+    String::from_utf8(read_capped(path)?)
+        .map_err(|_| AppError::Invalid("That file is not text".into()))
 }
 
 fn read_head(path: &Path) -> Vec<u8> {
@@ -582,21 +636,34 @@ pub fn well_known(home: &Path) -> Vec<(Tool, PathBuf)> {
         let mut dirs: Vec<PathBuf> = dirs.flatten().map(|d| d.path()).collect();
         dirs.sort();
         for dir in dirs {
-            let is_datagrip = dir
-                .file_name()
-                .is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("datagrip"));
+            let is_datagrip = dir.file_name().is_some_and(|n| {
+                n.to_string_lossy()
+                    .to_ascii_lowercase()
+                    .starts_with("datagrip")
+            });
             if !is_datagrip {
                 continue;
             }
             add(Tool::DataGrip, dir.join("options/dataSources.xml"));
             let recent = dir.join("options/recentProjects.xml");
-            let Ok(text) = read_text(&recent) else { continue };
-            let Ok(doc) = roxmltree::Document::parse(&text) else { continue };
+            let Ok(text) = read_text(&recent) else {
+                continue;
+            };
+            let Ok(doc) = roxmltree::Document::parse(&text) else {
+                continue;
+            };
             let home_text = home.to_string_lossy();
-            for key in doc.descendants().filter(|n| n.has_tag_name("entry")).filter_map(|n| n.attribute("key")) {
+            for key in doc
+                .descendants()
+                .filter(|n| n.has_tag_name("entry"))
+                .filter_map(|n| n.attribute("key"))
+            {
                 let project = PathBuf::from(key.replace("$USER_HOME$", &home_text));
                 if project.is_absolute() {
-                    add(Tool::DataGrip, project.join(".idea").join("dataSources.xml"));
+                    add(
+                        Tool::DataGrip,
+                        project.join(".idea").join("dataSources.xml"),
+                    );
                 }
             }
         }
@@ -618,7 +685,10 @@ pub fn well_known(home: &Path) -> Vec<(Tool, PathBuf)> {
         }
     }
 
-    add(Tool::TablePlus, support.join("com.tinyapp.TablePlus/Data/Connections.plist"));
+    add(
+        Tool::TablePlus,
+        support.join("com.tinyapp.TablePlus/Data/Connections.plist"),
+    );
     add(Tool::PgAdmin, support.join("pgadmin/pgadmin4.db"));
     add(Tool::PgAdmin, home.join(".pgadmin/pgadmin4.db"));
     add(Tool::Beekeeper, support.join("beekeeper-studio/app.db"));

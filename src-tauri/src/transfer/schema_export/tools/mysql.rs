@@ -40,7 +40,11 @@ pub fn args(
     }
 
     let ssl = &config.ssl;
-    let mode = if ssl.enabled { ssl.mode } else { SslMode::Disable };
+    let mode = if ssl.enabled {
+        ssl.mode
+    } else {
+        SslMode::Disable
+    };
     let ca = ssl.ca_cert.as_deref().filter(|c| !c.is_empty());
     let verifies = matches!(mode, SslMode::VerifyCa | SslMode::VerifyFull);
     if verifies && ca.is_none() {
@@ -80,14 +84,25 @@ pub fn args(
         flag("--set-gtid-purged=OFF");
     }
     if mode != SslMode::Disable {
-        for (name, file) in [("ssl-ca", &ssl.ca_cert), ("ssl-cert", &ssl.client_cert), ("ssl-key", &ssl.client_key)] {
+        for (name, file) in [
+            ("ssl-ca", &ssl.ca_cert),
+            ("ssl-cert", &ssl.client_cert),
+            ("ssl-key", &ssl.client_key),
+        ] {
             if let Some(file) = file.as_deref().filter(|f| !f.is_empty()) {
                 flag(&format!("--{name}={}", expand_home(file).to_string_lossy()));
             }
         }
     }
 
-    for f in ["--default-character-set=utf8mb4", "--single-transaction", "--hex-blob", "--no-tablespaces", "--skip-add-drop-table", "--skip-comments"] {
+    for f in [
+        "--default-character-set=utf8mb4",
+        "--single-transaction",
+        "--hex-blob",
+        "--no-tablespaces",
+        "--skip-add-drop-table",
+        "--skip-comments",
+    ] {
         flag(f);
     }
     let with_tables = req.wants(ObjectKind::Tables);
@@ -107,7 +122,11 @@ pub fn args(
         }
     }
     let triggers = structure && with_tables && req.wants(ObjectKind::Triggers);
-    flag(if triggers { "--triggers" } else { "--skip-triggers" });
+    flag(if triggers {
+        "--triggers"
+    } else {
+        "--skip-triggers"
+    });
     if structure && req.wants(ObjectKind::Functions) {
         flag("--routines");
     }
@@ -192,17 +211,32 @@ pub async fn export(
     file.open(&options)?
         .write_all(option_file(connection.password.unwrap_or_default()).as_bytes())?;
     let (views, tables) = names;
-    let args = args(connection.config, &options, req, views, tables, tool, connection.tunnel_port)
-        .map_err(AppError::Invalid)?;
+    let args = args(
+        connection.config,
+        &options,
+        req,
+        views,
+        tables,
+        tool,
+        connection.tunnel_port,
+    )
+    .map_err(AppError::Invalid)?;
 
     let grants = req.wants(ObjectKind::Grants);
-    let name = if tool.mariadb { "MariaDB's mysqldump" } else { "mysqldump" };
+    let name = if tool.mariadb {
+        "MariaDB's mysqldump"
+    } else {
+        "mysqldump"
+    };
     out.write(&format!(
         "-- RecordPro schema export (MySQL, made with {name} {}). Load with: mysql --binary-mode < this-file\n",
         tool.major
     ))?;
     for note in notes {
-        out.write(&format!("-- Not included: {}\n", note.replace(['\r', '\n'], " ")))?;
+        out.write(&format!(
+            "-- Not included: {}\n",
+            note.replace(['\r', '\n'], " ")
+        ))?;
     }
     if req.contents != Contents::Data && !grants {
         out.write("-- Warning: triggers and events run as the account that loads this script; views and routines run as their caller.\n")?;
@@ -216,12 +250,25 @@ pub async fn export(
     out.object("Writing the script with mysqldump");
     let command = process(&tool.path, &args);
     run::start(command, "mysqldump")?
-        .copy(out, |line| if grants { line.to_string() } else { without_definer(line) })
+        .copy(out, |line| {
+            if grants {
+                line.to_string()
+            } else {
+                without_definer(line)
+            }
+        })
         .await?;
     if !grants && req.contents != Contents::Data && req.wants(ObjectKind::Functions) {
         for (kind, name) in routines {
-            let kind = if kind == "PROCEDURE" { "PROCEDURE" } else { "FUNCTION" };
-            out.write(&format!("ALTER {kind} {} SQL SECURITY INVOKER;\n", quote_ident(name)))?;
+            let kind = if kind == "PROCEDURE" {
+                "PROCEDURE"
+            } else {
+                "FUNCTION"
+            };
+            out.write(&format!(
+                "ALTER {kind} {} SQL SECURITY INVOKER;\n",
+                quote_ident(name)
+            ))?;
         }
     }
     Ok(())

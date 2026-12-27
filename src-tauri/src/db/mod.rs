@@ -8,13 +8,14 @@ pub mod drivers;
 pub mod edit;
 pub mod query_error;
 pub mod quote;
-pub mod words;
 pub mod sample;
+pub mod watch;
+pub mod words;
 
 use drivers::{mongo, mysql, postgres, redis_console, redisdb, sqlite};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sqlx::{Connection, MySqlConnection, MySqlPool, PgConnection, PgPool, SqlitePool};
 
@@ -137,12 +138,31 @@ pub enum QueryRun {
     Error { error: QueryError },
 }
 
+/// Requests to stop what a SQLite session is running, counted so that one made
+/// as a statement starts is not mistaken for one made for the statement before.
+#[derive(Default)]
+pub struct Stop {
+    asked: AtomicU64,
+    /// How many had been made when the current statement started.
+    before: AtomicU64,
+}
+
+impl Stop {
+    pub fn request(&self) {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn raised(&self) -> bool {
+        self.asked.load(Ordering::SeqCst) > self.before.load(Ordering::SeqCst)
+    }
+}
+
 /// One pinned connection. Closed, not returned to the pool, when it is
 /// dropped, so an open transaction or a changed setting cannot leak to the
 /// next user of the pool.
 pub enum Session {
     /// With the flag that stops what it is running: SQLite has no server to ask.
-    Sqlite(sqlx::SqliteConnection, Arc<AtomicBool>),
+    Sqlite(sqlx::SqliteConnection, Arc<Stop>),
     Postgres(sqlx::PgConnection),
     MySql(sqlx::MySqlConnection),
 }
@@ -170,7 +190,7 @@ impl Session {
     }
 
     /// Setting this stops the statement a SQLite session is running.
-    pub fn stopper(&self) -> Option<Arc<AtomicBool>> {
+    pub fn stopper(&self) -> Option<Arc<Stop>> {
         match self {
             Session::Sqlite(_, stop) => Some(stop.clone()),
             Session::Postgres(_) | Session::MySql(_) => None,
@@ -196,10 +216,12 @@ impl Session {
     pub async fn run_from(&mut self, sql: &str, skip: u64, fetch_size: usize) -> QueryRun {
         let outcome = match self {
             Session::Sqlite(c, stop) => {
-                // Waits for a statement still being stopped, so that lowering
-                // the flag cannot let it carry on.
+                // Only requests made from here on are for this statement.
+                let asked = stop.asked.load(Ordering::SeqCst);
+                // Waits for a statement still being stopped, which must go on
+                // seeing its own request.
                 let _ = c.lock_handle().await;
-                stop.store(false, Ordering::SeqCst);
+                stop.before.store(asked, Ordering::SeqCst);
                 sqlite::run_from(c, sql, skip, fetch_size).await
             }
             Session::Postgres(c) => postgres::run_from(c, sql, skip, fetch_size).await,
@@ -388,12 +410,12 @@ impl Db {
         Ok(match self {
             Db::Sqlite(p) => {
                 let mut conn = p.acquire().await?.detach();
-                let stop = Arc::new(AtomicBool::new(false));
+                let stop = Arc::new(Stop::default());
                 let asked = stop.clone();
                 // Returning false interrupts the statement, which undoes it.
                 conn.lock_handle()
                     .await?
-                    .set_progress_handler(1000, move || !asked.load(Ordering::SeqCst));
+                    .set_progress_handler(1000, move || !asked.raised());
                 // The sample lives in memory only while a connection to it is
                 // open, so the pool gets its own back before this one is used.
                 drop(p.acquire().await?);
@@ -415,7 +437,8 @@ impl Db {
         match self {
             Db::Postgres(p) => {
                 let limit = p.options().get_acquire_timeout();
-                let mut conn = within(limit, PgConnection::connect_with(&p.connect_options())).await?;
+                let mut conn =
+                    within(limit, PgConnection::connect_with(&p.connect_options())).await?;
                 sqlx::query("SELECT pg_cancel_backend($1::int4)")
                     .bind(i32::try_from(backend).unwrap_or(0))
                     .execute(&mut conn)
@@ -424,7 +447,8 @@ impl Db {
             }
             Db::MySql(p) => {
                 let limit = p.options().get_acquire_timeout();
-                let mut conn = within(limit, MySqlConnection::connect_with(&p.connect_options())).await?;
+                let mut conn =
+                    within(limit, MySqlConnection::connect_with(&p.connect_options())).await?;
                 // KILL takes no bind parameter; the id is a number we read from the server.
                 sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                     "KILL QUERY {}",

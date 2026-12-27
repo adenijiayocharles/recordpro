@@ -34,53 +34,46 @@ pub struct CompareResult {
     pub elapsed_ms: u64,
 }
 
+/// Every row of a table, read by one statement, so that a table being written to
+/// is seen as it was at one moment.
+async fn load_rows(
+    conn: &OpenConn,
+    schema: &str,
+    table: &str,
+    most: usize,
+) -> AppResult<(Vec<String>, Vec<Vec<serde_json::Value>>)> {
+    let detail = conn.db.table_detail(schema, table).await?;
+    let columns: Vec<String> = detail.columns.iter().map(|c| c.name.clone()).collect();
+    let too_many = || {
+        AppError::Invalid(format!(
+            "{table} has more than {most} rows, which is too many to compare here"
+        ))
+    };
+    // Counted first, so an oversized table is refused without being read.
+    let counted = conn.db.page(schema, table, None, 0, 1, None, None).await?;
+    if counted.total > most as i64 {
+        return Err(too_many());
+    }
+    let mut rows = Vec::new();
+    conn.db
+        .stream_table(schema, table, 1000, &mut |chunk| {
+            rows.extend_from_slice(chunk);
+            // Rows may have arrived since the count.
+            if rows.len() > most {
+                return Err(too_many());
+            }
+            Ok(())
+        })
+        .await?;
+    Ok((columns, rows))
+}
+
 async fn load_side(
     state: &AppState,
     side: &Side,
-    key: &[String],
 ) -> AppResult<(Vec<String>, Vec<Vec<serde_json::Value>>, Driver)> {
     let conn = state.conns.get(&side.id).await?;
-    let detail = conn.db.table_detail(&side.schema, &side.table).await?;
-    let columns: Vec<String> = detail.columns.iter().map(|c| c.name.clone()).collect();
-    // Sorted on the key so that paging neither skips nor repeats a row.
-    let sort = key
-        .first()
-        .and_then(|k| columns.iter().find(|c| c.eq_ignore_ascii_case(k)))
-        .map(|column| Sort {
-            column: column.clone(),
-            dir: crate::db::SortDir::Asc,
-        });
-    let mut rows = Vec::new();
-    // Counting the table once is enough; every later page reuses that count.
-    let mut counted = None;
-    loop {
-        let page = conn
-            .db
-            .page(
-                &side.schema,
-                &side.table,
-                sort.as_ref(),
-                rows.len() as i64,
-                crate::db::MAX_PAGE_SIZE,
-                counted,
-                None,
-            )
-            .await?;
-        counted = Some(page.total);
-        if page.rows.is_empty() {
-            break;
-        }
-        rows.extend(page.rows);
-        if rows.len() > MAX_COMPARE_ROWS {
-            return Err(AppError::Invalid(format!(
-                "{} has more than {MAX_COMPARE_ROWS} rows, which is too many to compare here",
-                side.table
-            )));
-        }
-        if rows.len() as i64 >= page.total {
-            break;
-        }
-    }
+    let (columns, rows) = load_rows(&conn, &side.schema, &side.table, MAX_COMPARE_ROWS).await?;
     Ok((columns, rows, conn.config.driver))
 }
 
@@ -96,8 +89,32 @@ pub async fn compare_tables(
     state: State<'_, AppState>,
 ) -> AppResult<CompareResult> {
     let started = std::time::Instant::now();
-    let (lc, lrows, ldriver) = load_side(&state, &left, &key).await?;
-    let (rc, rrows, rdriver) = load_side(&state, &right, &key).await?;
+    let (lc, lrows, ldriver) = load_side(&state, &left).await?;
+    let (rc, rrows, rdriver) = load_side(&state, &right).await?;
+    // Matching and writing the scripts is a lot of CPU for large tables.
+    blocking(move || {
+        let sides = (left, right, key, left_name, right_name);
+        let loaded = (lc, lrows, ldriver, rc, rrows, rdriver);
+        report(sides, loaded, started)
+    })
+    .await
+}
+
+type Sides = (Side, Side, Vec<String>, String, String);
+type Loaded = (
+    Vec<String>,
+    Vec<Vec<serde_json::Value>>,
+    Driver,
+    Vec<String>,
+    Vec<Vec<serde_json::Value>>,
+    Driver,
+);
+
+fn report(
+    (left, right, key, left_name, right_name): Sides,
+    (lc, lrows, ldriver, rc, rrows, rdriver): Loaded,
+    started: std::time::Instant,
+) -> AppResult<CompareResult> {
     let diff: Diff = compare::compare(
         compare::Table {
             columns: &lc,
@@ -145,6 +162,7 @@ pub async fn compare_tables(
     });
     let shown = rows.len().min(MAX_DIFF_ROWS);
     rows.truncate(shown);
+    compare::cut_for_window(&mut rows, crate::db::MAX_RESULT_BYTES);
     Ok(CompareResult {
         columns: diff.columns,
         left_only_columns: diff.left_only_columns,
@@ -162,3 +180,7 @@ pub async fn compare_tables(
         elapsed_ms: started.elapsed().as_millis() as u64,
     })
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/commands/data_compare.rs"]
+mod tests;

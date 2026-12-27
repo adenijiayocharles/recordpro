@@ -140,7 +140,7 @@ async fn entries_older_than_ninety_days_are_purged() {
     h.add_at(entry("old", true), now - 91 * day).await.unwrap();
     h.add_at(entry("edge", true), now - 89 * day).await.unwrap();
     h.add_at(entry("new", true), now).await.unwrap();
-    assert_eq!(h.purge(now).await.unwrap(), 1);
+    assert_eq!(h.purge_days(now, 90).await.unwrap(), 1);
     let kept: Vec<_> = h
         .list(None, 50)
         .await
@@ -162,6 +162,33 @@ async fn a_shorter_period_purges_more_and_zero_is_one_day() {
     assert_eq!(h.purge_days(now, 7).await.unwrap(), 1);
     assert_eq!(h.purge_days(now, 0).await.unwrap(), 1);
     assert_eq!(h.list(None, 50).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn opening_keeps_what_the_longest_setting_would_keep() {
+    // The "Keep history for" setting arrives after the file is open, so opening
+    // must not delete anything a longer choice would have kept.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.sqlite");
+    let now = now_ms();
+    let day = 24 * 60 * 60 * 1000;
+    let h = History::open(&path).await.unwrap();
+    h.add_at(entry("within a year", true), now - 200 * day)
+        .await
+        .unwrap();
+    h.add_at(entry("older", true), now - 366 * day)
+        .await
+        .unwrap();
+    drop(h);
+    let h = History::open(&path).await.unwrap();
+    let kept: Vec<_> = h
+        .list(None, 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.sql)
+        .collect();
+    assert_eq!(kept, ["within a year"]);
 }
 
 #[tokio::test]

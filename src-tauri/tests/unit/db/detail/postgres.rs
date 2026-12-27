@@ -122,9 +122,7 @@ async fn live_detail() {
     );
     assert_eq!(d.stats.rows_estimate, Some(50));
     assert!(d.stats.total_bytes.unwrap() > 0);
-    assert!(
-        d.stats.owner.is_some() && d.stats.last_analyzed.as_deref().unwrap().ends_with('Z')
-    );
+    assert!(d.stats.owner.is_some() && d.stats.last_analyzed.as_deref().unwrap().ends_with('Z'));
     assert!(d.stats.comment.as_deref().unwrap().contains("It's quoted"));
 
     let o = table_detail(&pool, "rp_detail", "orders").await.unwrap();
@@ -167,13 +165,13 @@ async fn live_ddl_round_trips() {
         !ddl.contains("customers_email_key ON"),
         "constraint-backed indexes are not repeated"
     );
-    assert!(ddl.contains(
-        "COMMENT ON TABLE rp_detail.customers IS 'One row per account. It''s quoted.';"
-    ));
     assert!(
         ddl.contains(
-            "COMMENT ON COLUMN rp_detail.customers.mrr IS 'Monthly recurring revenue';"
+            "COMMENT ON TABLE rp_detail.customers IS 'One row per account. It''s quoted.';"
         )
+    );
+    assert!(
+        ddl.contains("COMMENT ON COLUMN rp_detail.customers.mrr IS 'Monthly recurring revenue';")
     );
 
     let bare = table_ddl(
@@ -321,7 +319,10 @@ async fn live_ddl_owner_and_grants() {
     let off = table_ddl(&pool, "rp_detail", "customers", DdlOptions::default())
         .await
         .unwrap();
-    assert!(!off.contains("OWNER TO") && !off.contains("GRANT "), "{off}");
+    assert!(
+        !off.contains("OWNER TO") && !off.contains("GRANT "),
+        "{off}"
+    );
 
     let with = DdlOptions {
         grants: true,
@@ -352,8 +353,7 @@ async fn live_ddl_owner_and_grants() {
         "{ddl}"
     );
     assert!(
-        !ddl
-            .lines()
+        !ddl.lines()
             .any(|l| l.starts_with("GRANT ") && l.ends_with(&format!(" TO {};", qi(&me)))),
         "the owner's own privileges are implied: {ddl}"
     );
@@ -480,8 +480,15 @@ async fn live_custom_types_lists_enums_and_domains_but_no_builtins_or_arrays() {
     let types = custom_types(&pool).await.unwrap();
     assert!(types.contains(&"rp_types.mood".to_string()), "{types:?}");
     assert!(types.contains(&"rp_types.posint".to_string()), "{types:?}");
-    sqlx::query("DROP SCHEMA rp_types CASCADE").execute(&pool).await.unwrap();
-    assert!(!types.iter().any(|t| t == "int4" || t == "text" || t.starts_with('_') || t.contains("[]")));
+    sqlx::query("DROP SCHEMA rp_types CASCADE")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        !types
+            .iter()
+            .any(|t| t == "int4" || t == "text" || t.starts_with('_') || t.contains("[]"))
+    );
 }
 
 /// Functions and operators that fit the catalog's own column types better than
@@ -541,7 +548,9 @@ async fn live_catalog_queries_call_nothing_planted_in_public() {
     let mut c = cfg().unwrap();
     c.database = "rp_trip".into();
     let password = std::env::var("RECORDPRO_TEST_PG_PASSWORD").ok();
-    let pool = connect(&c, password.as_deref(), None).await.expect("connect");
+    let pool = connect(&c, password.as_deref(), None)
+        .await
+        .expect("connect");
     for sql in [
         "CREATE SCHEMA rp_t",
         "CREATE TYPE rp_t.mood AS ENUM ('ok')",
@@ -571,7 +580,10 @@ async fn live_catalog_queries_call_nothing_planted_in_public() {
             .fetch_all(&pool)
             .await
             .unwrap();
-        fired.extend(rows.iter().map(|r| format!("{step}: {}", r.get::<String, _>(0))));
+        fired.extend(
+            rows.iter()
+                .map(|r| format!("{step}: {}", r.get::<String, _>(0))),
+        );
         run(&pool, "DELETE FROM public.rp_log").await;
     };
     let mut failed: Vec<String> = Vec::new();
@@ -597,7 +609,10 @@ async fn live_catalog_queries_call_nothing_planted_in_public() {
                 fk_last: qualify,
                 ..DdlOptions::default()
             };
-            step!(format!("ddl {t}"), table_ddl(&pool, "rp_t", t, options).await);
+            step!(
+                format!("ddl {t}"),
+                table_ddl(&pool, "rp_t", t, options).await
+            );
         }
         step!(
             format!("page {t}"),

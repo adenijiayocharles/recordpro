@@ -18,14 +18,14 @@ use crate::storage::store::ConnectionStore;
 /// Everything the commands share.
 pub struct AppState {
     pub dir: PathBuf,
-    pub store: ConnectionStore,
+    pub store: Arc<ConnectionStore>,
     pub secrets: Arc<dyn SecretStore>,
     pub history: History,
     pub conns: Connections,
     pub exports: Exports,
 }
 
-/// The exports that are running, so one can be told to stop.
+/// The exports and table pages that are running, so one can be told to stop.
 #[derive(Default)]
 pub struct Exports(
     std::sync::Mutex<HashMap<String, Arc<AtomicBool>>>,
@@ -90,6 +90,7 @@ pub struct OpenConn {
 impl OpenConn {
     /// A page of a table. The filter is SQL the user typed, so on a read-only
     /// source it runs where it cannot write.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub async fn page(
         &self,
@@ -101,19 +102,89 @@ impl OpenConn {
         known_total: Option<i64>,
         filter: Option<&str>,
     ) -> AppResult<db::Page> {
-        match &self.db {
-            Db::Postgres(pool) if self.config.advanced.read_only => {
-                db::drivers::postgres::page_read_only(
-                    pool, schema, table, sort, offset, limit, known_total, filter,
+        self.page_watched(
+            schema,
+            table,
+            sort,
+            offset,
+            limit,
+            known_total,
+            filter,
+            None,
+        )
+        .await
+    }
+
+    /// A page of a table, ended by the source's query time limit or by `stop`.
+    /// The filter is SQL the user typed, so on a read-only source it runs where
+    /// it cannot write.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn page_watched(
+        &self,
+        schema: &str,
+        table: &str,
+        sort: Option<&db::Sort>,
+        offset: i64,
+        limit: i64,
+        known_total: Option<i64>,
+        filter: Option<&str>,
+        stop: Option<&AtomicBool>,
+    ) -> AppResult<db::Page> {
+        use db::drivers::{mysql, postgres, sqlite};
+        let watch = db::watch::Watch {
+            limit: Some(Duration::from_secs(
+                self.config.advanced.query_timeout_secs.max(1),
+            )),
+            stop,
+        };
+        let mut page = match &self.db {
+            Db::Sqlite(p) => {
+                sqlite::page_watched(
+                    p,
+                    schema,
+                    table,
+                    sort,
+                    offset,
+                    limit,
+                    known_total,
+                    filter,
+                    watch,
                 )
                 .await
             }
-            other => {
-                other
-                    .page(schema, table, sort, offset, limit, known_total, filter)
-                    .await
+            Db::Postgres(p) => {
+                postgres::page_in(
+                    p,
+                    self.config.advanced.read_only,
+                    schema,
+                    table,
+                    sort,
+                    offset,
+                    limit,
+                    known_total,
+                    filter,
+                    watch,
+                )
+                .await
             }
-        }
+            Db::MySql(p) => {
+                mysql::page_watched(
+                    p,
+                    schema,
+                    table,
+                    sort,
+                    offset,
+                    limit,
+                    known_total,
+                    filter,
+                    watch,
+                )
+                .await
+            }
+            Db::Mongo(_) | Db::Redis(_) => Err(db::not_sql()),
+        }?;
+        db::binary::cut_to_fit(&mut page.rows, db::MAX_RESULT_BYTES);
+        Ok(page)
     }
 
     /// The window asks before changing a production source. This is where that
@@ -284,7 +355,7 @@ struct Pinned {
     /// The server's id for the connection.
     backend: Option<i64>,
     /// The same for SQLite, which is stopped from inside the process.
-    stop: Option<Arc<AtomicBool>>,
+    stop: Option<Arc<db::Stop>>,
 }
 
 const STOP_LIMIT: Duration = Duration::from_secs(3);
@@ -374,7 +445,7 @@ impl Connections {
             return Ok(false);
         };
         if let Some(stop) = &pinned.stop {
-            stop.store(true, Ordering::SeqCst);
+            stop.request();
             return Ok(true);
         }
         match pinned.backend {

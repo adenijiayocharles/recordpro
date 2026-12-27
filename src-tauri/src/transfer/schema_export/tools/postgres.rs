@@ -9,8 +9,8 @@ use tokio::process::Command;
 use crate::connection::config::{ConnectionConfig, SslMode};
 use crate::connection::tunnel::expand_home;
 use crate::error::{AppError, AppResult};
-use crate::transfer::schema_export::postgres::psql_would_obey;
 use crate::transfer::schema_export::output::Output;
+use crate::transfer::schema_export::postgres::psql_would_obey;
 use crate::transfer::schema_export::tools::find::Tool;
 use crate::transfer::schema_export::tools::run;
 use crate::transfer::schema_export::{Contents, ExportRequest, ObjectKind};
@@ -34,15 +34,26 @@ pub fn env(
     if !config.user.is_empty() {
         set("PGUSER", &config.user);
     }
-    let database = if config.database.is_empty() { &config.user } else { &config.database };
+    let database = if config.database.is_empty() {
+        &config.user
+    } else {
+        &config.database
+    };
     set("PGDATABASE", database);
     if let Some(password) = password.filter(|p| !p.is_empty()) {
         set("PGPASSWORD", password);
     }
     set("PGCLIENTENCODING", "UTF8");
-    set("PGCONNECT_TIMEOUT", &config.advanced.connect_timeout_secs.max(2).to_string());
+    set(
+        "PGCONNECT_TIMEOUT",
+        &config.advanced.connect_timeout_secs.max(2).to_string(),
+    );
     let ssl = &config.ssl;
-    let mode = if ssl.enabled { ssl.mode } else { SslMode::Disable };
+    let mode = if ssl.enabled {
+        ssl.mode
+    } else {
+        SslMode::Disable
+    };
     let ca = ssl.ca_cert.as_deref().filter(|c| !c.is_empty());
     set(
         "PGSSLMODE",
@@ -63,7 +74,10 @@ pub fn env(
             }
             None => {}
         }
-        for (key, file) in [("PGSSLCERT", &ssl.client_cert), ("PGSSLKEY", &ssl.client_key)] {
+        for (key, file) in [
+            ("PGSSLCERT", &ssl.client_cert),
+            ("PGSSLKEY", &ssl.client_key),
+        ] {
             if let Some(file) = file.as_deref().filter(|f| !f.is_empty()) {
                 set(key, &expand_home(file).to_string_lossy());
             }
@@ -81,11 +95,36 @@ struct Entry<'a> {
 
 /// Longer names first, so `TABLE DATA` is not read as `TABLE`.
 const TYPES: [&str; 30] = [
-    "MATERIALIZED VIEW DATA", "MATERIALIZED VIEW", "SEQUENCE OWNED BY", "SEQUENCE SET", "SEQUENCE",
-    "TABLE DATA", "TABLE ATTACH", "TABLE", "FK CONSTRAINT", "CHECK CONSTRAINT", "CONSTRAINT",
-    "DEFAULT ACL", "DEFAULT", "INDEX ATTACH", "INDEX", "TRIGGER", "RULE", "VIEW", "FUNCTION",
-    "PROCEDURE", "AGGREGATE", "SHELL TYPE", "TYPE", "DOMAIN", "COMMENT", "ACL", "ROW SECURITY",
-    "POLICY", "STATISTICS", "BLOBS",
+    "MATERIALIZED VIEW DATA",
+    "MATERIALIZED VIEW",
+    "SEQUENCE OWNED BY",
+    "SEQUENCE SET",
+    "SEQUENCE",
+    "TABLE DATA",
+    "TABLE ATTACH",
+    "TABLE",
+    "FK CONSTRAINT",
+    "CHECK CONSTRAINT",
+    "CONSTRAINT",
+    "DEFAULT ACL",
+    "DEFAULT",
+    "INDEX ATTACH",
+    "INDEX",
+    "TRIGGER",
+    "RULE",
+    "VIEW",
+    "FUNCTION",
+    "PROCEDURE",
+    "AGGREGATE",
+    "SHELL TYPE",
+    "TYPE",
+    "DOMAIN",
+    "COMMENT",
+    "ACL",
+    "ROW SECURITY",
+    "POLICY",
+    "STATISTICS",
+    "BLOBS",
 ];
 
 /// Entries of `pg_restore -l -v`: `id; oid oid TYPE schema name owner`, each
@@ -95,7 +134,10 @@ fn entries(list: &str) -> Vec<Entry<'_>> {
     for line in list.lines() {
         if let Some(ids) = line.strip_prefix(";\tdepends on: ") {
             if let Some(last) = found.last_mut() {
-                last.depends = ids.split_whitespace().filter_map(|i| i.parse().ok()).collect();
+                last.depends = ids
+                    .split_whitespace()
+                    .filter_map(|i| i.parse().ok())
+                    .collect();
             }
             continue;
         }
@@ -106,7 +148,11 @@ fn entries(list: &str) -> Vec<Entry<'_>> {
         let described = rest.splitn(3, ' ').nth(2).unwrap_or_default();
         let kind = TYPES
             .iter()
-            .find(|t| described.strip_prefix(**t).is_some_and(|r| r.starts_with(' ')))
+            .find(|t| {
+                described
+                    .strip_prefix(**t)
+                    .is_some_and(|r| r.starts_with(' '))
+            })
             .copied()
             .unwrap_or("");
         found.push(Entry {
@@ -135,12 +181,17 @@ pub fn filter_list(list: &str, kinds: &BTreeSet<ObjectKind>, contents: Contents)
             let wanted = match e.kind {
                 "TABLE" | "TABLE DATA" => has(ObjectKind::Tables),
                 "VIEW" => has(ObjectKind::Views),
-                "MATERIALIZED VIEW" | "MATERIALIZED VIEW DATA" => has(ObjectKind::MaterializedViews),
+                "MATERIALIZED VIEW" | "MATERIALIZED VIEW DATA" => {
+                    has(ObjectKind::MaterializedViews)
+                }
                 "FUNCTION" | "PROCEDURE" | "AGGREGATE" => has(ObjectKind::Functions),
                 "TYPE" | "SHELL TYPE" | "DOMAIN" => has(ObjectKind::Types),
                 "TRIGGER" => has(ObjectKind::Triggers),
                 // An identity column's sequence is part of its table.
-                "SEQUENCE" if !owned.contains(&e.id) && e.depends.iter().any(|d| kind_of.get(d) == Some(&"TABLE")) => {
+                "SEQUENCE"
+                    if !owned.contains(&e.id)
+                        && e.depends.iter().any(|d| kind_of.get(d) == Some(&"TABLE")) =>
+                {
                     has(ObjectKind::Tables)
                 }
                 "SEQUENCE" => has(ObjectKind::Sequences),
@@ -159,9 +210,24 @@ pub fn filter_list(list: &str, kinds: &BTreeSet<ObjectKind>, contents: Contents)
             .filter(|e| {
                 matches!(
                     e.kind,
-                    "COMMENT" | "ACL" | "DEFAULT" | "CONSTRAINT" | "FK CONSTRAINT" | "CHECK CONSTRAINT" | "INDEX"
-                        | "INDEX ATTACH" | "TABLE ATTACH" | "TRIGGER" | "RULE" | "POLICY" | "ROW SECURITY"
-                        | "STATISTICS" | "SEQUENCE OWNED BY" | "SEQUENCE SET" | "TABLE DATA" | "MATERIALIZED VIEW DATA"
+                    "COMMENT"
+                        | "ACL"
+                        | "DEFAULT"
+                        | "CONSTRAINT"
+                        | "FK CONSTRAINT"
+                        | "CHECK CONSTRAINT"
+                        | "INDEX"
+                        | "INDEX ATTACH"
+                        | "TABLE ATTACH"
+                        | "TRIGGER"
+                        | "RULE"
+                        | "POLICY"
+                        | "ROW SECURITY"
+                        | "STATISTICS"
+                        | "SEQUENCE OWNED BY"
+                        | "SEQUENCE SET"
+                        | "TABLE DATA"
+                        | "MATERIALIZED VIEW DATA"
                 ) && !gone.contains(&e.id)
                     && e.depends.iter().any(|d| gone.contains(d))
             })
@@ -177,7 +243,10 @@ pub fn filter_list(list: &str, kinds: &BTreeSet<ObjectKind>, contents: Contents)
         .filter(|e| !gone.contains(&e.id))
         .filter(|e| match contents {
             Contents::StructureAndData => true,
-            Contents::Structure => !matches!(e.kind, "TABLE DATA" | "SEQUENCE SET" | "MATERIALIZED VIEW DATA" | "BLOBS"),
+            Contents::Structure => !matches!(
+                e.kind,
+                "TABLE DATA" | "SEQUENCE SET" | "MATERIALIZED VIEW DATA" | "BLOBS"
+            ),
             Contents::Data => matches!(e.kind, "TABLE DATA" | "SEQUENCE SET"),
         })
         .map(|e| format!("{}\n", e.line))
@@ -208,7 +277,9 @@ impl Guard {
                 Some(key) => self.key = Some(key.to_string()),
                 None => self.open_text |= !blank,
             },
-            Some(key) if line.strip_prefix("\\unrestrict ") == Some(key.as_str()) => self.closed = true,
+            Some(key) if line.strip_prefix("\\unrestrict ") == Some(key.as_str()) => {
+                self.closed = true
+            }
             Some(_) => {
                 if self.closed && !blank {
                     self.open_text = true;
@@ -285,7 +356,10 @@ pub async fn export(
         dump.major
     ))?;
     for note in notes {
-        out.write(&format!("-- Not included: {}\n", note.replace(['\r', '\n'], " ")))?;
+        out.write(&format!(
+            "-- Not included: {}\n",
+            note.replace(['\r', '\n'], " ")
+        ))?;
     }
 
     out.object("Writing the script");
@@ -309,7 +383,10 @@ pub async fn export(
             "This pg_restore is too old to protect the script from commands hidden in names or bodies. Update it, or use the built-in exporter.".into(),
         ));
     }
-    if !req.wants(ObjectKind::Grants) && req.contents != Contents::Data && req.wants(ObjectKind::Functions) {
+    if !req.wants(ObjectKind::Grants)
+        && req.contents != Contents::Data
+        && req.wants(ObjectKind::Functions)
+    {
         out.write(&invoker_lines(definers)?)?;
     }
     Ok(())

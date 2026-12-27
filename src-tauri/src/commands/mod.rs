@@ -4,14 +4,14 @@
 
 use std::time::Duration;
 
-use crate::transfer::compare::{self, Diff, DiffKind, DiffRow, Script, Target};
 use crate::db::change::{self, ApplyReport, Change, Planned};
 use crate::db::detail::{DdlOptions, ForeignKey, Plan, TableDetail};
-use crate::db::edit::{self, RowEdit};
 use crate::db::drivers::mongo::{
     AggregateResult, ExportRequest, FindRequest, FindResult, IndexInfo, IndexRequest, Mongo,
 };
 use crate::db::drivers::redisdb::{ConsoleReply, KeyDetail, Redis, RedisEdit, ScanResult};
+use crate::db::edit::{self, RowEdit};
+use crate::transfer::compare::{self, Diff, DiffKind, DiffRow, Script, Target};
 use crate::transfer::export::{self, ExportOptions, Exporter};
 use crate::transfer::import::{self, ColumnMapping, Guess, ImportOptions};
 use crate::transfer::mongo_export::{self, DocFormat};
@@ -19,11 +19,11 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::connection::config::{ConnectionConfig, Driver, SecretStatus, Secrets};
+use crate::connection::state::{self, AppState, OpenConn};
 use crate::db::{Db, Page, QueryError, QueryRun, Schema, Sort, sample};
 use crate::error::{AppError, AppResult};
 use crate::storage::history::HistoryEntry;
-use crate::connection::state::{self, AppState, OpenConn};
-use crate::{storage::secrets, connection::tunnel};
+use crate::{connection::tunnel, storage::secrets};
 
 pub mod connections;
 pub mod connections_import;

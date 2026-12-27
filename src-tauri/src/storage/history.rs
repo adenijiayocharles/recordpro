@@ -1,6 +1,7 @@
-//! Query history: what was run, where, when and how it went. Kept 90 days in a
-//! SQLite file in the app data folder. The statements are stored as typed, so
-//! the file is private to the user (mode 0600) like the connections file.
+//! Query history: what was run, where, when and how it went. Kept in a SQLite
+//! file in the app data folder, 90 days unless the setting says otherwise. The
+//! statements are stored as typed, so the file is private to the user (mode
+//! 0600) like the connections file.
 
 use std::path::Path;
 
@@ -10,7 +11,8 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 
 use crate::error::AppResult;
 
-pub const RETENTION_DAYS: i64 = 90;
+/// The longest the "Keep history for" setting can ask for.
+const MAX_RETENTION_DAYS: i64 = 365;
 /// A longer statement (a pasted dump, say) is kept only up to here.
 const MAX_SQL_BYTES: usize = 64 * 1024;
 const MAX_MESSAGE_BYTES: usize = 4 * 1024;
@@ -180,18 +182,15 @@ impl History {
             .execute(&pool)
             .await?;
         let history = Self { pool };
-        history.purge(now_ms()).await?;
+        // The "Keep history for" setting only arrives once the window is up, so
+        // nothing a longer choice would keep is deleted here.
+        history.purge_days(now_ms(), MAX_RETENTION_DAYS).await?;
         Ok(history)
     }
 
-    /// Delete entries older than the retention period, as of `now`.
-    pub async fn purge(&self, now: i64) -> AppResult<u64> {
-        self.purge_days(now, RETENTION_DAYS).await
-    }
-
-    /// Delete entries older than `days` (1 to 365, so a bad value can never wipe everything).
+    /// Delete entries older than `days` as of `now` (1 to 365, so a bad value can never wipe everything).
     pub async fn purge_days(&self, now: i64, days: i64) -> AppResult<u64> {
-        let cutoff = now - days.clamp(1, 365) * 24 * 60 * 60 * 1000;
+        let cutoff = now - days.clamp(1, MAX_RETENTION_DAYS) * 24 * 60 * 60 * 1000;
         Ok(sqlx::query("DELETE FROM history WHERE ts_ms < ?1")
             .bind(cutoff)
             .execute(&self.pool)

@@ -1,5 +1,6 @@
 use super::*;
 use crate::db::drivers::sqlite;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 async fn memory_conn(name: &str) -> OpenConn {
     OpenConn {
@@ -1328,18 +1329,32 @@ async fn a_table_filter_cannot_switch_off_read_only_on_postgres() {
     let mut cfg = conn.config.clone();
     cfg.advanced.read_only = true;
     let password = std::env::var("RECORDPRO_TEST_PG_PASSWORD").ok();
-    let safe = open(&cfg, password.as_deref(), None, dir.path()).await.unwrap();
+    let safe = open(&cfg, password.as_deref(), None, dir.path())
+        .await
+        .unwrap();
 
     let unlock = "set_config('default_transaction_read_only', 'off', false) IS NOT NULL";
     for _ in 0..6 {
-        let _ = safe.page("rp_filter", "t", None, 0, 10, None, Some(unlock)).await;
+        let _ = safe
+            .page("rp_filter", "t", None, 0, 10, None, Some(unlock))
+            .await;
         let wrote = safe
-            .page("rp_filter", "t", None, 0, 10, None, Some("rp_filter.write() = 1"))
+            .page(
+                "rp_filter",
+                "t",
+                None,
+                0,
+                10,
+                None,
+                Some("rp_filter.write() = 1"),
+            )
             .await;
         assert!(wrote.is_err(), "a read-only source ran a writing filter");
     }
     // Which pooled connection a page gets is not ours to choose, so look at all of them.
-    let Db::Postgres(pool) = &safe.db else { unreachable!() };
+    let Db::Postgres(pool) = &safe.db else {
+        unreachable!()
+    };
     let mut held = Vec::new();
     for _ in 0..4 {
         let mut conn = pool.acquire().await.unwrap();
@@ -1351,20 +1366,37 @@ async fn a_table_filter_cannot_switch_off_read_only_on_postgres() {
         held.push(conn);
     }
     drop(held);
-    assert_eq!(serde_json::json!(ran(db, "SELECT count(*) FROM rp_filter.log").await), serde_json::json!([["0"]]));
+    assert_eq!(
+        serde_json::json!(ran(db, "SELECT count(*) FROM rp_filter.log").await),
+        serde_json::json!([["0"]])
+    );
     // An ordinary filter still works, and a source that may write is unchanged.
-    let page = safe.page("rp_filter", "t", None, 0, 10, None, Some("id = 1")).await.unwrap();
-    assert_eq!((page.total, page.rows.len()), (1, 1));
-    conn.page("rp_filter", "t", None, 0, 10, None, Some("rp_filter.write() = 1"))
+    let page = safe
+        .page("rp_filter", "t", None, 0, 10, None, Some("id = 1"))
         .await
         .unwrap();
+    assert_eq!((page.total, page.rows.len()), (1, 1));
+    conn.page(
+        "rp_filter",
+        "t",
+        None,
+        0,
+        10,
+        None,
+        Some("rp_filter.write() = 1"),
+    )
+    .await
+    .unwrap();
     ran(db, "DROP SCHEMA rp_filter CASCADE").await;
 }
 
 #[tokio::test]
 async fn a_production_source_is_changed_only_after_a_yes() {
     let config = ConnectionConfig::sqlite("p".into(), "p".into(), String::new());
-    let mut conn = OpenConn::new(Db::Sqlite(db::drivers::sqlite::open_memory().await.unwrap()), config);
+    let mut conn = OpenConn::new(
+        Db::Sqlite(db::drivers::sqlite::open_memory().await.unwrap()),
+        config,
+    );
     assert!(conn.may_change(false).is_ok());
     conn.config.advanced.production = true;
     assert!(conn.may_change(false).is_err());
@@ -1382,13 +1414,152 @@ fn every_command_that_writes_asks_about_production() {
     ]
     .join("\n");
     for name in [
-        "apply_changes", "create_table", "create_view", "create_schema", "drop_schema", "apply_edits",
-        "import_apply", "mongo_insert", "mongo_replace", "mongo_delete", "mongo_create_index",
-        "mongo_drop_index", "redis_edit", "redis_rename", "redis_delete", "redis_ttl",
+        "apply_changes",
+        "create_table",
+        "create_view",
+        "create_schema",
+        "drop_schema",
+        "apply_edits",
+        "import_apply",
+        "mongo_insert",
+        "mongo_replace",
+        "mongo_delete",
+        "mongo_create_index",
+        "mongo_drop_index",
+        "redis_edit",
+        "redis_rename",
+        "redis_delete",
+        "redis_ttl",
     ] {
         let from = sources.find(&format!("pub async fn {name}(")).expect(name);
         let body = &sources[from..from + sources[from..].find("\n}\n").expect(name)];
-        assert!(body.contains("confirmed: bool"), "{name} takes no confirmation");
-        assert!(body.contains("may_change(confirmed)") || body.contains("_to_write(&state, &id, confirmed)"), "{name} does not check it");
+        assert!(
+            body.contains("confirmed: bool"),
+            "{name} takes no confirmation"
+        );
+        assert!(
+            body.contains("may_change(confirmed)")
+                || body.contains("_to_write(&state, &id, confirmed)"),
+            "{name} does not check it"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_table_page_with_very_large_values_can_still_be_edited_safely() {
+    let pool = sqlite::open_memory().await.unwrap();
+    for sql in [
+        "CREATE TABLE big (id INTEGER PRIMARY KEY, body TEXT)",
+        "INSERT INTO big SELECT value, printf('%.*c', 2000000, 'x') FROM \
+         (WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM n WHERE value < 10) SELECT value FROM n)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    let conn = OpenConn::new(
+        Db::Sqlite(pool),
+        ConnectionConfig::sqlite("b".into(), "b".into(), String::new()),
+    );
+    let page = conn
+        .page("main", "big", None, 0, 10, None, None)
+        .await
+        .unwrap();
+    assert_eq!(page.rows.len(), 10);
+    assert_eq!(page.rows[0][1]["$binary"], serde_json::json!(2_000_000));
+    // The check made before saving over such a cell knows it has not changed.
+    let now = vec![serde_json::json!("x".repeat(2_000_000))];
+    let expected = vec![("body".to_string(), page.rows[0][1].clone())];
+    assert_eq!(crate::db::edit::stale(&expected, &now), None);
+}
+
+/// A table page whose filter would run for a very long time, ended by the time
+/// limit and by Stop, after which the connections still work.
+async fn page_can_be_ended(conn: &OpenConn, schema: &str, slow: &str) {
+    let limited = OpenConn::new(conn.db.clone(), {
+        let mut c = conn.config.clone();
+        c.advanced.query_timeout_secs = 1;
+        c
+    });
+    let started = std::time::Instant::now();
+    for _ in 0..5 {
+        let error = limited
+            .page(schema, "t", None, 0, 10, None, Some(slow))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("time limit"), "{error}");
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        started.elapsed()
+    );
+
+    let stop = AtomicBool::new(false);
+    let press = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        stop.store(true, Ordering::SeqCst);
+    };
+    let started = std::time::Instant::now();
+    let (page, ()) = tokio::join!(
+        conn.page_watched(schema, "t", None, 0, 10, None, Some(slow), Some(&stop)),
+        press
+    );
+    assert!(page.unwrap_err().to_string().contains("Stopped"));
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+
+    // More ended pages than the pool holds, and it still serves one.
+    let page = limited
+        .page(schema, "t", None, 0, 10, None, None)
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+}
+
+#[tokio::test]
+async fn a_slow_table_page_can_be_ended_on_sqlite() {
+    let pool = sqlite::open_memory().await.unwrap();
+    for sql in ["CREATE TABLE t (id int)", "INSERT INTO t VALUES (1)"] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    let conn = OpenConn::new(
+        Db::Sqlite(pool),
+        ConnectionConfig::sqlite("s".into(), "s".into(), String::new()),
+    );
+    let slow = "(WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) \
+                SELECT count(*) FROM n) > 0";
+    page_can_be_ended(&conn, "main", slow).await;
+}
+
+#[tokio::test]
+async fn a_slow_table_page_can_be_ended_on_the_servers() {
+    for (driver, prefix, port, slow) in [
+        (Driver::Postgres, "PG", "5432", "pg_sleep(30) IS NOT NULL"),
+        (Driver::Mysql, "MYSQL", "3306", "sleep(30) = 0"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(conn) = live(driver, prefix, port, dir.path()).await else {
+            continue;
+        };
+        let schema = "rp_slow";
+        for sql in [
+            "DROP SCHEMA IF EXISTS rp_slow",
+            "CREATE SCHEMA rp_slow",
+            "CREATE TABLE rp_slow.t (id int PRIMARY KEY)",
+            "INSERT INTO rp_slow.t VALUES (1)",
+        ] {
+            if sql.starts_with("DROP") && driver == Driver::Postgres {
+                ran(&conn.db, "DROP SCHEMA IF EXISTS rp_slow CASCADE").await;
+            } else {
+                ran(&conn.db, sql).await;
+            }
+        }
+        page_can_be_ended(&conn, schema, slow).await;
+        let mut read_only = conn.config.clone();
+        read_only.advanced.read_only = true;
+        page_can_be_ended(&OpenConn::new(conn.db.clone(), read_only), schema, slow).await;
     }
 }

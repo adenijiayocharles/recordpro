@@ -484,3 +484,36 @@ async fn live_a_closed_client_never_connects_again() {
     r.close().await;
     assert!(r.version().await.is_err(), "it opened a new connection");
 }
+
+#[tokio::test]
+async fn live_a_dropped_connection_is_dialled_again() {
+    let Some(r) = live().await else { return };
+    // Kill only this data source's own connection, from a second one.
+    let mut own = r.conn(r.default_db).await.unwrap();
+    let id: i64 = redis::cmd("CLIENT")
+        .arg("ID")
+        .query_async(&mut own)
+        .await
+        .unwrap();
+    let other = connect(&live_config().unwrap(), password().as_deref(), None)
+        .await
+        .unwrap();
+    let mut killer = other.conn(other.default_db).await.unwrap();
+    let killed: i64 = redis::cmd("CLIENT")
+        .arg("KILL")
+        .arg("ID")
+        .arg(id)
+        .query_async(&mut killer)
+        .await
+        .unwrap();
+    assert_eq!(killed, 1);
+    r.ping().await.unwrap();
+}
+
+#[test]
+fn a_scan_the_login_may_not_run_is_empty_and_any_other_failure_is_told() {
+    let denied = AppError::Invalid("Redis: NOPERM: no permissions to run 'scan'".into());
+    assert!(listing_failure(denied).unwrap().is_empty());
+    let other = AppError::Invalid("Redis: broken pipe".into());
+    assert!(listing_failure(other).is_err());
+}

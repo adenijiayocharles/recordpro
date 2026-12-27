@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
 use super::*;
 
 const SAMPLE_ID: &str = "sample";
@@ -53,13 +56,14 @@ pub async fn save_connection(
     let store = state.secrets.clone();
     let saved = saved_as(&state, &config.id)?;
     let new = config.clone();
+    let connections = state.store.clone();
     blocking(move || {
         secrets::check_password_stays(store.as_ref(), saved.as_ref(), &new, &secrets)?;
         secrets::check_ssh_secret_stays(store.as_ref(), saved.as_ref(), &new, &secrets)?;
-        secrets::save(store.as_ref(), &new.id, &secrets)
+        let id = new.id.clone();
+        secrets::save_with(store.as_ref(), &id, &secrets, || connections.upsert(new))
     })
     .await?;
-    state.store.upsert(config.clone())?;
     Ok(config)
 }
 
@@ -225,13 +229,16 @@ pub async fn table_page(
     limit: i64,
     known_total: Option<i64>,
     filter: Option<String>,
+    job: String,
     state: State<'_, AppState>,
 ) -> AppResult<Page> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let _running = state.exports.start(job, stop.clone());
     state
         .conns
         .get(&id)
         .await?
-        .page(
+        .page_watched(
             &schema,
             &table,
             sort.as_ref(),
@@ -239,6 +246,14 @@ pub async fn table_page(
             limit,
             known_total,
             filter.as_deref(),
+            Some(&stop),
         )
         .await
+}
+
+/// Stop the table page `job` is loading.
+#[tauri::command]
+pub async fn cancel_page(job: String, state: State<'_, AppState>) -> AppResult<()> {
+    state.exports.cancel(&job);
+    Ok(())
 }

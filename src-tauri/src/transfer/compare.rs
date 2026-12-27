@@ -38,6 +38,34 @@ impl Serialize for Datum {
 
 type Cell = Option<Datum>;
 
+/// Values longer than this are left out of differences too heavy to send whole.
+const LONG_VALUE: usize = 256;
+
+/// Keep the differences sent to the window near `budget` bytes. The counts and
+/// the scripts are made before this and keep every value.
+pub fn cut_for_window(rows: &mut [DiffRow], budget: usize) {
+    let length = |c: &Cell| match c {
+        Some(Datum::Text(t) | Datum::Binary(t) | Datum::Real(t)) => t.len(),
+        None => 0,
+    };
+    let weigh = |row: &DiffRow| {
+        let sides = row.left.iter().chain(&row.right).flatten();
+        row.key.iter().chain(sides).map(length).sum::<usize>()
+    };
+    if rows.iter().map(weigh).sum::<usize>() <= budget {
+        return;
+    }
+    for row in rows {
+        let sides = row.left.iter_mut().chain(&mut row.right).flatten();
+        for cell in row.key.iter_mut().chain(sides) {
+            if length(cell) > LONG_VALUE {
+                let size = cell.as_ref().map_or(0, |d| d.shown().len());
+                *cell = Some(Datum::Text(format!("<{size} bytes, too large to show>")));
+            }
+        }
+    }
+}
+
 fn cell(v: &Value) -> Cell {
     match v {
         Value::Null => None,
