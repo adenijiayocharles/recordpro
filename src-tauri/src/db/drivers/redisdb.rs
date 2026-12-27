@@ -242,11 +242,24 @@ impl Redis {
         if !(0..=MAX_DB).contains(&db) {
             return Err(AppError::Invalid("No such Redis database".into()));
         }
+        // A connection the server has dropped stays dropped, so a cached one is
+        // tried first and replaced if it is gone. Nothing the user asked for is
+        // sent twice: only this PING can be repeated.
+        let cached = self.conns.lock().await.get(&db).cloned();
+        let dead = match cached {
+            Some(mut c) => redis::cmd("PING")
+                .query_async::<redis::Value>(&mut c)
+                .await
+                .is_err_and(|e| e.is_unrecoverable_error()),
+            None => false,
+        };
         let mut map = self.conns.lock().await;
         if self.closed.load(Ordering::SeqCst) {
             return Err(AppError::Invalid("This data source is disconnected.".into()));
         }
-        if let Some(c) = map.get(&db) {
+        if let Some(c) = map.get(&db)
+            && !dead
+        {
             return Ok(c.clone());
         }
         let config = AsyncConnectionConfig::new()
