@@ -290,6 +290,9 @@ export function SettingsDialog({ onClose, onInstall, section: first }: { onClose
                 </Row>
                 <Row label="Query timeout (seconds)" note="For new data sources.">{num("newTimeout", 5, 3600, 100)}</Row>
                 <Row label="Rows to fetch" note="For new data sources. Also the page size in a console.">{num("newFetch", 100, 10000, 100)}</Row>
+                <Row label="Database tools folder" note="Searched first for pg_dump and mysqldump when exporting a schema. Empty looks in the usual places.">
+                  <TextInput value={draft.toolsDir} placeholder="/Applications/Postgres.app/Contents/Versions/latest/bin" spellCheck={false} onChange={(e) => set("toolsDir", e.target.value)} />
+                </Row>
                 <Row label="Keep history for" note="Older entries are deleted when you press Apply or OK, and each time the app starts.">
                   {pick("historyDays", [["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"]])}
                 </Row>

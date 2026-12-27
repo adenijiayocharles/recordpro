@@ -144,20 +144,50 @@ pub fn parse(text: &str, delimiter: Option<char>) -> AppResult<Parsed> {
     })
 }
 
-/// `£1,200.00` to `1200.00`. A value with no digit is refused.
+/// `£1,200.00` to `1200.00`. Only this way of writing numbers is read: a dot
+/// for the decimals, and commas or spaces between groups of three. Anything
+/// else is refused, because guessing turns `1.200,50` into `1.20050`.
 pub fn clean_number(s: &str) -> Result<String, String> {
-    let negative = s.contains('-') || (s.contains('(') && s.contains(')'));
-    let digits: String = s
-        .chars()
-        .filter(|c| c.is_ascii_digit() || *c == '.')
-        .collect();
-    if !digits.chars().any(|c| c.is_ascii_digit()) || digits.matches('.').count() > 1 {
-        return Err(format!("'{s}' is not a number"));
+    let refused = || format!("'{s}' is not a number (write it as 1,234.56)");
+    let currency = |c: char| "£$€¥".contains(c);
+    let mut body = s.trim();
+    let mut negative = false;
+    if let Some(inner) = body.strip_prefix('(').and_then(|b| b.strip_suffix(')')) {
+        (body, negative) = (inner.trim(), true);
     }
-    Ok(if negative {
-        format!("-{digits}")
-    } else {
-        digits
+    // One sign and one currency sign, in either order, before the digits.
+    body = body.trim_start_matches(currency).trim_start();
+    if let Some(rest) = body.strip_prefix('-') {
+        if negative {
+            return Err(refused());
+        }
+        (body, negative) = (rest.trim_start(), true);
+    }
+    body = body.trim_start_matches(currency).trim_start();
+    body = body.trim_end_matches(currency).trim_end();
+
+    let (whole, fraction) = match body.split_once('.') {
+        Some((w, f)) => (w, Some(f)),
+        None => (body, None),
+    };
+    let digits = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
+    let groups: Vec<&str> = whole.split([',', ' ']).collect();
+    let grouped = groups.len() == 1
+        || (!groups[0].is_empty()
+            && groups[0].len() <= 3
+            && groups[1..].iter().all(|g| g.len() == 3));
+    let whole = groups.concat();
+    if !grouped
+        || !digits(&whole)
+        || !fraction.is_none_or(digits)
+        || (whole.is_empty() && fraction.is_none_or(str::is_empty))
+    {
+        return Err(refused());
+    }
+    let sign = if negative { "-" } else { "" };
+    Ok(match fraction {
+        Some(f) => format!("{sign}{whole}.{f}"),
+        None => format!("{sign}{whole}"),
     })
 }
 
@@ -277,6 +307,7 @@ pub fn to_inserts(
             match converted {
                 Ok(value) => values.push(Value {
                     column: m.column.clone().unwrap_or_default(),
+                    kind: Default::default(),
                     value,
                 }),
                 Err(e) => {

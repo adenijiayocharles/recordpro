@@ -1,4 +1,5 @@
 import type { Cell, ColumnInfo } from "@/lib/api";
+import { binaryText, isBinary, isInfinite } from "@/lib/grid/binary";
 import { convertZone, cutText, formatBinary, formatBool, formatDateTime, formatNumber } from "@/lib/grid/format";
 import type { Kind } from "@/lib/grid/columnKind";
 import type { Settings } from "@/lib/app/settings";
@@ -9,6 +10,11 @@ export function cellText(value: Cell, kind: Kind, info: ColumnInfo, s: Settings)
     const b = formatBool(value, s.boolAs);
     if (b !== null) return b;
   }
+  if (isBinary(value)) {
+    const shown = value.$hex === undefined ? binaryText(value) : formatBinary(`\\x${value.$hex}`, s.binaryAs);
+    return cutText(shown, s.cutoff);
+  }
+  if (isInfinite(value)) return value.$real;
   let text = String(value);
   if (typeof value === "string" && /bytea/i.test(info.data_type)) text = formatBinary(value, s.binaryAs);
   else if (kind === "time" && typeof value === "string") text = formatDateTime(convertZone(value, s.timeZone), s.dateFormat, s.timeFormat);

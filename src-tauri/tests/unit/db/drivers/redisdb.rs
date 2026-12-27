@@ -414,3 +414,73 @@ async fn live_read_only_refuses_every_change() {
     assert!(r.set_ttl(9, "cache:b", Some(5)).await.is_err());
     assert!(r.key(9, "cache:b", 0).await.is_ok());
 }
+
+#[tokio::test]
+async fn live_a_name_that_is_not_text_is_not_added_a_second_time() {
+    let Some(r) = live().await else { return };
+    let mut c = r.conn(9).await.unwrap();
+    let raw = &[0x66u8, 0xff][..];
+    let _: () = redis::cmd("HSET")
+        .arg("h")
+        .arg(raw)
+        .arg("old")
+        .query_async(&mut c)
+        .await
+        .unwrap();
+    let _: () = redis::cmd("ZADD")
+        .arg("z")
+        .arg(1)
+        .arg(raw)
+        .query_async(&mut c)
+        .await
+        .unwrap();
+    let _: () = redis::cmd("HSET")
+        .arg("h")
+        .arg("blob")
+        .arg(raw)
+        .query_async(&mut c)
+        .await
+        .unwrap();
+    // The name and value as the window shows them.
+    let shown = String::from_utf8_lossy(raw).into_owned();
+
+    let set = |field: &str, value: &str| RedisEdit::HashSet {
+        field: field.into(),
+        value: value.into(),
+    };
+    assert!(r.edit(9, "h", &set(&shown, "new")).await.is_err());
+    assert!(
+        r.edit(
+            9,
+            "z",
+            &RedisEdit::ZAdd {
+                member: shown.clone(),
+                score: 2.0
+            }
+        )
+        .await
+        .is_err()
+    );
+    // Saving a value that is not text, as shown, would rewrite its bytes.
+    assert!(r.edit(9, "h", &set("blob", &shown)).await.is_err());
+    r.edit(9, "h", &set("blob", "replaced")).await.unwrap();
+
+    let fields: i64 = redis::cmd("HLEN")
+        .arg("h")
+        .query_async(&mut c)
+        .await
+        .unwrap();
+    let members: i64 = redis::cmd("ZCARD")
+        .arg("z")
+        .query_async(&mut c)
+        .await
+        .unwrap();
+    assert_eq!((fields, members), (2, 1));
+}
+
+#[tokio::test]
+async fn live_a_closed_client_never_connects_again() {
+    let Some(r) = live().await else { return };
+    r.close().await;
+    assert!(r.version().await.is_err(), "it opened a new connection");
+}

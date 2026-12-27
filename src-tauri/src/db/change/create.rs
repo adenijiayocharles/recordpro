@@ -91,6 +91,7 @@ pub fn plan_create_view(
         label: "CREATE VIEW".into(),
         change: 0,
         no_transaction: false,
+        guard: None,
         destructive: false,
     }])
 }
@@ -169,6 +170,7 @@ pub fn plan_create_schema(
         label: label.into(),
         change: 0,
         no_transaction: false,
+        guard: None,
         destructive: false,
     }])
 }
@@ -200,6 +202,7 @@ pub fn plan_drop_schema(
         label: label.into(),
         change: 0,
         no_transaction: false,
+        guard: None,
         destructive: true,
     }])
 }
@@ -331,6 +334,7 @@ pub fn plan_create_table(
         label: label.into(),
         change: 0,
         no_transaction: false,
+        guard: None,
         destructive: false,
     };
     let mut out = vec![step(create, "CREATE TABLE")];

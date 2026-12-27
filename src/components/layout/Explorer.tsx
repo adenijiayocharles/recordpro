@@ -363,7 +363,7 @@ export function Explorer(props: Props) {
                 >
                   {conn ? <Chevron open={connOpen} /> : <span className="chev-space" />}
                   <span className={"conn-icon" + (conn ? "" : " off")}>
-                    <DriverIcon driver={config.driver} size={14} />
+                    <DriverIcon driver={config.driver} size={18} />
                   </span>
                   <span className={"conn-name" + (conn ? "" : " off")}>{config.name}</span>
                   <span className="count">{busy ? "connecting…" : conn ? conn.version : "not connected"}</span>

@@ -301,7 +301,7 @@ async fn decodes_each_storage_class() {
     assert_eq!(p.rows[0][2], json!("hello"));
     assert_eq!(p.rows[0][3], json!(1.5));
     assert_eq!(p.rows[0][4], json!("9007199254740993")); // too big for a JS number
-    assert_eq!(p.rows[0][5], json!("<blob 2 bytes>"));
+    assert_eq!(p.rows[0][5], json!(json!({"$binary": 2, "$hex": "0102"})));
     assert_eq!(p.rows[1][2], Value::Null);
     assert_eq!(p.rows[1][4], json!(7));
 }

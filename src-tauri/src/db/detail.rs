@@ -7,7 +7,9 @@ pub mod sqlite;
 
 use serde::{Deserialize, Serialize};
 
+use super::words::{self, Token};
 use super::{Db, TableKind};
+use crate::connection::config::Driver;
 use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
@@ -99,6 +101,12 @@ pub struct DdlOptions {
     /// created in any order. PostgreSQL only: MySQL and SQLite write them inside CREATE TABLE.
     #[serde(default)]
     pub fk_last: bool,
+    /// PostgreSQL: keep `nextval(…)` defaults rather than writing `serial`, when the sequences are written too.
+    #[serde(default)]
+    pub keep_sequences: bool,
+    /// PostgreSQL: create a materialized view without filling it, for a script that fills it after the data.
+    #[serde(default)]
+    pub no_data: bool,
 }
 
 impl Default for DdlOptions {
@@ -109,6 +117,8 @@ impl Default for DdlOptions {
             qualify: true,
             grants: false,
             fk_last: false,
+            keep_sequences: false,
+            no_data: false,
         }
     }
 }
@@ -330,29 +340,146 @@ impl Db {
     }
 }
 
-/// Why a statement deserves a second look before it runs, or `None`. It reads
-/// each `;`-separated piece: DROP and TRUNCATE remove data for good, and a
-/// DELETE or UPDATE with no WHERE touches every row. It reads words, not
-/// quotes, so it errs towards asking.
-pub fn destructive_reason(sql: &str) -> Option<&'static str> {
-    for piece in sql.split(';') {
-        let first = leading_keyword(piece);
-        let has_where = piece
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .any(|w| w.eq_ignore_ascii_case("WHERE"));
-        match first.as_str() {
-            "DROP" => return Some("DROP removes the object and everything in it for good."),
-            "TRUNCATE" => return Some("TRUNCATE empties the table for good."),
-            "DELETE" if !has_where => {
-                return Some("This DELETE has no WHERE, so it removes every row.");
+/// Why a statement deserves a second look before it runs, or `None`. DROP and
+/// TRUNCATE remove data for good, and a DELETE or UPDATE with no WHERE of its
+/// own touches every row. A WHERE in a comment, a string or a subquery is not
+/// its own.
+pub fn destructive_reason(driver: Driver, sql: &str) -> Option<&'static str> {
+    // MySQL runs or skips the inside of `/*! … */` by its version, and a
+    // skipped one can hold quotes and comment marks that change how everything
+    // after it reads. So it is not parsed: any of the words is enough.
+    if driver == Driver::Mysql
+        && (sql.contains("/*!") || sql.contains("/*M!"))
+        && sql
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            // A version number may be stuck to the word: `/*!50000DROP`.
+            .map(|w| w.trim_start_matches(|c: char| c.is_ascii_digit()))
+            .any(|w| CHANGING.iter().any(|v| w.eq_ignore_ascii_case(v)))
+    {
+        return Some("A /*! */ comment hides what this statement will change or remove.");
+    }
+    words::statements(driver, sql)
+        .iter()
+        .find_map(|s| destructive_statement(driver, s))
+}
+
+const CHANGING: &[&str] = &["DELETE", "UPDATE", "DROP", "TRUNCATE"];
+
+fn destructive_statement(driver: Driver, tokens: &[Token]) -> Option<&'static str> {
+    let word = |t: &Token| match t {
+        Token::Word(w) => Some(w.clone()),
+        _ => None,
+    };
+    match tokens.iter().find_map(word).as_deref() {
+        Some("DROP") => return Some("DROP removes the object and everything in it for good."),
+        Some("TRUNCATE") => return Some("TRUNCATE empties the table for good."),
+        // PostgreSQL's DO is code, which can build its statements as it runs.
+        Some("DO") if driver == Driver::Postgres => {
+            return Some("A DO block runs code that can change or remove data.");
+        }
+        Some("ALTER") if drops_data(tokens) => {
+            return Some("This DROP removes a column or partition and the data in it for good.");
+        }
+        _ => {}
+    }
+    let is = |t: &Token, w: &str| matches!(t, Token::Word(x) if x == w);
+    if tokens.iter().any(|t| is(t, "MERGE"))
+        && tokens
+            .windows(2)
+            .any(|p| is(&p[0], "THEN") && is(&p[1], "DELETE"))
+    {
+        return Some("This MERGE deletes rows.");
+    }
+    for (i, token) in tokens.iter().enumerate() {
+        let Token::Word(verb) = token else { continue };
+        let reason = match verb.as_str() {
+            "DELETE" => "This DELETE has no WHERE, so it removes every row.",
+            "UPDATE" => "This UPDATE has no WHERE, so it changes every row.",
+            _ => continue,
+        };
+        // Only where a statement can start, which leaves out FOR UPDATE,
+        // ON DELETE, DO UPDATE and privilege lists.
+        let starts = match i.checked_sub(1).map(|p| &tokens[p]) {
+            None | Some(Token::Open | Token::Close) => true,
+            Some(Token::Word(w)) => ["ANALYZE", "ANALYSE", "VERBOSE"].contains(&w.as_str()),
+            _ => false,
+        };
+        if starts && !has_own_where(&tokens[i + 1..]) {
+            return Some(reason);
+        }
+    }
+    None
+}
+
+/// Whether an `ALTER TABLE` drops something that holds data. What else `DROP`
+/// can name in one (a constraint, an index, a default) loses none.
+fn drops_data(tokens: &[Token]) -> bool {
+    const KEEPS_DATA: &[&str] = &[
+        "CONSTRAINT",
+        "INDEX",
+        "KEY",
+        "PRIMARY",
+        "FOREIGN",
+        "CHECK",
+        "DEFAULT",
+        "NOT",
+        "IDENTITY",
+        "EXPRESSION",
+    ];
+    matches!(tokens.get(1), Some(Token::Word(w)) if w == "TABLE")
+        && tokens.windows(2).any(|p| {
+            matches!(&p[0], Token::Word(w) if w == "DROP")
+                && !matches!(&p[1], Token::Word(w) if KEEPS_DATA.contains(&w.as_str()))
+        })
+}
+
+/// Whether a condition is one of the usual ways of saying "every row".
+fn always_true(tokens: &[Token]) -> bool {
+    let mut depth = 0usize;
+    let end = tokens
+        .iter()
+        .position(|t| match t {
+            Token::Open => {
+                depth += 1;
+                false
             }
-            "UPDATE" if !has_where => {
-                return Some("This UPDATE has no WHERE, so it changes every row.");
+            Token::Close if depth == 0 => true,
+            Token::Close => {
+                depth -= 1;
+                false
+            }
+            Token::Word(w) => depth == 0 && ["RETURNING", "ORDER", "LIMIT"].contains(&w.as_str()),
+            _ => false,
+        })
+        .unwrap_or(tokens.len());
+    let mut condition = &tokens[..end];
+    while let [Token::Open, inside @ .., Token::Close] = condition {
+        condition = inside;
+    }
+    match condition {
+        [Token::Word(w)] => w == "TRUE" || w == "1",
+        [Token::Word(a), Token::Other, Token::Word(b)] => {
+            a == b && a.chars().all(|c| c.is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
+/// Whether a WHERE follows at the same depth of brackets, before they close.
+fn has_own_where(tokens: &[Token]) -> bool {
+    let mut depth = 0usize;
+    for (i, t) in tokens.iter().enumerate() {
+        match t {
+            Token::Open => depth += 1,
+            Token::Close if depth == 0 => return false,
+            Token::Close => depth -= 1,
+            Token::Word(w) if depth == 0 && w == "WHERE" => {
+                return !always_true(&tokens[i + 1..]);
             }
             _ => {}
         }
     }
-    None
+    false
 }
 
 /// Why a statement may not run on a read-only source, or `None` if it may.
