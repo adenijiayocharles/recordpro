@@ -138,11 +138,16 @@ pub async fn apply_changes(
 }
 
 /// The tables and views already in `schema`, after checking the schema exists.
-async fn tables_in(conn: &crate::connection::state::OpenConn, schema: &str) -> AppResult<Vec<String>> {
+async fn tables_in(
+    conn: &crate::connection::state::OpenConn,
+    schema: &str,
+) -> AppResult<Vec<String>> {
     let all = conn.db.schema().await?;
     match all.schemas.iter().find(|s| s.name == schema) {
         Some(s) => Ok(s.tables.iter().map(|t| t.name.clone()).collect()),
-        None => Err(AppError::Invalid(format!("There is no schema named {schema}"))),
+        None => Err(AppError::Invalid(format!(
+            "There is no schema named {schema}"
+        ))),
     }
 }
 
@@ -216,17 +221,17 @@ async fn planned_schema(
     name: &str,
     encoding: &change::Encoding,
 ) -> AppResult<Vec<Planned>> {
-    let existing: Vec<String> = conn.db.schema().await?.schemas.into_iter().map(|s| s.name).collect();
+    let existing: Vec<String> = conn
+        .db
+        .schema()
+        .await?
+        .schemas
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
     let named = !conn.config.database.trim().is_empty();
     let known = conn.db.charsets().await?;
-    change::plan_create_schema(
-        conn.config.driver,
-        name,
-        &existing,
-        named,
-        encoding,
-        &known,
-    )
+    change::plan_create_schema(conn.config.driver, name, &existing, named, encoding, &known)
 }
 
 /// The character sets to choose from for a new MySQL database.

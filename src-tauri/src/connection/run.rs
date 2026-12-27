@@ -47,7 +47,8 @@ pub async fn run(
     // A production source asks before anything that is not a plain read.
     let production_ask = production_reason(&conn.config, sql);
     if !confirmed
-        && let Some(why) = crate::db::detail::destructive_reason(conn.config.driver, sql).or(production_ask)
+        && let Some(why) =
+            crate::db::detail::destructive_reason(conn.config.driver, sql).or(production_ask)
     {
         return Ok(QueryRun::Error {
             error: QueryError {
@@ -74,7 +75,7 @@ pub async fn run(
         _ => ("START TRANSACTION READ ONLY", "ROLLBACK"),
     };
 
-        // A later page runs the statement again, which must never repeat a change.
+    // A later page runs the statement again, which must never repeat a change.
     let pageable = can_page(sql);
     if skip > 0 && !pageable {
         return Ok(QueryRun::Error {

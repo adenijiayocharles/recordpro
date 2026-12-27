@@ -6,22 +6,49 @@ use super::*;
 use crate::transfer::schema_export::Contents;
 
 async fn memory() -> SqlitePool {
-    sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap()
+    sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap()
 }
 
 async fn run(pool: &SqlitePool, sql: &str) {
-    sqlx::raw_sql(AssertSqlSafe(sql.to_string())).execute(pool).await.unwrap_or_else(|e| panic!("{e}\n{sql}"));
+    sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
+        .execute(pool)
+        .await
+        .unwrap_or_else(|e| panic!("{e}\n{sql}"));
 }
 
 async fn lines(pool: &SqlitePool, sql: &str) -> Vec<String> {
-    sqlx::raw_sql(AssertSqlSafe(sql.to_string())).fetch_all(pool).await.unwrap().iter().map(|r| r.get::<String, _>(0)).collect()
+    sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
+        .fetch_all(pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get::<String, _>(0))
+        .collect()
 }
 
 async fn script(pool: &SqlitePool, contents: Contents, kinds: &[ObjectKind]) -> String {
-    let dir = tempfile::Builder::new().prefix("rp-export-").tempdir().unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("rp-export-")
+        .tempdir()
+        .unwrap();
     let path = dir.path().join("out.sql");
-    let mut out = Output::create(path.to_str().unwrap(), false, Default::default(), Box::new(|_| {})).unwrap();
-    let req = ExportRequest { engine: Default::default(), schema: "main".into(), contents, kinds: kinds.iter().copied().collect::<BTreeSet<_>>() };
+    let mut out = Output::create(
+        path.to_str().unwrap(),
+        false,
+        Default::default(),
+        Box::new(|_| {}),
+    )
+    .unwrap();
+    let req = ExportRequest {
+        engine: Default::default(),
+        schema: "main".into(),
+        contents,
+        kinds: kinds.iter().copied().collect::<BTreeSet<_>>(),
+    };
     export(pool, &req, &mut out).await.unwrap();
     out.finish().unwrap();
     std::fs::read_to_string(path).unwrap()
@@ -63,7 +90,11 @@ async fn sqlite_round_trip() {
     let to = memory().await;
     run(&to, &script).await;
     for sql in DUMPS.iter().chain([&OBJECTS, &"SELECT note FROM log"]) {
-        assert_eq!(lines(&to, sql).await, lines(&from, sql).await, "{sql}\n{script}");
+        assert_eq!(
+            lines(&to, sql).await,
+            lines(&from, sql).await,
+            "{sql}\n{script}"
+        );
     }
 }
 
@@ -76,17 +107,37 @@ async fn sqlite_contents_and_kinds() {
     let data = script(&from, Contents::Data, &ALL).await;
     assert!(data.contains("INSERT INTO \"z_parent\""), "{data}");
     assert!(!data.contains("CREATE "), "{data}");
-    let no_views = script(&from, Contents::StructureAndData, &[ObjectKind::Tables, ObjectKind::Triggers]).await;
+    let no_views = script(
+        &from,
+        Contents::StructureAndData,
+        &[ObjectKind::Tables, ObjectKind::Triggers],
+    )
+    .await;
     assert!(!no_views.contains("CREATE VIEW"), "{no_views}");
 }
 
 #[tokio::test]
 async fn sqlite_virtual_tables_are_named_as_left_out() {
     let from = memory().await;
-    run(&from, "CREATE VIRTUAL TABLE docs USING fts5(body); CREATE TABLE t (a)").await;
-    assert!(unsupported(&from).await.unwrap().iter().any(|s| s.contains("docs")));
+    run(
+        &from,
+        "CREATE VIRTUAL TABLE docs USING fts5(body); CREATE TABLE t (a)",
+    )
+    .await;
+    assert!(
+        unsupported(&from)
+            .await
+            .unwrap()
+            .iter()
+            .any(|s| s.contains("docs"))
+    );
     let script = script(&from, Contents::StructureAndData, &ALL).await;
-    assert!(script.lines().any(|l| l.starts_with("--") && l.contains("docs")), "{script}");
+    assert!(
+        script
+            .lines()
+            .any(|l| l.starts_with("--") && l.contains("docs")),
+        "{script}"
+    );
     let to = memory().await;
     run(&to, &script).await;
 }
@@ -99,25 +150,76 @@ async fn a_tampered_definition_is_refused() {
         ("table", "t", "CREATE TABLE t (a); DROP TABLE users"),
         ("table", "t", "CREATE TABLE t (a) /*"),
         ("table", "t", "DROP TABLE users"),
-        ("trigger", "g", "CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END; DROP TABLE users; SELECT CASE WHEN 1 THEN 1 END"),
+        (
+            "trigger",
+            "g",
+            "CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END; DROP TABLE users; SELECT CASE WHEN 1 THEN 1 END",
+        ),
         // The sqlite3 tool ends a statement at these lines, and then runs `.shell`.
         ("view", "v", "CREATE VIEW v AS SELECT 8 AS a\n/\n.shell id"),
-        ("view", "v", "CREATE VIEW v AS SELECT 8 AS a\n  GO \n.shell id"),
-        ("view", "v", "CREATE VIEW v AS SELECT 8 AS a\ngo -- x\n.shell id"),
-        ("view", "v", "CREATE VIEW v AS SELECT 8 AS a\nGo--\n.shell id"),
-        ("view", "v", "CREATE VIEW v AS SELECT 8 AS a\ngo /* x */\n.shell id"),
-        ("view", "v", "CREATE VIEW v AS SELECT 8 AS a\n/ -- x\n.shell id"),
-        ("view", "v", "CREATE VIEW v AS SELECT 8 AS a\n/ /* x */\n.shell id"),
+        (
+            "view",
+            "v",
+            "CREATE VIEW v AS SELECT 8 AS a\n  GO \n.shell id",
+        ),
+        (
+            "view",
+            "v",
+            "CREATE VIEW v AS SELECT 8 AS a\ngo -- x\n.shell id",
+        ),
+        (
+            "view",
+            "v",
+            "CREATE VIEW v AS SELECT 8 AS a\nGo--\n.shell id",
+        ),
+        (
+            "view",
+            "v",
+            "CREATE VIEW v AS SELECT 8 AS a\ngo /* x */\n.shell id",
+        ),
+        (
+            "view",
+            "v",
+            "CREATE VIEW v AS SELECT 8 AS a\n/ -- x\n.shell id",
+        ),
+        (
+            "view",
+            "v",
+            "CREATE VIEW v AS SELECT 8 AS a\n/ /* x */\n.shell id",
+        ),
     ] {
         let from = memory().await;
         run(&from, "CREATE TABLE t (a); CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT ';'; SELECT 2; END; CREATE VIEW v AS SELECT 1").await;
         run(&from, "PRAGMA writable_schema = ON").await;
-        sqlx::query("UPDATE sqlite_master SET sql = ?1 WHERE type = ?2 AND name = ?3").bind(sql).bind(kind).bind(name).execute(&from).await.unwrap();
-        let dir = tempfile::Builder::new().prefix("rp-export-").tempdir().unwrap();
+        sqlx::query("UPDATE sqlite_master SET sql = ?1 WHERE type = ?2 AND name = ?3")
+            .bind(sql)
+            .bind(kind)
+            .bind(name)
+            .execute(&from)
+            .await
+            .unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("rp-export-")
+            .tempdir()
+            .unwrap();
         let path = dir.path().join("out.sql");
-        let mut out = Output::create(path.to_str().unwrap(), false, Default::default(), Box::new(|_| {})).unwrap();
-        let req = ExportRequest { engine: Default::default(), schema: "main".into(), contents: Contents::Structure, kinds: ALL.into_iter().collect() };
-        let err = export(&from, &req, &mut out).await.expect_err(sql).to_string();
+        let mut out = Output::create(
+            path.to_str().unwrap(),
+            false,
+            Default::default(),
+            Box::new(|_| {}),
+        )
+        .unwrap();
+        let req = ExportRequest {
+            engine: Default::default(),
+            schema: "main".into(),
+            contents: Contents::Structure,
+            kinds: ALL.into_iter().collect(),
+        };
+        let err = export(&from, &req, &mut out)
+            .await
+            .expect_err(sql)
+            .to_string();
         assert!(err.contains(name), "{err}");
     }
 }

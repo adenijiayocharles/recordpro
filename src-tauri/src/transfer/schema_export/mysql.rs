@@ -9,18 +9,19 @@ use futures_util::StreamExt;
 use sqlx::mysql::{MySqlPool, MySqlPoolOptions, MySqlRow};
 use sqlx::{AssertSqlSafe, Row};
 
-use crate::db::detail::{DdlOptions, Grant, grant_statements, is_plain_grantee};
+use crate::connection::config::Driver;
 use crate::db::detail::mysql::table_ddl;
+use crate::db::detail::{DdlOptions, Grant, grant_statements, is_plain_grantee};
 use crate::db::drivers::mysql::quote_ident;
 use crate::db::quote::literal;
-use crate::connection::config::Driver;
 use crate::error::{AppError, AppResult};
 use crate::transfer::schema_export::data::Inserts;
 use crate::transfer::schema_export::output::Output;
 use crate::transfer::schema_export::sqlite::in_dependency_order;
 use crate::transfer::schema_export::{ExportRequest, ObjectKind};
 
-const SESSION: &str = "SET NAMES utf8mb4; SET time_zone = '+00:00'; SET sql_mode = ''; SET max_execution_time = 0";
+const SESSION: &str =
+    "SET NAMES utf8mb4; SET time_zone = '+00:00'; SET sql_mode = ''; SET max_execution_time = 0";
 /// What the script sets before anything else, and returns to after a routine.
 const SCRIPT_MODE: &str = "SET sql_mode = 'NO_AUTO_VALUE_ON_ZERO';\n";
 
@@ -99,7 +100,12 @@ fn account_end(s: &str) -> usize {
 }
 
 /// Whether the account's grants let it see every object of one sort.
-async fn may_see(pool: &MySqlPool, schema: &str, privileges: &[&str], global_only: bool) -> AppResult<bool> {
+async fn may_see(
+    pool: &MySqlPool,
+    schema: &str,
+    privileges: &[&str],
+    global_only: bool,
+) -> AppResult<bool> {
     let database = format!("ON {}.*", quote_ident(schema));
     for row in show(pool, "SHOW GRANTS".into()).await? {
         let grant = required(&row, 0)?.replace('\\', "");
@@ -134,7 +140,10 @@ async fn view_calls(
     for r in about(pool, views, schema).await? {
         let (view, definition) = (required(&r, 0)?, required(&r, 1)?);
         for database in databases {
-            for after in definition.split(&format!("{}.`", quote_ident(database))).skip(1) {
+            for after in definition
+                .split(&format!("{}.`", quote_ident(database)))
+                .skip(1)
+            {
                 if let Some((name, rest)) = after.split_once('`')
                     && rest.starts_with('(')
                 {
@@ -170,11 +179,19 @@ pub async fn unsupported(pool: &MySqlPool, schema: &str) -> AppResult<Vec<String
         ));
     }
     let mut others = Vec::new();
-    for r in about(pool, "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME <> ?", schema).await? {
+    for r in about(
+        pool,
+        "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME <> ?",
+        schema,
+    )
+    .await?
+    {
         others.push(required(&r, 0)?);
     }
     for (view, function) in view_calls(pool, schema, &others).await? {
-        found.push(format!("{function}, in another database, which view {view} uses"));
+        found.push(format!(
+            "{function}, in another database, which view {view} uses"
+        ));
     }
     // Objects an account has no right to are not even listed for it.
     if !may_see(pool, schema, &["SELECT", "SHOW_ROUTINE"], true).await? {
@@ -197,7 +214,11 @@ pub async fn needs(pool: &MySqlPool, schema: &str) -> AppResult<Vec<(ObjectKind,
     if !about(pool, tables, schema).await?.is_empty() {
         found.push((ObjectKind::Views, ObjectKind::Tables));
     }
-    if view_calls(pool, schema, &[schema.to_string()]).await?.next().is_some() {
+    if view_calls(pool, schema, &[schema.to_string()])
+        .await?
+        .next()
+        .is_some()
+    {
         found.push((ObjectKind::Views, ObjectKind::Functions));
     }
     let triggers = "SELECT 1 FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ? LIMIT 1";
@@ -210,11 +231,26 @@ pub async fn needs(pool: &MySqlPool, schema: &str) -> AppResult<Vec<(ObjectKind,
 pub async fn counts(pool: &MySqlPool, schema: &str) -> AppResult<Vec<(ObjectKind, u64)>> {
     let mut found = Vec::new();
     for (kind, sql) in [
-        (ObjectKind::Tables, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE <> 'VIEW'"),
-        (ObjectKind::Views, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'VIEW'"),
-        (ObjectKind::Functions, "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ?"),
-        (ObjectKind::Triggers, "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ?"),
-        (ObjectKind::Events, "SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ?"),
+        (
+            ObjectKind::Tables,
+            "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE <> 'VIEW'",
+        ),
+        (
+            ObjectKind::Views,
+            "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'VIEW'",
+        ),
+        (
+            ObjectKind::Functions,
+            "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ?",
+        ),
+        (
+            ObjectKind::Triggers,
+            "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ?",
+        ),
+        (
+            ObjectKind::Events,
+            "SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ?",
+        ),
     ] {
         let count: i64 = sqlx::query(sql)
             .bind(schema)
@@ -235,7 +271,11 @@ pub async fn routines(pool: &MySqlPool, schema: &str) -> AppResult<Vec<(String, 
         .await?
         .iter()
         .map(|r| {
-            let kind = if required(r, 1)? == "PROCEDURE" { "PROCEDURE" } else { "FUNCTION" };
+            let kind = if required(r, 1)? == "PROCEDURE" {
+                "PROCEDURE"
+            } else {
+                "FUNCTION"
+            };
             Ok((kind.to_string(), required(r, 0)?))
         })
         .collect()
@@ -257,9 +297,12 @@ pub async fn names(pool: &MySqlPool, schema: &str) -> AppResult<(Vec<String>, Ve
 }
 
 pub async fn create_database(pool: &MySqlPool, schema: &str) -> AppResult<String> {
-    let rows = show(pool, format!("SHOW CREATE DATABASE {}", quote_ident(schema)))
-        .await
-        .map_err(|_| AppError::Invalid(format!("There is no database named {schema}")))?;
+    let rows = show(
+        pool,
+        format!("SHOW CREATE DATABASE {}", quote_ident(schema)),
+    )
+    .await
+    .map_err(|_| AppError::Invalid(format!("There is no database named {schema}")))?;
     let row = rows
         .first()
         .ok_or_else(|| AppError::Invalid(format!("There is no database named {schema}")))?;
@@ -288,7 +331,15 @@ pub async fn check_client_commands(pool: &MySqlPool, req: &ExportRequest) -> App
     let mut chosen = Vec::new();
     if req.wants(ObjectKind::Functions) {
         for (kind, name) in routines(pool, schema).await? {
-            chosen.push((if kind == "PROCEDURE" { "PROCEDURE" } else { "FUNCTION" }, name, 2));
+            chosen.push((
+                if kind == "PROCEDURE" {
+                    "PROCEDURE"
+                } else {
+                    "FUNCTION"
+                },
+                name,
+                2,
+            ));
         }
     }
     for (object, column, table) in [
@@ -296,9 +347,15 @@ pub async fn check_client_commands(pool: &MySqlPool, req: &ExportRequest) -> App
         (ObjectKind::Events, "EVENT", "EVENTS"),
     ] {
         if req.wants(object) {
-            let sql = format!("SELECT {column}_NAME FROM information_schema.{table} WHERE {column}_SCHEMA = ?");
+            let sql = format!(
+                "SELECT {column}_NAME FROM information_schema.{table} WHERE {column}_SCHEMA = ?"
+            );
             for r in about(pool, &sql, schema).await? {
-                chosen.push((column, required(&r, 0)?, if column == "EVENT" { 3 } else { 2 }));
+                chosen.push((
+                    column,
+                    required(&r, 0)?,
+                    if column == "EVENT" { 3 } else { 2 },
+                ));
             }
         }
     }
@@ -321,7 +378,9 @@ pub async fn export(pool: &MySqlPool, req: &ExportRequest, out: &mut Output) -> 
             let again = connected.swap(true, Ordering::SeqCst);
             Box::pin(async move {
                 if again {
-                    return Err(sqlx::Error::Protocol("the export's connection was lost".into()));
+                    return Err(sqlx::Error::Protocol(
+                        "the export's connection was lost".into(),
+                    ));
                 }
                 sqlx::raw_sql(SESSION).execute(conn).await?;
                 Ok(())
@@ -351,15 +410,26 @@ struct Stored {
 }
 
 /// The `SHOW CREATE` of one routine, trigger or event.
-async fn stored(pool: &MySqlPool, kind: &str, schema: &str, name: &str, mode: usize, body: usize) -> AppResult<Stored> {
+async fn stored(
+    pool: &MySqlPool,
+    kind: &str,
+    schema: &str,
+    name: &str,
+    mode: usize,
+    body: usize,
+) -> AppResult<Stored> {
     let rows = show(
         pool,
-        format!("SHOW CREATE {kind} {}.{}", quote_ident(schema), quote_ident(name)),
+        format!(
+            "SHOW CREATE {kind} {}.{}",
+            quote_ident(schema),
+            quote_ident(name)
+        ),
     )
     .await?;
-    let row = rows
-        .first()
-        .ok_or_else(|| AppError::Invalid(format!("Could not read the {} {name}", kind.to_lowercase())))?;
+    let row = rows.first().ok_or_else(|| {
+        AppError::Invalid(format!("Could not read the {} {name}", kind.to_lowercase()))
+    })?;
     let sql = text(row, body)?.ok_or_else(|| {
         AppError::Invalid(format!(
             "This account is not allowed to read the {} {name}, so the export would be missing it. Use an account that can, or untick it.",
@@ -400,7 +470,9 @@ pub fn client_would_obey(sql: &str, mode: &str) -> bool {
         }
         let rest = &sql[i..];
         // The client takes `delimiter` as its own command wherever it stands.
-        if rest.get(..9).is_some_and(|w| w.eq_ignore_ascii_case("delimiter"))
+        if rest
+            .get(..9)
+            .is_some_and(|w| w.eq_ignore_ascii_case("delimiter"))
             && rest[9..].chars().next().is_none_or(char::is_whitespace)
         {
             return true;
@@ -475,8 +547,9 @@ fn delimited(s: &Stored, keep_definer: bool) -> AppResult<String> {
 fn literal_of(column: &str, data_type: &str) -> String {
     let c = quote_ident(column);
     match data_type {
-        "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" | "geometry" | "point" | "linestring"
-        | "polygon" | "multipoint" | "multilinestring" | "multipolygon" | "geomcollection" | "geometrycollection" | "vector" => {
+        "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" | "geometry"
+        | "point" | "linestring" | "polygon" | "multipoint" | "multilinestring"
+        | "multipolygon" | "geomcollection" | "geometrycollection" | "vector" => {
             format!("IF({c} IS NULL, 'NULL', CONCAT('X''', HEX({c}), ''''))")
         }
         "bit" => format!("IF({c} IS NULL, 'NULL', CONCAT('b''', BIN({c}), ''''))"),
@@ -559,7 +632,10 @@ async fn other_grants(pool: &MySqlPool, req: &ExportRequest) -> AppResult<String
         .fetch_all(pool)
         .await?;
     for r in &whole {
-        wanted.entry(format!("{}.*", quote_ident(&required(r, 3)?))).or_default().push(grant(r)?);
+        wanted
+            .entry(format!("{}.*", quote_ident(&required(r, 3)?)))
+            .or_default()
+            .push(grant(r)?);
     }
     if req.wants(ObjectKind::Tables) {
         let columns = "SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE, TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMN_PRIVILEGES \
@@ -567,7 +643,10 @@ async fn other_grants(pool: &MySqlPool, req: &ExportRequest) -> AppResult<String
         for r in about(pool, columns, schema).await? {
             let mut g = grant(&r)?;
             g.privilege = format!("{} ({})", g.privilege, quote_ident(&required(&r, 4)?));
-            wanted.entry(quote_ident(&required(&r, 3)?)).or_default().push(g);
+            wanted
+                .entry(quote_ident(&required(&r, 3)?))
+                .or_default()
+                .push(g);
         }
     }
     let mut script = String::new();
@@ -575,11 +654,20 @@ async fn other_grants(pool: &MySqlPool, req: &ExportRequest) -> AppResult<String
         // Only the server's own table lists these, and reading it takes a right.
         let routines = "SELECT CONCAT(QUOTE(User), '@', QUOTE(Host)), CAST(Proc_priv AS CHAR), Routine_name, CAST(Routine_type AS CHAR) \
              FROM mysql.procs_priv WHERE Db = IF(@@lower_case_table_names = 0, ?, LOWER(?)) ORDER BY Routine_name, User, Host";
-        match sqlx::query(routines).bind(schema).bind(schema).fetch_all(pool).await {
+        match sqlx::query(routines)
+            .bind(schema)
+            .bind(schema)
+            .fetch_all(pool)
+            .await
+        {
             Ok(rows) => {
                 for r in rows {
                     let (grantee, held) = (required(&r, 0)?, required(&r, 1)?);
-                    let kind = if required(&r, 3)? == "PROCEDURE" { "PROCEDURE" } else { "FUNCTION" };
+                    let kind = if required(&r, 3)? == "PROCEDURE" {
+                        "PROCEDURE"
+                    } else {
+                        "FUNCTION"
+                    };
                     let on = format!("{kind} {}", quote_ident(&required(&r, 2)?));
                     for privilege in held.split(',').filter(|p| !p.is_empty() && *p != "Grant") {
                         wanted.entry(on.clone()).or_default().push(Grant {
@@ -590,13 +678,20 @@ async fn other_grants(pool: &MySqlPool, req: &ExportRequest) -> AppResult<String
                     }
                 }
             }
-            Err(_) => script.push_str("-- Not included: grants on single routines (this account may not list them)\n"),
+            Err(_) => script.push_str(
+                "-- Not included: grants on single routines (this account may not list them)\n",
+            ),
         }
     }
     for (on, grants) in wanted {
-        let (plain, odd): (Vec<Grant>, Vec<Grant>) = grants.into_iter().partition(|g| is_plain_grantee(&g.grantee));
+        let (plain, odd): (Vec<Grant>, Vec<Grant>) = grants
+            .into_iter()
+            .partition(|g| is_plain_grantee(&g.grantee));
         if !odd.is_empty() {
-            script.push_str(&format!("-- Not included: grants on {} to accounts with unusual names\n", on.replace(['\r', '\n'], " ")));
+            script.push_str(&format!(
+                "-- Not included: grants on {} to accounts with unusual names\n",
+                on.replace(['\r', '\n'], " ")
+            ));
         }
         for statement in grant_statements(&on, &plain) {
             script.push_str(&statement);
@@ -619,7 +714,10 @@ async fn write(pool: &MySqlPool, req: &ExportRequest, out: &mut Output) -> AppRe
         out.write("-- Warning: triggers and events run as the account that loads this script; views and routines run as their caller.\n")?;
     }
     for what in unsupported(pool, schema).await? {
-        out.write(&format!("-- Not included: {}\n", what.replace(['\r', '\n'], " ")))?;
+        out.write(&format!(
+            "-- Not included: {}\n",
+            what.replace(['\r', '\n'], " ")
+        ))?;
     }
     if !req.structure() {
         out.write("-- Data only: triggers already in the target run as rows are added.\n")?;
@@ -655,12 +753,19 @@ async fn write(pool: &MySqlPool, req: &ExportRequest, out: &mut Output) -> AppRe
         // Routines first: views may call them.
         if req.wants(ObjectKind::Functions) {
             for (kind, name) in routines(pool, schema).await? {
-                let kind = if kind == "PROCEDURE" { "PROCEDURE" } else { "FUNCTION" };
+                let kind = if kind == "PROCEDURE" {
+                    "PROCEDURE"
+                } else {
+                    "FUNCTION"
+                };
                 out.object(&name);
                 let found = stored(pool, kind, schema, &name, 1, 2).await?;
                 out.write(&delimited(&found, grants)?)?;
                 if !grants {
-                    out.write(&format!("ALTER {kind} {} SQL SECURITY INVOKER;\n", quote_ident(&name)))?;
+                    out.write(&format!(
+                        "ALTER {kind} {} SQL SECURITY INVOKER;\n",
+                        quote_ident(&name)
+                    ))?;
                 }
             }
         }

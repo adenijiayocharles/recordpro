@@ -173,11 +173,21 @@ async fn opening_keeps_what_the_longest_setting_would_keep() {
     let now = now_ms();
     let day = 24 * 60 * 60 * 1000;
     let h = History::open(&path).await.unwrap();
-    h.add_at(entry("within a year", true), now - 200 * day).await.unwrap();
-    h.add_at(entry("older", true), now - 366 * day).await.unwrap();
+    h.add_at(entry("within a year", true), now - 200 * day)
+        .await
+        .unwrap();
+    h.add_at(entry("older", true), now - 366 * day)
+        .await
+        .unwrap();
     drop(h);
     let h = History::open(&path).await.unwrap();
-    let kept: Vec<_> = h.list(None, 50).await.unwrap().into_iter().map(|e| e.sql).collect();
+    let kept: Vec<_> = h
+        .list(None, 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.sql)
+        .collect();
     assert_eq!(kept, ["within a year"]);
 }
 

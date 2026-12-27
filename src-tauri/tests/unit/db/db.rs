@@ -96,5 +96,8 @@ async fn a_stop_pressed_as_a_sqlite_statement_starts_is_not_lost() {
     assert!(matches!(run.as_mut().await, QueryRun::Error { .. }));
     drop(run);
     // It stops that statement only.
-    assert!(matches!(session.run_from("SELECT 1", 0, 10).await, QueryRun::Ok { .. }));
+    assert!(matches!(
+        session.run_from("SELECT 1", 0, 10).await,
+        QueryRun::Ok { .. }
+    ));
 }

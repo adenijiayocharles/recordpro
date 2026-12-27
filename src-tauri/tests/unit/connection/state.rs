@@ -1329,18 +1329,32 @@ async fn a_table_filter_cannot_switch_off_read_only_on_postgres() {
     let mut cfg = conn.config.clone();
     cfg.advanced.read_only = true;
     let password = std::env::var("RECORDPRO_TEST_PG_PASSWORD").ok();
-    let safe = open(&cfg, password.as_deref(), None, dir.path()).await.unwrap();
+    let safe = open(&cfg, password.as_deref(), None, dir.path())
+        .await
+        .unwrap();
 
     let unlock = "set_config('default_transaction_read_only', 'off', false) IS NOT NULL";
     for _ in 0..6 {
-        let _ = safe.page("rp_filter", "t", None, 0, 10, None, Some(unlock)).await;
+        let _ = safe
+            .page("rp_filter", "t", None, 0, 10, None, Some(unlock))
+            .await;
         let wrote = safe
-            .page("rp_filter", "t", None, 0, 10, None, Some("rp_filter.write() = 1"))
+            .page(
+                "rp_filter",
+                "t",
+                None,
+                0,
+                10,
+                None,
+                Some("rp_filter.write() = 1"),
+            )
             .await;
         assert!(wrote.is_err(), "a read-only source ran a writing filter");
     }
     // Which pooled connection a page gets is not ours to choose, so look at all of them.
-    let Db::Postgres(pool) = &safe.db else { unreachable!() };
+    let Db::Postgres(pool) = &safe.db else {
+        unreachable!()
+    };
     let mut held = Vec::new();
     for _ in 0..4 {
         let mut conn = pool.acquire().await.unwrap();
@@ -1352,20 +1366,37 @@ async fn a_table_filter_cannot_switch_off_read_only_on_postgres() {
         held.push(conn);
     }
     drop(held);
-    assert_eq!(serde_json::json!(ran(db, "SELECT count(*) FROM rp_filter.log").await), serde_json::json!([["0"]]));
+    assert_eq!(
+        serde_json::json!(ran(db, "SELECT count(*) FROM rp_filter.log").await),
+        serde_json::json!([["0"]])
+    );
     // An ordinary filter still works, and a source that may write is unchanged.
-    let page = safe.page("rp_filter", "t", None, 0, 10, None, Some("id = 1")).await.unwrap();
-    assert_eq!((page.total, page.rows.len()), (1, 1));
-    conn.page("rp_filter", "t", None, 0, 10, None, Some("rp_filter.write() = 1"))
+    let page = safe
+        .page("rp_filter", "t", None, 0, 10, None, Some("id = 1"))
         .await
         .unwrap();
+    assert_eq!((page.total, page.rows.len()), (1, 1));
+    conn.page(
+        "rp_filter",
+        "t",
+        None,
+        0,
+        10,
+        None,
+        Some("rp_filter.write() = 1"),
+    )
+    .await
+    .unwrap();
     ran(db, "DROP SCHEMA rp_filter CASCADE").await;
 }
 
 #[tokio::test]
 async fn a_production_source_is_changed_only_after_a_yes() {
     let config = ConnectionConfig::sqlite("p".into(), "p".into(), String::new());
-    let mut conn = OpenConn::new(Db::Sqlite(db::drivers::sqlite::open_memory().await.unwrap()), config);
+    let mut conn = OpenConn::new(
+        Db::Sqlite(db::drivers::sqlite::open_memory().await.unwrap()),
+        config,
+    );
     assert!(conn.may_change(false).is_ok());
     conn.config.advanced.production = true;
     assert!(conn.may_change(false).is_err());
@@ -1383,14 +1414,34 @@ fn every_command_that_writes_asks_about_production() {
     ]
     .join("\n");
     for name in [
-        "apply_changes", "create_table", "create_view", "create_schema", "drop_schema", "apply_edits",
-        "import_apply", "mongo_insert", "mongo_replace", "mongo_delete", "mongo_create_index",
-        "mongo_drop_index", "redis_edit", "redis_rename", "redis_delete", "redis_ttl",
+        "apply_changes",
+        "create_table",
+        "create_view",
+        "create_schema",
+        "drop_schema",
+        "apply_edits",
+        "import_apply",
+        "mongo_insert",
+        "mongo_replace",
+        "mongo_delete",
+        "mongo_create_index",
+        "mongo_drop_index",
+        "redis_edit",
+        "redis_rename",
+        "redis_delete",
+        "redis_ttl",
     ] {
         let from = sources.find(&format!("pub async fn {name}(")).expect(name);
         let body = &sources[from..from + sources[from..].find("\n}\n").expect(name)];
-        assert!(body.contains("confirmed: bool"), "{name} takes no confirmation");
-        assert!(body.contains("may_change(confirmed)") || body.contains("_to_write(&state, &id, confirmed)"), "{name} does not check it");
+        assert!(
+            body.contains("confirmed: bool"),
+            "{name} takes no confirmation"
+        );
+        assert!(
+            body.contains("may_change(confirmed)")
+                || body.contains("_to_write(&state, &id, confirmed)"),
+            "{name} does not check it"
+        );
     }
 }
 
@@ -1404,8 +1455,14 @@ async fn a_table_page_with_very_large_values_can_still_be_edited_safely() {
     ] {
         sqlx::query(sql).execute(&pool).await.unwrap();
     }
-    let conn = OpenConn::new(Db::Sqlite(pool), ConnectionConfig::sqlite("b".into(), "b".into(), String::new()));
-    let page = conn.page("main", "big", None, 0, 10, None, None).await.unwrap();
+    let conn = OpenConn::new(
+        Db::Sqlite(pool),
+        ConnectionConfig::sqlite("b".into(), "b".into(), String::new()),
+    );
+    let page = conn
+        .page("main", "big", None, 0, 10, None, None)
+        .await
+        .unwrap();
     assert_eq!(page.rows.len(), 10);
     assert_eq!(page.rows[0][1]["$binary"], serde_json::json!(2_000_000));
     // The check made before saving over such a cell knows it has not changed.
@@ -1431,7 +1488,11 @@ async fn page_can_be_ended(conn: &OpenConn, schema: &str, slow: &str) {
             .to_string();
         assert!(error.contains("time limit"), "{error}");
     }
-    assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        started.elapsed()
+    );
 
     let stop = AtomicBool::new(false);
     let press = async {
@@ -1444,10 +1505,17 @@ async fn page_can_be_ended(conn: &OpenConn, schema: &str, slow: &str) {
         press
     );
     assert!(page.unwrap_err().to_string().contains("Stopped"));
-    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
 
     // More ended pages than the pool holds, and it still serves one.
-    let page = limited.page(schema, "t", None, 0, 10, None, None).await.unwrap();
+    let page = limited
+        .page(schema, "t", None, 0, 10, None, None)
+        .await
+        .unwrap();
     assert_eq!(page.total, 1);
 }
 

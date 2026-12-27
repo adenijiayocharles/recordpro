@@ -7,15 +7,17 @@ use sqlx::postgres::{
     PgConnectOptions, PgDatabaseError, PgErrorPosition, PgPool, PgPoolOptions, PgRow, PgSslMode,
 };
 use sqlx::{
-    AssertSqlSafe, Connection, Column, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo, ValueRef,
+    AssertSqlSafe, Column, Connection, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo,
+    ValueRef,
 };
 
 use crate::connection::config::{ConnectionConfig, SslMode};
 use crate::connection::tunnel::expand_home;
 use crate::db::{
-    ColumnInfo, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
-    Db, clamp_paging, order_clause, query_error, where_clause,
+    ColumnInfo, Db, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
+    clamp_paging, order_clause, query_error,
     watch::{Watch, watched},
+    where_clause,
 };
 use crate::error::{AppError, AppResult};
 
@@ -389,36 +391,36 @@ pub async fn page_in(
         }
     };
     let work = async {
-    let mut conn = conn
-        .begin_with(if read_only {
-            "BEGIN READ ONLY"
-        } else {
-            "BEGIN"
-        })
-        .await?;
-    let total: i64 = match known_total {
-        Some(t) if t >= 0 => t,
-        _ => sqlx::query(AssertSqlSafe(format!(
-            "SELECT count(*) FROM {qualified}{wher}"
+        let mut conn = conn
+            .begin_with(if read_only {
+                "BEGIN READ ONLY"
+            } else {
+                "BEGIN"
+            })
+            .await?;
+        let total: i64 = match known_total {
+            Some(t) if t >= 0 => t,
+            _ => sqlx::query(AssertSqlSafe(format!(
+                "SELECT count(*) FROM {qualified}{wher}"
+            )))
+            .fetch_one(&mut *conn)
+            .await?
+            .try_get(0)?,
+        };
+        let rows = sqlx::raw_sql(AssertSqlSafe(format!(
+            "SELECT * FROM {qualified}{wher}{order} LIMIT {limit} OFFSET {offset}"
         )))
-        .fetch_one(&mut *conn)
-        .await?
-        .try_get(0)?,
-    };
-    let rows = sqlx::raw_sql(AssertSqlSafe(format!(
-        "SELECT * FROM {qualified}{wher}{order} LIMIT {limit} OFFSET {offset}"
-    )))
-    .fetch_all(&mut *conn)
-    .await?;
-    if read_only {
-        conn.rollback().await?;
-    } else {
-        conn.commit().await?;
-    }
-    Ok(Page {
-        rows: rows.iter().map(row_values).collect(),
-        total,
-    })
+        .fetch_all(&mut *conn)
+        .await?;
+        if read_only {
+            conn.rollback().await?;
+        } else {
+            conn.commit().await?;
+        }
+        Ok(Page {
+            rows: rows.iter().map(row_values).collect(),
+            total,
+        })
     };
     watched(watch, work, cancel).await
 }

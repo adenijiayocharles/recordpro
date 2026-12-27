@@ -360,7 +360,11 @@ pub async fn table_ddl(
 
 /// The options of an identity column's sequence that are not what it would get
 /// anyway, as ` (…)`.
-async fn identity_options(pool: &PgPool, table: sqlx::postgres::types::Oid, column: &str) -> AppResult<String> {
+async fn identity_options(
+    pool: &PgPool,
+    table: sqlx::postgres::types::Oid,
+    column: &str,
+) -> AppResult<String> {
     // Only columns are selected and the text is made here, so nothing is called
     // that could be planted on the search path.
     let row = sqlx::query(
@@ -378,9 +382,14 @@ async fn identity_options(pool: &PgPool, table: sqlx::postgres::types::Oid, colu
     let Some(row) = row else {
         return Ok(String::new());
     };
-    let (increment, min, max, start): (i64, i64, i64, i64) =
-        (row.try_get(0)?, row.try_get(1)?, row.try_get(2)?, row.try_get(3)?);
-    let (cache, cycle, type_oid): (i64, bool, i64) = (row.try_get(4)?, row.try_get(5)?, row.try_get(6)?);
+    let (increment, min, max, start): (i64, i64, i64, i64) = (
+        row.try_get(0)?,
+        row.try_get(1)?,
+        row.try_get(2)?,
+        row.try_get(3)?,
+    );
+    let (cache, cycle, type_oid): (i64, bool, i64) =
+        (row.try_get(4)?, row.try_get(5)?, row.try_get(6)?);
     // int2, else int4, else int8.
     let (low, high) = match type_oid {
         21 => (i64::from(i16::MIN), i64::from(i16::MAX)),
@@ -408,7 +417,11 @@ async fn identity_options(pool: &PgPool, table: sqlx::postgres::types::Oid, colu
         options.push("CYCLE".into());
     }
     let options = options.join(" ");
-    Ok(if options.is_empty() { options } else { format!(" ({options})") })
+    Ok(if options.is_empty() {
+        options
+    } else {
+        format!(" ({options})")
+    })
 }
 
 /// A table's DDL in pieces, so a whole schema can put every foreign key after every table.
@@ -455,11 +468,12 @@ pub async fn table_ddl_parts(
         // `pg_get_viewdef` leaves these out, and they decide who may see what.
         // Joined here: a function called from SQL is looked up along the
         // search path, where one may have been planted.
-        let reloptions: Option<Vec<String>> = sqlx::query("SELECT reloptions FROM pg_catalog.pg_class WHERE oid = $1")
-            .bind(rel.oid)
-            .fetch_one(pool)
-            .await?
-            .try_get(0)?;
+        let reloptions: Option<Vec<String>> =
+            sqlx::query("SELECT reloptions FROM pg_catalog.pg_class WHERE oid = $1")
+                .bind(rel.oid)
+                .fetch_one(pool)
+                .await?
+                .try_get(0)?;
         let with = reloptions.map_or_else(String::new, |o| format!(" WITH ({})", o.join(", ")));
         let mut out = format!(
             "CREATE {what} {name}{with} AS\n{}{unfilled};\n",
@@ -604,11 +618,13 @@ pub async fn table_ddl_parts(
 /// The owner and the privileges other roles hold. What the owner holds on its own object is implied, so it is not
 /// repeated, and column-level privileges are not read.
 async fn access(pool: &PgPool, rel: &Rel, name: &str, out: &mut String) -> AppResult<()> {
-    let owner: String = sqlx::query("SELECT pg_catalog.pg_get_userbyid(relowner)::text FROM pg_class WHERE oid = $1")
-        .bind(rel.oid)
-        .fetch_one(pool)
-        .await?
-        .try_get(0)?;
+    let owner: String = sqlx::query(
+        "SELECT pg_catalog.pg_get_userbyid(relowner)::text FROM pg_class WHERE oid = $1",
+    )
+    .bind(rel.oid)
+    .fetch_one(pool)
+    .await?
+    .try_get(0)?;
     let kind = match rel.relkind.as_str() {
         "v" => "VIEW",
         "m" => "MATERIALIZED VIEW",
@@ -658,11 +674,12 @@ fn literal(s: &str) -> String {
 }
 
 async fn comments(pool: &PgPool, rel: &Rel, name: &str, out: &mut String) -> AppResult<()> {
-    let table_comment: Option<String> = sqlx::query("SELECT pg_catalog.obj_description($1, 'pg_class')")
-        .bind(rel.oid)
-        .fetch_one(pool)
-        .await?
-        .try_get(0)?;
+    let table_comment: Option<String> =
+        sqlx::query("SELECT pg_catalog.obj_description($1, 'pg_class')")
+            .bind(rel.oid)
+            .fetch_one(pool)
+            .await?
+            .try_get(0)?;
     let cols = sqlx::query(
         "SELECT attname::text, pg_catalog.col_description(attrelid, attnum) FROM pg_attribute WHERE attrelid = $1 AND attnum > 0 AND NOT attisdropped \
          AND pg_catalog.col_description(attrelid, attnum) IS NOT NULL ORDER BY attnum",

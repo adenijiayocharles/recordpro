@@ -5,16 +5,17 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use std::str::FromStr;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions, SqliteRow};
 use sqlx::{
     AssertSqlSafe, Column, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo, ValueRef,
 };
+use std::str::FromStr;
 
 use crate::db::{
     ColumnInfo, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
-    all_columns_tie_break, binary, clamp_paging, order_clause, query_error, where_clause,
+    all_columns_tie_break, binary, clamp_paging, order_clause, query_error,
     watch::{Watch, watched},
+    where_clause,
 };
 use crate::error::{AppError, AppResult};
 
@@ -288,28 +289,28 @@ pub async fn page_watched(
     }
     let cancel = || async { stopped.store(true, Ordering::SeqCst) };
     let work = async {
-    // A count of every row is the slow part of a big table, so a page turn reuses the
-    // count the caller already has. Reload and every write ask for a fresh one.
-    let total: i64 = match known_total {
-        Some(t) if t >= 0 => t,
-        _ => sqlx::query(AssertSqlSafe(format!(
-            "SELECT count(*) FROM {quoted}{wher}"
+        // A count of every row is the slow part of a big table, so a page turn reuses the
+        // count the caller already has. Reload and every write ask for a fresh one.
+        let total: i64 = match known_total {
+            Some(t) if t >= 0 => t,
+            _ => sqlx::query(AssertSqlSafe(format!(
+                "SELECT count(*) FROM {quoted}{wher}"
+            )))
+            .fetch_one(&mut *conn)
+            .await?
+            .try_get(0)?,
+        };
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT * FROM {quoted}{wher}{order} LIMIT ?1 OFFSET ?2"
         )))
-        .fetch_one(&mut *conn)
-        .await?
-        .try_get(0)?,
-    };
-    let rows = sqlx::query(AssertSqlSafe(format!(
-        "SELECT * FROM {quoted}{wher}{order} LIMIT ?1 OFFSET ?2"
-    )))
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(&mut *conn)
-    .await?;
-    Ok(Page {
-        rows: rows.iter().map(|r| row_values(r, SHOWN)).collect(),
-        total,
-    })
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&mut *conn)
+        .await?;
+        Ok(Page {
+            rows: rows.iter().map(|r| row_values(r, SHOWN)).collect(),
+            total,
+        })
     };
     let page = watched(watch, work, cancel).await;
     if !watch.is_off() {

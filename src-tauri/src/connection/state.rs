@@ -140,7 +140,15 @@ impl OpenConn {
         let mut page = match &self.db {
             Db::Sqlite(p) => {
                 sqlite::page_watched(
-                    p, schema, table, sort, offset, limit, known_total, filter, watch,
+                    p,
+                    schema,
+                    table,
+                    sort,
+                    offset,
+                    limit,
+                    known_total,
+                    filter,
+                    watch,
                 )
                 .await
             }
@@ -161,7 +169,15 @@ impl OpenConn {
             }
             Db::MySql(p) => {
                 mysql::page_watched(
-                    p, schema, table, sort, offset, limit, known_total, filter, watch,
+                    p,
+                    schema,
+                    table,
+                    sort,
+                    offset,
+                    limit,
+                    known_total,
+                    filter,
+                    watch,
                 )
                 .await
             }

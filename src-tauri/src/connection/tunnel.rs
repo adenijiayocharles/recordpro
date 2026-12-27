@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::process::{Child, Command};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use tokio::process::{Child, Command};
 
 use crate::connection::config::{SshAuth, SshConfig};
 use crate::error::{AppError, AppResult};

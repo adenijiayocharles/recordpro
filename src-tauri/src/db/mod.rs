@@ -8,9 +8,9 @@ pub mod drivers;
 pub mod edit;
 pub mod query_error;
 pub mod quote;
-pub mod words;
 pub mod sample;
 pub mod watch;
+pub mod words;
 
 use drivers::{mongo, mysql, postgres, redis_console, redisdb, sqlite};
 use serde::{Deserialize, Serialize};
@@ -437,7 +437,8 @@ impl Db {
         match self {
             Db::Postgres(p) => {
                 let limit = p.options().get_acquire_timeout();
-                let mut conn = within(limit, PgConnection::connect_with(&p.connect_options())).await?;
+                let mut conn =
+                    within(limit, PgConnection::connect_with(&p.connect_options())).await?;
                 sqlx::query("SELECT pg_cancel_backend($1::int4)")
                     .bind(i32::try_from(backend).unwrap_or(0))
                     .execute(&mut conn)
@@ -446,7 +447,8 @@ impl Db {
             }
             Db::MySql(p) => {
                 let limit = p.options().get_acquire_timeout();
-                let mut conn = within(limit, MySqlConnection::connect_with(&p.connect_options())).await?;
+                let mut conn =
+                    within(limit, MySqlConnection::connect_with(&p.connect_options())).await?;
                 // KILL takes no bind parameter; the id is a number we read from the server.
                 sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                     "KILL QUERY {}",

@@ -16,7 +16,10 @@ use crate::transfer::schema_export::output::Output;
 pub fn command(tool: &Path, prefixes: &[&str]) -> Command {
     let mut command = Command::new(tool);
     for (key, _) in std::env::vars_os() {
-        if prefixes.iter().any(|p| key.to_string_lossy().starts_with(p)) {
+        if prefixes
+            .iter()
+            .any(|p| key.to_string_lossy().starts_with(p))
+        {
             command.env_remove(key);
         }
     }
@@ -50,7 +53,11 @@ pub fn start(mut command: Command, name: &'static str) -> AppResult<Running> {
         let from = said.ceil_char_boundary(said.len().saturating_sub(2000));
         said[from..].trim().to_string()
     });
-    Ok(Running { name, child, errors })
+    Ok(Running {
+        name,
+        child,
+        errors,
+    })
 }
 
 const CHECK_EVERY: Duration = Duration::from_millis(100);
@@ -82,7 +89,9 @@ impl Running {
             Ok::<_, std::io::Error>(text)
         });
         self.finish(out).await?;
-        let text = reading.await.map_err(|e| AppError::Invalid(e.to_string()))??;
+        let text = reading
+            .await
+            .map_err(|e| AppError::Invalid(e.to_string()))??;
         Ok(String::from_utf8_lossy(&text).into_owned())
     }
 
@@ -100,15 +109,18 @@ impl Running {
         loop {
             out.check_cancelled()?;
             // What a timed-out read already took stays in `line`.
-            let Ok(read) = tokio::time::timeout(CHECK_EVERY, stdout.read_until(b'\n', &mut line)).await else {
+            let Ok(read) =
+                tokio::time::timeout(CHECK_EVERY, stdout.read_until(b'\n', &mut line)).await
+            else {
                 continue;
             };
             read?;
             if line.is_empty() {
                 break;
             }
-            let text = std::str::from_utf8(&line)
-                .map_err(|_| AppError::Invalid("The database holds text that is not UTF-8".into()))?;
+            let text = std::str::from_utf8(&line).map_err(|_| {
+                AppError::Invalid("The database holds text that is not UTF-8".into())
+            })?;
             out.write(&change(text))?;
             line.clear();
         }

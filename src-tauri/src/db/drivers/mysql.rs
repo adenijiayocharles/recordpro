@@ -13,9 +13,10 @@ use sqlx::{
 use crate::connection::config::{ConnectionConfig, SslMode};
 use crate::connection::tunnel::expand_home;
 use crate::db::{
-    ColumnInfo, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
-    Db, all_columns_tie_break, binary, clamp_paging, order_clause, query_error, where_clause,
+    ColumnInfo, Db, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
+    all_columns_tie_break, binary, clamp_paging, order_clause, query_error,
     watch::{Watch, watched},
+    where_clause,
 };
 use crate::error::{AppError, AppResult};
 
@@ -383,26 +384,26 @@ pub async fn page_watched(
         }
     };
     let work = async {
-    // A count of every row is the slow part of a big table, so a page turn reuses the
-    // count the caller already has. Reload and every write ask for a fresh one.
-    let total: i64 = match known_total {
-        Some(t) if t >= 0 => t,
-        _ => sqlx::query(AssertSqlSafe(format!(
-            "SELECT count(*) FROM {qualified}{wher}"
+        // A count of every row is the slow part of a big table, so a page turn reuses the
+        // count the caller already has. Reload and every write ask for a fresh one.
+        let total: i64 = match known_total {
+            Some(t) if t >= 0 => t,
+            _ => sqlx::query(AssertSqlSafe(format!(
+                "SELECT count(*) FROM {qualified}{wher}"
+            )))
+            .fetch_one(&mut *conn)
+            .await?
+            .try_get(0)?,
+        };
+        let rows = sqlx::raw_sql(AssertSqlSafe(format!(
+            "SELECT * FROM {qualified}{wher}{order} LIMIT {limit} OFFSET {offset}"
         )))
-        .fetch_one(&mut *conn)
-        .await?
-        .try_get(0)?,
-    };
-    let rows = sqlx::raw_sql(AssertSqlSafe(format!(
-        "SELECT * FROM {qualified}{wher}{order} LIMIT {limit} OFFSET {offset}"
-    )))
-    .fetch_all(&mut *conn)
-    .await?;
-    Ok(Page {
-        rows: rows.iter().map(|r| row_values(r, SHOWN)).collect(),
-        total,
-    })
+        .fetch_all(&mut *conn)
+        .await?;
+        Ok(Page {
+            rows: rows.iter().map(|r| row_values(r, SHOWN)).collect(),
+            total,
+        })
     };
     watched(watch, work, cancel).await
 }

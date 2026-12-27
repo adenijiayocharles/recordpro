@@ -93,8 +93,9 @@ fn text_of(v: &Value) -> Option<String> {
         Value::String(s) => Some(s.clone()),
         other => Some(match binary::parts(other) {
             Some((length, hex)) => binary::text(length, hex),
-            None => binary::real_parts(other)
-                .map_or_else(|| other.to_string(), |(name, _)| name.into()),
+            None => {
+                binary::real_parts(other).map_or_else(|| other.to_string(), |(name, _)| name.into())
+            }
         }),
     }
 }
@@ -128,7 +129,9 @@ impl Exporter {
             .filter(|c| {
                 self.driver == Driver::Postgres
                     && (kind(c, "identity")
-                        || c.default.as_deref().is_some_and(|d| d.starts_with("nextval(")))
+                        || c.default
+                            .as_deref()
+                            .is_some_and(|d| d.starts_with("nextval(")))
             })
             .map(|c| c.name.clone())
             .collect();
@@ -233,16 +236,18 @@ impl Exporter {
                     })));
                 }
                 Format::Json => {
-                    let object: serde_json::Map<String, Value> = self
-                        .columns
-                        .iter()
-                        .cloned()
-                        .zip(row.iter().map(|v| match binary::parts(v) {
-                            Some((length, hex)) => Value::String(binary::text(length, hex)),
-                            None => binary::real_parts(v)
-                                .map_or_else(|| v.clone(), |(name, _)| Value::String(name.into())),
-                        }))
-                        .collect();
+                    let object: serde_json::Map<String, Value> =
+                        self.columns
+                            .iter()
+                            .cloned()
+                            .zip(row.iter().map(|v| match binary::parts(v) {
+                                Some((length, hex)) => Value::String(binary::text(length, hex)),
+                                None => binary::real_parts(v).map_or_else(
+                                    || v.clone(),
+                                    |(name, _)| Value::String(name.into()),
+                                ),
+                            }))
+                            .collect();
                     out.push_str(if self.wrote_row { ",\n  " } else { "\n  " });
                     out.push_str(&serde_json::to_string(&object).unwrap_or_else(|_| "{}".into()));
                 }

@@ -183,28 +183,37 @@ async fn the_rest_of_a_long_read_only_result_is_not_waited_for() {
         config.advanced.fetch_size = 500;
         config.advanced.record_history = false;
         let password = var("PASSWORD");
-        let mut conn = state::open(&config, password.as_deref(), None, dir.path()).await.unwrap();
+        let mut conn = state::open(&config, password.as_deref(), None, dir.path())
+            .await
+            .unwrap();
         if driver == Driver::Mysql {
             for s in [
                 "CREATE DATABASE IF NOT EXISTS rp_tail_db",
                 "CREATE TABLE IF NOT EXISTS rp_tail_db.rp_tail (n int PRIMARY KEY)",
             ] {
-                assert!(matches!(conn.db.run(s, 1).await, QueryRun::Ok { .. }), "{s}");
+                assert!(
+                    matches!(conn.db.run(s, 1).await, QueryRun::Ok { .. }),
+                    "{s}"
+                );
             }
             let values: Vec<String> = (0..700).map(|n| format!("({n})")).collect();
-            let fill = format!("REPLACE INTO rp_tail_db.rp_tail VALUES {}", values.join(","));
-            assert!(matches!(
-                conn.db.run(&fill, 1).await,
-                QueryRun::Ok { .. }
-            ));
+            let fill = format!(
+                "REPLACE INTO rp_tail_db.rp_tail VALUES {}",
+                values.join(",")
+            );
+            assert!(matches!(conn.db.run(&fill, 1).await, QueryRun::Ok { .. }));
             conn.db.close().await;
             config.database = "rp_tail_db".into();
             config.advanced.read_only = true;
-            conn = state::open(&config, password.as_deref(), None, dir.path()).await.unwrap();
+            conn = state::open(&config, password.as_deref(), None, dir.path())
+                .await
+                .unwrap();
         } else {
             conn.db.close().await;
             config.advanced.read_only = true;
-            conn = state::open(&config, password.as_deref(), None, dir.path()).await.unwrap();
+            conn = state::open(&config, password.as_deref(), None, dir.path())
+                .await
+                .unwrap();
         }
         let conns = Connections::default();
         conns.insert("s".into(), conn).await;
@@ -221,6 +230,10 @@ async fn the_rest_of_a_long_read_only_result_is_not_waited_for() {
                 QueryRun::Error { error } => panic!("{prefix}: {}", error.message),
             }
         }
-        assert!(started.elapsed().as_secs() < 15, "{prefix}: {:?}", started.elapsed());
+        assert!(
+            started.elapsed().as_secs() < 15,
+            "{prefix}: {:?}",
+            started.elapsed()
+        );
     }
 }

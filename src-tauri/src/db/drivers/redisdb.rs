@@ -18,10 +18,10 @@ use redis::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::db::{ColumnInfo, Schema, SchemaInfo, TableInfo, TableKind};
 use crate::connection::config::{ConnectionConfig, SslMode};
-use crate::error::{AppError, AppResult};
 use crate::connection::tunnel::expand_home;
+use crate::db::{ColumnInfo, Schema, SchemaInfo, TableInfo, TableKind};
+use crate::error::{AppError, AppResult};
 
 /// Keys sampled per database to build the prefix groups in the explorer.
 const GROUP_SAMPLE: usize = 5_000;
@@ -264,7 +264,9 @@ impl Redis {
         };
         let mut map = self.conns.lock().await;
         if self.closed.load(Ordering::SeqCst) {
-            return Err(AppError::Invalid("This data source is disconnected.".into()));
+            return Err(AppError::Invalid(
+                "This data source is disconnected.".into(),
+            ));
         }
         if let Some(c) = map.get(&db)
             && !dead
@@ -797,7 +799,9 @@ impl Redis {
         // back would add a second entry and leave the first.
         match edit {
             RedisEdit::HashSet { field, value } if field.contains(UNREADABLE) => {
-                let exists: bool = self.run(db, redis::cmd("HEXISTS").arg(key).arg(field)).await?;
+                let exists: bool = self
+                    .run(db, redis::cmd("HEXISTS").arg(key).arg(field))
+                    .await?;
                 if !exists {
                     return Err(not_text("field name"));
                 }
@@ -807,7 +811,9 @@ impl Redis {
                 self.keeps_bytes(db, key, field, value).await?;
             }
             RedisEdit::ZAdd { member, .. } if member.contains(UNREADABLE) => {
-                let score: Option<f64> = self.run(db, redis::cmd("ZSCORE").arg(key).arg(member)).await?;
+                let score: Option<f64> = self
+                    .run(db, redis::cmd("ZSCORE").arg(key).arg(member))
+                    .await?;
                 if score.is_none() {
                     return Err(not_text("member"));
                 }

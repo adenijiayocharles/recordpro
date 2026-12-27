@@ -490,7 +490,11 @@ async fn live_a_dropped_connection_is_dialled_again() {
     let Some(r) = live().await else { return };
     // Kill only this data source's own connection, from a second one.
     let mut own = r.conn(r.default_db).await.unwrap();
-    let id: i64 = redis::cmd("CLIENT").arg("ID").query_async(&mut own).await.unwrap();
+    let id: i64 = redis::cmd("CLIENT")
+        .arg("ID")
+        .query_async(&mut own)
+        .await
+        .unwrap();
     let other = connect(&live_config().unwrap(), password().as_deref(), None)
         .await
         .unwrap();
