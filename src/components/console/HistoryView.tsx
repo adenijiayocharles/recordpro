@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { formatCount } from "@/lib/grid/format";
+import { useSettings } from "@/lib/app/settings";
 import { api, errorMessage, type ConnectionConfig, type HistoryEntry } from "@/lib/api";
 import { historyTarget } from "@/lib/app/historyTarget";
 import type { Conn } from "@/lib/types";
@@ -17,6 +18,7 @@ const when = (ms: number) =>
   new Date(ms).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 export function HistoryView({ conns, saved, active, onOpen }: Props) {
+  const { historyDays } = useSettings();
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -137,7 +139,7 @@ export function HistoryView({ conns, saved, active, onOpen }: Props) {
         <div className="grow" />
         <div className="history-foot">
           <span>
-            {formatCount(entries.length)} {entries.length === 1 ? "query" : "queries"} · history is kept for 90 days
+            {formatCount(entries.length)} {entries.length === 1 ? "query" : "queries"} · history is kept for {historyDays === 365 ? "1 year" : `${historyDays} days`}
           </span>
           {confirmClear ? (
             <span className="confirm">
