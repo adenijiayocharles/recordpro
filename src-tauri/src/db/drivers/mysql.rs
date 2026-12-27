@@ -184,9 +184,10 @@ pub async fn schema(pool: &MySqlPool) -> AppResult<Schema> {
     )))
     .fetch_all(pool)
     .await?;
-    let mut fks: Vec<(String, String, String)> = Vec::new();
+    // Sets and an index, not scans: a big schema has tens of thousands of columns.
+    let mut fks: std::collections::HashSet<(String, String, String)> = Default::default();
     for r in &fk_rows {
-        fks.push((r.try_get(0)?, r.try_get(1)?, r.try_get(2)?));
+        fks.insert((r.try_get(0)?, r.try_get(1)?, r.try_get(2)?));
     }
 
     let mut schemas: Vec<SchemaInfo> = Vec::new();
@@ -237,6 +238,12 @@ pub async fn schema(pool: &MySqlPool) -> AppResult<Schema> {
         }
     }
     schemas.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut places = std::collections::HashMap::new();
+    for (s, schema) in schemas.iter().enumerate() {
+        for (t, table) in schema.tables.iter().enumerate() {
+            places.insert((schema.name.clone(), table.name.clone()), (s, t));
+        }
+    }
     for r in &column_rows {
         let (sname, tname, cname): (String, String, String) =
             (r.try_get(0)?, r.try_get(1)?, r.try_get(2)?);
@@ -244,17 +251,11 @@ pub async fn schema(pool: &MySqlPool) -> AppResult<Schema> {
             data_type: r.try_get(3)?,
             not_null: r.try_get::<i64, _>(4)? != 0,
             primary_key: r.try_get::<i64, _>(5)? != 0,
-            foreign_key: fks
-                .iter()
-                .any(|(s, t, c)| *s == sname && *t == tname && *c == cname),
+            foreign_key: fks.contains(&(sname.clone(), tname.clone(), cname.clone())),
             name: cname,
         };
-        if let Some(table) = schemas
-            .iter_mut()
-            .find(|s| s.name == sname)
-            .and_then(|s| s.tables.iter_mut().find(|t| t.name == tname))
-        {
-            table.columns.push(column);
+        if let Some(&(s, t)) = places.get(&(sname, tname)) {
+            schemas[s].tables[t].columns.push(column);
         }
     }
     Ok(Schema {
