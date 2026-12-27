@@ -214,19 +214,28 @@ fn writes_a_view_per_driver() {
 #[test]
 fn a_view_takes_one_select_and_a_free_name() {
     let plan = |name: &str, query: &str| {
-        plan_create_view(Driver::Postgres, "public", &view(name, query), &["orders".into()])
+        plan_create_view(
+            Driver::Postgres,
+            "public",
+            &view(name, query),
+            &["orders".into()],
+        )
     };
     assert!(plan("v", "with a as (select 1) select * from a").is_ok());
     assert!(plan("v", "-- note\n(select 1) union (select 2)").is_ok());
-    for query in ["", "  ", "DELETE FROM t", "DROP TABLE t", "SELECT 1; DROP TABLE t"] {
+    for query in [
+        "",
+        "  ",
+        "DELETE FROM t",
+        "DROP TABLE t",
+        "SELECT 1; DROP TABLE t",
+    ] {
         assert!(plan("v", query).is_err(), "{query:?} was accepted");
     }
     assert!(plan("orders", "SELECT 1").is_err());
     assert!(plan("", "SELECT 1").is_err());
     assert!(plan(&"v".repeat(64), "SELECT 1").is_err());
-    assert!(
-        plan_create_view(Driver::Redis, "x", &view("v", "SELECT 1"), &[]).is_err()
-    );
+    assert!(plan_create_view(Driver::Redis, "x", &view("v", "SELECT 1"), &[]).is_err());
 }
 
 #[tokio::test]
@@ -250,7 +259,11 @@ async fn sqlite_creates_the_view() {
 
 #[test]
 fn writes_a_schema_per_driver() {
-    let sql = |d, name| plan_create_schema(d, name, &[], false, &Encoding::default(), &[]).unwrap()[0].sql.clone();
+    let sql = |d, name| {
+        plan_create_schema(d, name, &[], false, &Encoding::default(), &[]).unwrap()[0]
+            .sql
+            .clone()
+    };
     assert_eq!(sql(Driver::Postgres, "audit"), "CREATE SCHEMA audit");
     assert_eq!(sql(Driver::Mysql, "audit"), "CREATE DATABASE `audit`");
     assert_eq!(
@@ -262,17 +275,90 @@ fn writes_a_schema_per_driver() {
 #[test]
 fn a_schema_needs_a_free_name_somewhere_it_will_show() {
     let taken = vec!["public".to_string()];
-    assert!(plan_create_schema(Driver::Postgres, "public", &taken, false, &Encoding::default(), &[]).is_err());
-    assert!(plan_create_schema(Driver::Postgres, "  ", &taken, false, &Encoding::default(), &[]).is_err());
-    assert!(plan_create_schema(Driver::Postgres, &"s".repeat(64), &taken, false, &Encoding::default(), &[]).is_err());
+    assert!(
+        plan_create_schema(
+            Driver::Postgres,
+            "public",
+            &taken,
+            false,
+            &Encoding::default(),
+            &[]
+        )
+        .is_err()
+    );
+    assert!(
+        plan_create_schema(
+            Driver::Postgres,
+            "  ",
+            &taken,
+            false,
+            &Encoding::default(),
+            &[]
+        )
+        .is_err()
+    );
+    assert!(
+        plan_create_schema(
+            Driver::Postgres,
+            &"s".repeat(64),
+            &taken,
+            false,
+            &Encoding::default(),
+            &[]
+        )
+        .is_err()
+    );
     // PostgreSQL shows every schema of its database; MySQL only the database the source names.
-    assert!(plan_create_schema(Driver::Postgres, "audit", &taken, true, &Encoding::default(), &[]).is_ok());
-    assert!(plan_create_schema(Driver::Mysql, "audit", &taken, true, &Encoding::default(), &[]).is_err());
-    assert!(plan_create_schema(Driver::Sqlite, "audit", &taken, false, &Encoding::default(), &[]).is_err());
-    assert!(plan_create_schema(Driver::Redis, "audit", &taken, false, &Encoding::default(), &[]).is_err());
+    assert!(
+        plan_create_schema(
+            Driver::Postgres,
+            "audit",
+            &taken,
+            true,
+            &Encoding::default(),
+            &[]
+        )
+        .is_ok()
+    );
+    assert!(
+        plan_create_schema(
+            Driver::Mysql,
+            "audit",
+            &taken,
+            true,
+            &Encoding::default(),
+            &[]
+        )
+        .is_err()
+    );
+    assert!(
+        plan_create_schema(
+            Driver::Sqlite,
+            "audit",
+            &taken,
+            false,
+            &Encoding::default(),
+            &[]
+        )
+        .is_err()
+    );
+    assert!(
+        plan_create_schema(
+            Driver::Redis,
+            "audit",
+            &taken,
+            false,
+            &Encoding::default(),
+            &[]
+        )
+        .is_err()
+    );
 }
 
-fn server(prefix: &str, driver: Driver) -> Option<(crate::connection::config::ConnectionConfig, String)> {
+fn server(
+    prefix: &str,
+    driver: Driver,
+) -> Option<(crate::connection::config::ConnectionConfig, String)> {
     let var = |k: &str| std::env::var(format!("RECORDPRO_TEST_{prefix}_{k}")).ok();
     let host = var("HOST")?;
     let mut c = crate::connection::config::ConnectionConfig::sqlite(
@@ -297,12 +383,17 @@ async fn creates_and_lists(db: crate::db::Db, driver: Driver, drop: &str) {
             label: "DDL".into(),
             change: 0,
             no_transaction: false,
+            guard: None,
             destructive: false,
         }];
-        assert!(db.apply_planned(&plan, false).await.unwrap().committed, "{sql}");
+        assert!(
+            db.apply_planned(&plan, false).await.unwrap().committed,
+            "{sql}"
+        );
     };
     run(drop).await;
-    let planned = plan_create_schema(driver, "rp_new", &[], false, &Encoding::default(), &[]).unwrap();
+    let planned =
+        plan_create_schema(driver, "rp_new", &[], false, &Encoding::default(), &[]).unwrap();
     assert!(db.apply_planned(&planned, true).await.unwrap().committed);
     let listed = async || db.schema().await.unwrap().schemas;
     assert!(
@@ -321,7 +412,10 @@ async fn creates_and_lists(db: crate::db::Db, driver: Driver, drop: &str) {
         db.apply_planned(&planned, true).await.unwrap().committed
     };
     if driver == Driver::Postgres {
-        assert!(!apply(false).await, "a schema with a view was dropped without CASCADE");
+        assert!(
+            !apply(false).await,
+            "a schema with a view was dropped without CASCADE"
+        );
     }
     assert!(apply(true).await);
     assert!(!listed().await.iter().any(|s| s.name == "rp_new"));
@@ -392,10 +486,12 @@ fn a_mysql_database_takes_an_encoding_the_server_has() {
         collations: vec!["latin1_bin".into(), "latin1_swedish_ci".into()],
     }];
     let sql = |e| {
-        plan_create_schema(Driver::Mysql, "audit", &[], false, &e, &known)
-            .map(|p| p[0].sql.clone())
+        plan_create_schema(Driver::Mysql, "audit", &[], false, &e, &known).map(|p| p[0].sql.clone())
     };
-    assert_eq!(sql(encoding(None, None)).unwrap(), "CREATE DATABASE `audit`");
+    assert_eq!(
+        sql(encoding(None, None)).unwrap(),
+        "CREATE DATABASE `audit`"
+    );
     assert_eq!(
         sql(encoding(Some("latin1"), None)).unwrap(),
         "CREATE DATABASE `audit` CHARACTER SET latin1"

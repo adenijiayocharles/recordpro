@@ -89,7 +89,7 @@ async fn foreign_keys_of(pool: &SqlitePool, table: &str) -> AppResult<Vec<Foreig
 
 async fn primary_key_columns(pool: &SqlitePool, table: &str) -> AppResult<Vec<String>> {
     let rows = sqlx::query(AssertSqlSafe(format!(
-        "PRAGMA table_info({})",
+        "PRAGMA table_xinfo({})",
         quote_ident(table)
     )))
     .fetch_all(pool)
@@ -108,7 +108,7 @@ async fn primary_key_columns(pool: &SqlitePool, table: &str) -> AppResult<Vec<St
 pub async fn table_detail(pool: &SqlitePool, _schema: &str, table: &str) -> AppResult<TableDetail> {
     let (kind, _) = definition(pool, table).await?;
     let info = sqlx::query(AssertSqlSafe(format!(
-        "PRAGMA table_info({})",
+        "PRAGMA table_xinfo({})",
         quote_ident(table)
     )))
     .fetch_all(pool)
@@ -175,6 +175,11 @@ pub async fn table_detail(pool: &SqlitePool, _schema: &str, table: &str) -> AppR
 
     let mut columns = Vec::new();
     for r in &info {
+        // 1 is a hidden column of a virtual table, 2 and 3 are generated.
+        let hidden: i64 = r.try_get("hidden")?;
+        if hidden == 1 {
+            continue;
+        }
         let name: String = r.try_get("name")?;
         let mut keys = Vec::new();
         if pk_columns.contains(&name) {
@@ -199,10 +204,14 @@ pub async fn table_detail(pool: &SqlitePool, _schema: &str, table: &str) -> AppR
             not_null: r.try_get::<i64, _>("notnull")? != 0,
             default: r.try_get("dflt_value")?,
             // A lone INTEGER PRIMARY KEY fills itself in.
-            generated: (pk_columns == [name.clone()]
-                && r.try_get::<String, _>("type")?
-                    .eq_ignore_ascii_case("integer"))
-            .then(|| "rowid".to_string()),
+            generated: if hidden > 1 {
+                Some("generated".into())
+            } else {
+                (pk_columns == [name.clone()]
+                    && r.try_get::<String, _>("type")?
+                        .eq_ignore_ascii_case("integer"))
+                .then(|| "rowid".to_string())
+            },
             keys,
             comment: None,
             name,

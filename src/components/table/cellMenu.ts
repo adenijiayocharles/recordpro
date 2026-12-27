@@ -1,5 +1,6 @@
-import type { Cell, ColumnInfo, Driver } from "@/lib/api";
+import type { Cell, ColumnDetail, ColumnInfo, Driver } from "@/lib/api";
 import type { MenuItem } from "@/components/common/ContextMenu";
+import { isBinary, plainText } from "@/lib/grid/binary";
 import { copyText } from "@/lib/app/clipboard";
 import { isJsonColumn } from "@/lib/grid/jsonText";
 import { parseGrid, toInList, toInsertSql, toJson, toMarkdown, toTsv, type Block } from "@/lib/grid/copyFormats";
@@ -29,6 +30,8 @@ export interface CellMenuContext {
   driver?: Driver;
   /** The table's quoted name, for Copy as SQL. Unknown for a query result. */
   sqlTable?: string;
+  /** The table's columns, to know which ones the database fills in. */
+  filled?: Pick<ColumnDetail, "name" | "generated">[];
   actions: {
     viewJson: () => void;
     /** Open the row this cell's foreign key points at; absent for a column that is not one. */
@@ -75,7 +78,7 @@ export function cellsText(ctx: Pick<CellMenuContext, "valueAt">, cells: Rect): s
     const parts: string[] = [];
     for (let c = cells.c1; c <= cells.c2; c++) {
       const v = ctx.valueAt(r, c);
-      parts.push(v === null || v === undefined ? "" : String(v));
+      parts.push(v === null || v === undefined ? "" : plainText(v));
     }
     lines.push(parts.join("\t"));
   }
@@ -162,14 +165,14 @@ export function buildCellMenu(ctx: CellMenuContext): MenuItem[] {
   if (actions.quickFilter && ctx.driver && value !== undefined) {
     const driver = ctx.driver;
     const apply = (op: FilterOp) => () => actions.quickFilter?.(column, quickCondition(driver, column, op, value));
-    const text = value === null ? "NULL" : clip(String(value));
+    const text = value === null ? "NULL" : clip(plainText(value));
     const entries: MenuItem[] = [
       { label: value === null ? "is NULL" : `= ${text}`, onSelect: apply("eq") },
       { label: value === null ? "is not NULL" : `≠ ${text}`, onSelect: apply("ne") },
     ];
     if (value !== null) {
       entries.push({ label: `> ${text}`, onSelect: apply("gt") }, { label: `< ${text}`, onSelect: apply("lt") }, { label: `≥ ${text}`, onSelect: apply("ge") }, { label: `≤ ${text}`, onSelect: apply("le") });
-      if (!isNumericColumn(column)) entries.push({ label: `contains ${text}`, onSelect: apply("contains") });
+      if (!isNumericColumn(column) && !isBinary(value)) entries.push({ label: `contains ${text}`, onSelect: apply("contains") });
       entries.push({ separator: true }, { label: "is NULL", onSelect: apply("null") }, { label: "is not NULL", onSelect: apply("not_null") });
     }
     groups.push([{ label: "Quick filter", submenu: entries }]);
@@ -184,7 +187,7 @@ export function buildCellMenu(ctx: CellMenuContext): MenuItem[] {
   ];
   if (ctx.sqlTable && ctx.driver) {
     const { driver, sqlTable } = ctx;
-    copies.push({ label: many ? `Copy ${rows.length} rows as SQL` : "Copy row as SQL", onSelect: copy(toInsertSql(driver, sqlTable, rowsBlock(ctx, rows))) });
+    copies.push({ label: many ? `Copy ${rows.length} rows as SQL` : "Copy row as SQL", onSelect: copy(toInsertSql(driver, sqlTable, rowsBlock(ctx, rows), ctx.filled)) });
   }
   if (ctx.driver) {
     const { driver } = ctx;

@@ -1,3 +1,4 @@
+import { plainText } from "@/lib/grid/binary";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "@/components/dialogs/Dialog";
 import { errorMessage, type ApplyReport, type CurrentRow, type Planned } from "@/lib/api";
@@ -257,7 +258,7 @@ const cut = (v: string, max = 120) => (v.length > max ? `${v.slice(0, max)}…` 
 function CurrentRowLine({ row, insert }: { row: CurrentRow | null; insert: boolean }) {
   if (insert) return <span className="dim">Adds a new row.</span>;
   if (!row || !row.row) return <span className="dim review-missing">No row matches now. It may have been changed or deleted.</span>;
-  const shown = row.columns.slice(0, 8).map((c, i) => `${c} = ${row.row![i] === null ? "NULL" : cut(String(row.row![i]))}`);
+  const shown = row.columns.slice(0, 8).map((c, i) => `${c} = ${row.row![i] === null ? "NULL" : cut(plainText(row.row![i]!))}`);
   return (
     <span className="dim review-current">
       Now: {shown.join(" · ")}

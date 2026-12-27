@@ -3535,6 +3535,7 @@ dependencies = [
  "csv",
  "futures-util",
  "keyring",
+ "libsqlite3-sys",
  "mongodb",
  "plist",
  "redis",

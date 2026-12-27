@@ -6,16 +6,17 @@ use sqlx::mysql::{
     MySqlConnectOptions, MySqlDatabaseError, MySqlPool, MySqlPoolOptions, MySqlRow, MySqlSslMode,
 };
 use sqlx::{
-    AssertSqlSafe, Column, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo, ValueRef,
+    AssertSqlSafe, Column, Either, Executor, MySql, Row, SqlSafeStr, Statement, Type, TypeInfo,
+    ValueRef,
 };
 
+use crate::connection::config::{ConnectionConfig, SslMode};
+use crate::connection::tunnel::expand_home;
 use crate::db::{
     ColumnInfo, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
-    all_columns_tie_break, clamp_paging, order_clause, query_error, where_clause,
+    all_columns_tie_break, binary, clamp_paging, order_clause, query_error, where_clause,
 };
-use crate::connection::config::{ConnectionConfig, SslMode};
 use crate::error::{AppError, AppResult};
-use crate::connection::tunnel::expand_home;
 
 fn ssl_mode(cfg: &ConnectionConfig) -> MySqlSslMode {
     if !cfg.ssl.enabled {
@@ -351,8 +352,22 @@ pub async fn page(
     .fetch_all(pool)
     .await?;
     Ok(Page {
-        rows: rows.iter().map(row_values).collect(),
+        rows: rows.iter().map(|r| row_values(r, SHOWN)).collect(),
         total,
+    })
+}
+
+/// The only row a query finds, as `page` would give it.
+pub async fn read_one(
+    conn: &mut sqlx::MySqlConnection,
+    sql: &str,
+) -> Result<Option<Vec<Value>>, sqlx::Error> {
+    let rows = sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
+        .fetch_all(conn)
+        .await?;
+    Ok(match rows.as_slice() {
+        [r] => Some(row_values(r, SHOWN)),
+        _ => None,
     })
 }
 
@@ -372,7 +387,7 @@ pub async fn stream_table(
     let mut stream = sqlx::raw_sql(AssertSqlSafe(sql)).fetch(pool);
     let (mut buf, mut total) = (Vec::with_capacity(chunk.min(1000)), 0u64);
     while let Some(row) = stream.next().await {
-        buf.push(row_values(&row?));
+        buf.push(row_values(&row?, None));
         if buf.len() >= chunk {
             total += buf.len() as u64;
             sink(&buf)?;
@@ -476,10 +491,11 @@ pub async fn run_from(
                     skipped += 1;
                     continue;
                 }
-                let values = row_values(&row);
+                let values = row_values(&row, SHOWN);
                 bytes += crate::db::row_bytes(&values);
                 // Stop at the row count, or at the byte cap (always keeping one row).
-                if rows.len() >= fetch_size || (bytes > crate::db::MAX_RESULT_BYTES && !rows.is_empty())
+                if rows.len() >= fetch_size
+                    || (bytes > crate::db::MAX_RESULT_BYTES && !rows.is_empty())
                 {
                     truncated = true;
                     break;
@@ -538,23 +554,31 @@ fn to_query_error(e: sqlx::Error, sql: &str) -> QueryError {
     }
 }
 
-fn row_values(row: &MySqlRow) -> Vec<Value> {
-    (0..row.len()).map(|i| cell(row, i)).collect()
+/// What the window shows: long binary values carry only their length.
+const SHOWN: Option<usize> = Some(binary::SHOWN_LIMIT);
+
+fn row_values(row: &MySqlRow, limit: Option<usize>) -> Vec<Value> {
+    (0..row.len()).map(|i| cell(row, i, limit)).collect()
 }
 
-fn cell(row: &MySqlRow, i: usize) -> Value {
+fn cell(row: &MySqlRow, i: usize, limit: Option<usize>) -> Value {
     match row.try_get_raw(i) {
         Ok(raw) if raw.is_null() => return Value::Null,
         Err(_) => return Value::Null,
         Ok(_) => {}
     }
-    let type_name = row.column(i).type_info().name();
-    let binary = type_name.contains("BLOB") || type_name.contains("BINARY");
-    if !binary && let Ok(text) = row.try_get_unchecked::<String, _>(i) {
+    let info = row.column(i).type_info();
+    let type_name = info.name();
+    // The names also cover text with a `_bin` collation, which is still text:
+    // `String` accepts every collation but the binary one.
+    let is_bytes = matches!(type_name, "BIT" | "GEOMETRY")
+        || ((type_name.contains("BLOB") || type_name.contains("BINARY"))
+            && !<String as Type<MySql>>::compatible(info));
+    if !is_bytes && let Ok(text) = row.try_get_unchecked::<String, _>(i) {
         return Value::String(text);
     }
     match row.try_get_unchecked::<Vec<u8>, _>(i) {
-        Ok(bytes) => Value::String(format!("<binary {} bytes>", bytes.len())),
+        Ok(bytes) => binary::cell(&bytes, limit),
         Err(_) => Value::Null,
     }
 }

@@ -33,6 +33,10 @@ pub fn run() {
         .setup(|app| {
             let dir = data_dir(app.path().app_data_dir()?);
             std::fs::create_dir_all(&dir)?;
+            storage::crashlog::install(
+                dir.join("crash.log"),
+                app.package_info().version.to_string(),
+            );
             let history = tauri::async_runtime::block_on(storage::history::History::open(
                 &dir.join("history.sqlite"),
             ))?;
@@ -41,6 +45,7 @@ pub fn run() {
                 secrets: Arc::new(storage::secrets::Keychain),
                 history,
                 conns: connection::state::Connections::default(),
+                exports: Default::default(),
                 dir,
             });
             Ok(())
@@ -105,7 +110,10 @@ pub fn run() {
             commands::schema::create_schema,
             commands::schema::preview_drop_schema,
             commands::schema::drop_schema,
-            commands::data_export::schema_ddl,
+            commands::schema_export::schema_preview,
+            commands::schema_export::schema_export_info,
+            commands::schema_export::schema_export,
+            commands::schema_export::cancel_export,
             commands::schema::apply_changes,
             commands::query::run_query,
             commands::query::check_sql,

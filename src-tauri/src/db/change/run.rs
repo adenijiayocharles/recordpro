@@ -25,7 +25,7 @@ const MYSQL_SHORT_WAIT: &str = "SET SESSION lock_wait_timeout = 10";
 const MYSQL_USUAL_WAIT: &str = "SET SESSION lock_wait_timeout = DEFAULT";
 
 macro_rules! run_on {
-    ($pool:expr, $planned:expr, $one_tx:expr, $begin:expr, $mysql:expr, $before:expr, $after:expr) => {{
+    ($pool:expr, $planned:expr, $one_tx:expr, $begin:expr, $before:expr, $after:expr, $kept:expr, $read:path) => {{
         let planned: &[Planned] = $planned;
         let mut report = ApplyReport {
             statements: outcomes(planned),
@@ -42,16 +42,50 @@ macro_rules! run_on {
         }
         let mut failed = false;
         for (i, p) in planned.iter().enumerate() {
+            // Without one transaction for all, a checked statement still needs
+            // its own, or the lock is let go between the check and the change.
+            let own = p.guard.is_some() && !$one_tx;
+            if own {
+                sqlx::raw_sql($begin).execute(&mut *conn).await?;
+            }
+            if let Some(guard) = &p.guard {
+                let problem = match $read(&mut conn, &guard.sql).await {
+                    Ok(Some(now)) => crate::db::edit::stale(&guard.expected, &now),
+                    // Gone, or not one row: the statement's own count says so.
+                    Ok(None) => None,
+                    Err(e) => Some(e.to_string()),
+                };
+                if let Some(problem) = problem {
+                    report.statements[i].error = Some(problem);
+                    failed = true;
+                    break;
+                }
+            }
             match sqlx::raw_sql(AssertSqlSafe(p.sql.clone()))
                 .execute(&mut *conn)
                 .await
             {
                 Ok(done) => {
-                    match crate::db::edit::row_count_problem(&p.label, done.rows_affected(), $mysql)
-                    {
-                        None => report.statements[i].ran = true,
+                    match crate::db::edit::row_count_problem(&p.label, done.rows_affected()) {
+                        None => {
+                            if own {
+                                if let Err(e) = sqlx::raw_sql("COMMIT").execute(&mut *conn).await {
+                                    report.statements[i].error = Some(e.to_string());
+                                    failed = true;
+                                    break;
+                                }
+                            }
+                            report.statements[i].ran = true;
+                        }
                         Some(problem) => {
-                            report.statements[i].error = Some(problem);
+                            let outcome = match (done.rows_affected(), $one_tx || own) {
+                                (0, _) => "",
+                                (_, true) => " Nothing was changed by it.",
+                                (_, false) => {
+                                    " They have been changed, and this cannot be undone."
+                                }
+                            };
+                            report.statements[i].error = Some(format!("{problem}{outcome}"));
                             failed = true;
                             break;
                         }
@@ -64,18 +98,45 @@ macro_rules! run_on {
                 }
             }
         }
+        // A commit can fail (a deferred constraint), and SQLite then keeps the
+        // transaction open.
+        if $one_tx && !failed {
+            match sqlx::raw_sql("COMMIT").execute(&mut *conn).await {
+                Ok(_) => report.committed = true,
+                Err(e) => {
+                    if let Some(last) = report.statements.last_mut() {
+                        last.error = Some(e.to_string());
+                    }
+                    failed = true;
+                }
+            }
+        }
         if $one_tx {
             if failed {
                 let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
-                report.rolled_back = true;
-                for s in &mut report.statements {
-                    s.ran = false;
+                // A warning here means some changes were not undone.
+                let kept = match $kept {
+                    Some(sql) => sqlx::raw_sql(sql)
+                        .fetch_all(&mut *conn)
+                        .await
+                        .is_ok_and(|warnings| !warnings.is_empty()),
+                    None => false,
+                };
+                if kept {
+                    report.note = Some("This table does not support transactions, so the changes made before the failure are saved and cannot be undone.".into());
+                } else {
+                    report.rolled_back = true;
+                    for s in &mut report.statements {
+                        s.ran = false;
+                    }
                 }
-            } else {
-                sqlx::raw_sql("COMMIT").execute(&mut *conn).await?;
-                report.committed = true;
             }
         } else {
+            // Ends the failed statement's own transaction, if it had one.
+            if failed && planned.iter().any(|p| p.guard.is_some()) {
+                // After a failed commit there may be nothing to roll back.
+                let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
+            }
             report.committed = !failed;
         }
         if let Some(sql) = $after {
@@ -83,6 +144,14 @@ macro_rules! run_on {
             if sqlx::raw_sql(sql).execute(&mut *conn).await.is_err() {
                 conn.close_on_drop();
             }
+        }
+        // A connection still inside a transaction must not go back to the pool.
+        // One that can begin and end another is not.
+        if failed
+            && (sqlx::raw_sql($begin).execute(&mut *conn).await.is_err()
+                || sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.is_err())
+        {
+            conn.close_on_drop();
         }
         report
     }};
@@ -102,9 +171,10 @@ pub async fn apply_pg(pool: &PgPool, planned: &[Planned], one_tx: bool) -> AppRe
         planned,
         one_tx,
         PG_BEGIN,
-        false,
         limit.then_some(PG_SHORT_WAIT),
-        limit.then_some(PG_USUAL_WAIT)
+        limit.then_some(PG_USUAL_WAIT),
+        None::<&str>,
+        crate::db::drivers::postgres::read_one
     ))
 }
 
@@ -118,9 +188,10 @@ pub async fn apply_sqlite(
         planned,
         one_tx,
         "BEGIN",
-        false,
         None::<&str>,
-        None::<&str>
+        None::<&str>,
+        None::<&str>,
+        crate::db::drivers::sqlite::read_one
     ))
 }
 
@@ -140,9 +211,10 @@ pub async fn apply_mysql(
         planned,
         one_tx && only_rows,
         "START TRANSACTION",
-        true,
         Some(MYSQL_SHORT_WAIT),
-        Some(MYSQL_USUAL_WAIT)
+        Some(MYSQL_USUAL_WAIT),
+        Some("SHOW WARNINGS"),
+        crate::db::drivers::mysql::read_one
     );
     if one_tx && !only_rows && planned.len() > 1 {
         report.note = Some("MySQL commits each statement on its own, so statements that ran before a failure stay applied.".into());

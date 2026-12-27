@@ -205,8 +205,7 @@ async fn live_unsorted_pages_follow_the_primary_key() {
             .await
             .unwrap();
     }
-    let first =
-        |p: &crate::db::Page| p.rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>();
+    let first = |p: &crate::db::Page| p.rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>();
     let p = page(&pool, "rp_test", "keyed", None, 0, 10, None, None)
         .await
         .unwrap();
@@ -271,7 +270,7 @@ async fn live_values_arrive_as_text() {
     assert_eq!(row[2], json!("1234.50"));
     assert_eq!(row[3], json!("2024-03-01 10:00:00"));
     assert_eq!(row[5], json!("{\"k\": [1, 2]}"));
-    assert_eq!(row[6], json!("<binary 2 bytes>"));
+    assert_eq!(row[6], json!(json!({"$binary": 2, "$hex": "0102"})));
     let types: Vec<_> = r.columns.iter().map(|c| c.data_type.as_str()).collect();
     assert_eq!(&types[..4], ["BIGINT", "VARCHAR", "DECIMAL", "DATETIME"]);
     let nulls = run(&pool, "SELECT * FROM parent WHERE id = 2", 10)

@@ -1,17 +1,22 @@
 //! Database layer. Each driver module has the same functions; `Db` picks one.
 //! Table data and editor results use the same row format, so one grid shows both.
 
+pub mod binary;
 pub mod change;
 pub mod detail;
 pub mod drivers;
 pub mod edit;
 pub mod query_error;
 pub mod quote;
+pub mod words;
 pub mod sample;
 
 use drivers::{mongo, mysql, postgres, redis_console, redisdb, sqlite};
 use serde::{Deserialize, Serialize};
-use sqlx::{MySqlPool, PgPool, SqlitePool};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use sqlx::{Connection, MySqlConnection, MySqlPool, PgConnection, PgPool, SqlitePool};
 
 use crate::error::{AppError, AppResult};
 
@@ -136,9 +141,10 @@ pub enum QueryRun {
 /// dropped, so an open transaction or a changed setting cannot leak to the
 /// next user of the pool.
 pub enum Session {
-    Sqlite(sqlx::pool::PoolConnection<sqlx::Sqlite>),
-    Postgres(sqlx::pool::PoolConnection<sqlx::Postgres>),
-    MySql(sqlx::pool::PoolConnection<sqlx::MySql>),
+    /// With the flag that stops what it is running: SQLite has no server to ask.
+    Sqlite(sqlx::SqliteConnection, Arc<AtomicBool>),
+    Postgres(sqlx::PgConnection),
+    MySql(sqlx::MySqlConnection),
 }
 
 impl Session {
@@ -148,18 +154,26 @@ impl Session {
         use sqlx::Row;
         match self {
             Session::Postgres(c) => sqlx::query("SELECT pg_backend_pid()::bigint")
-                .fetch_one(&mut **c)
+                .fetch_one(&mut *c)
                 .await
                 .ok()?
                 .try_get(0)
                 .ok(),
             Session::MySql(c) => sqlx::query("SELECT CAST(CONNECTION_ID() AS SIGNED)")
-                .fetch_one(&mut **c)
+                .fetch_one(&mut *c)
                 .await
                 .ok()?
                 .try_get(0)
                 .ok(),
-            Session::Sqlite(_) => None,
+            Session::Sqlite(..) => None,
+        }
+    }
+
+    /// Setting this stops the statement a SQLite session is running.
+    pub fn stopper(&self) -> Option<Arc<AtomicBool>> {
+        match self {
+            Session::Sqlite(_, stop) => Some(stop.clone()),
+            Session::Postgres(_) | Session::MySql(_) => None,
         }
     }
 
@@ -181,23 +195,19 @@ impl Session {
     /// `run`, leaving out the first `skip` rows.
     pub async fn run_from(&mut self, sql: &str, skip: u64, fetch_size: usize) -> QueryRun {
         let outcome = match self {
-            Session::Sqlite(c) => sqlite::run_from(c, sql, skip, fetch_size).await,
+            Session::Sqlite(c, stop) => {
+                // Waits for a statement still being stopped, so that lowering
+                // the flag cannot let it carry on.
+                let _ = c.lock_handle().await;
+                stop.store(false, Ordering::SeqCst);
+                sqlite::run_from(c, sql, skip, fetch_size).await
+            }
             Session::Postgres(c) => postgres::run_from(c, sql, skip, fetch_size).await,
             Session::MySql(c) => mysql::run_from(c, sql, skip, fetch_size).await,
         };
         match outcome {
             Ok(result) => QueryRun::Ok { result },
             Err(error) => QueryRun::Error { error },
-        }
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        match self {
-            Session::Sqlite(c) => c.close_on_drop(),
-            Session::Postgres(c) => c.close_on_drop(),
-            Session::MySql(c) => c.close_on_drop(),
         }
     }
 }
@@ -269,7 +279,7 @@ pub enum Db {
     MySql(MySqlPool),
     Mongo(mongo::Mongo),
     /// Behind an `Arc` because it holds the login and certificates, which would make every variant large.
-    Redis(std::sync::Arc<redisdb::Redis>),
+    Redis(Arc<redisdb::Redis>),
 }
 
 /// What SQL-only operations say about a MongoDB or Redis data source.
@@ -370,11 +380,27 @@ impl Db {
 
     /// A connection kept for one console, so `BEGIN`, `SET` and temporary
     /// tables last from one run to the next.
+    /// A connection for one console. It is set up like any other from the pool
+    /// and then taken out of it, so that consoles held open do not use up the
+    /// connections that tables and exports need. Dropping it closes it, and
+    /// with it any open transaction.
     pub async fn open_session(&self) -> AppResult<Session> {
         Ok(match self {
-            Db::Sqlite(p) => Session::Sqlite(p.acquire().await?),
-            Db::Postgres(p) => Session::Postgres(p.acquire().await?),
-            Db::MySql(p) => Session::MySql(p.acquire().await?),
+            Db::Sqlite(p) => {
+                let mut conn = p.acquire().await?.detach();
+                let stop = Arc::new(AtomicBool::new(false));
+                let asked = stop.clone();
+                // Returning false interrupts the statement, which undoes it.
+                conn.lock_handle()
+                    .await?
+                    .set_progress_handler(1000, move || !asked.load(Ordering::SeqCst));
+                // The sample lives in memory only while a connection to it is
+                // open, so the pool gets its own back before this one is used.
+                drop(p.acquire().await?);
+                Session::Sqlite(conn, stop)
+            }
+            Db::Postgres(p) => Session::Postgres(p.acquire().await?.detach()),
+            Db::MySql(p) => Session::MySql(p.acquire().await?.detach()),
             Db::Mongo(_) | Db::Redis(_) => return Err(not_sql()),
         })
     }
@@ -384,21 +410,29 @@ impl Db {
     /// the user presses Stop; dropping the client side alone would leave the
     /// statement running on the server.
     pub async fn cancel(&self, backend: i64) -> AppResult<()> {
+        // On a connection of its own: the pool may be full of the very
+        // statements that are making someone press Stop.
         match self {
             Db::Postgres(p) => {
+                let limit = p.options().get_acquire_timeout();
+                let mut conn = within(limit, PgConnection::connect_with(&p.connect_options())).await?;
                 sqlx::query("SELECT pg_cancel_backend($1::int4)")
                     .bind(i32::try_from(backend).unwrap_or(0))
-                    .execute(p)
+                    .execute(&mut conn)
                     .await?;
+                conn.close().await?;
             }
             Db::MySql(p) => {
+                let limit = p.options().get_acquire_timeout();
+                let mut conn = within(limit, MySqlConnection::connect_with(&p.connect_options())).await?;
                 // KILL takes no bind parameter; the id is a number we read from the server.
                 sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                     "KILL QUERY {}",
                     backend.max(0)
                 )))
-                .execute(p)
+                .execute(&mut conn)
                 .await?;
+                conn.close().await?;
             }
             Db::Sqlite(_) | Db::Mongo(_) | Db::Redis(_) => {}
         }
@@ -504,6 +538,17 @@ pub fn all_columns_tie_break(columns: &[ColumnInfo], quote: fn(&str) -> String) 
 
 pub fn clamp_paging(offset: i64, limit: i64) -> (i64, i64) {
     (offset.max(0), limit.clamp(1, MAX_PAGE_SIZE))
+}
+
+/// Connecting outside a pool has no time limit of its own.
+async fn within<T>(
+    limit: std::time::Duration,
+    connect: impl std::future::Future<Output = Result<T, sqlx::Error>>,
+) -> AppResult<T> {
+    match tokio::time::timeout(limit, connect).await {
+        Ok(connected) => Ok(connected?),
+        Err(_) => Err(AppError::from(sqlx::Error::PoolTimedOut)),
+    }
 }
 
 #[cfg(test)]

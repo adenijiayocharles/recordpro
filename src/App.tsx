@@ -8,7 +8,7 @@ import type { Target } from "@/lib/app/search";
 import { SettingsDialog } from "@/components/dialogs/SettingsDialog";
 import { getSettings, useSettings } from "@/lib/app/settings";
 import { markProduction, setProductionAsker } from "@/lib/app/production";
-import { ExportDialog, type ExportSource } from "@/components/dialogs/ExportDialog";
+import { ExportDialog } from "@/components/dialogs/ExportDialog";
 import { Explorer } from "@/components/layout/Explorer";
 import { Header } from "@/components/layout/Header";
 import { Icon, PATHS } from "@/components/common/Icon";
@@ -17,19 +17,18 @@ import { CHECK_EVERY_MS, FIRST_CHECK_MS, updater, useUpdate } from "@/lib/app/up
 import { ToolRail } from "@/components/layout/ToolRail";
 import { defaultSchema } from "@/lib/db/defaultSchema";
 import { Welcome } from "@/components/layout/Welcome";
-import { api, blankConfig, errorMessage, type ConnectionConfig, type HistoryEntry, type Opened, type Secrets, type SchemaInfo } from "@/lib/api";
+import { api, blankConfig, errorMessage, type ConnectionConfig, type HistoryEntry, type Opened, type Secrets } from "@/lib/api";
 import type { Conn, Status } from "@/lib/types";
 import { Button } from "@/components/common/ui";
 import { TabStrip } from "@/components/layout/TabStrip";
 import { TabPages } from "@/components/layout/TabPages";
 import { useTabs } from "@/lib/hooks/useTabs";
+import { useDialogs } from "@/lib/hooks/useDialogs";
 import { useAppMenu } from "@/lib/hooks/useAppMenu";
 import { useGlobalErrors } from "@/lib/hooks/useGlobalErrors";
 import { useIconTooltips } from "@/lib/hooks/useIconTooltips";
 import { useNoBrowserMenu } from "@/lib/hooks/useNoBrowserMenu";
 import { useShortcuts } from "@/lib/hooks/useShortcuts";
-import type { TableActionName } from "@/components/layout/tableActionItems";
-import type { TableInfo } from "@/lib/api";
 
 const NewViewDialog = lazy(() => import("@/components/dialogs/NewViewDialog").then((m) => ({ default: m.NewViewDialog })));
 const DropSchemaDialog = lazy(() => import("@/components/dialogs/DropSchemaDialog").then((m) => ({ default: m.DropSchemaDialog })));
@@ -40,15 +39,11 @@ const TableActionDialog = lazy(() => import("@/components/dialogs/TableActionDia
 const ImportDialog = lazy(() => import("@/components/dialogs/ImportDialog").then((m) => ({ default: m.ImportDialog })));
 
 export default function App() {
+  const { open: dialogs, show, close } = useDialogs();
+  const { connect: dialog, settings, remove: removing, importData: importing, newTable: creating, newView: creatingView, newSchema: creatingSchema, dropSchema: droppingSchema, exportSchema: scripting, tableAction: acting, exportData: exporting, production: prodAsk } = dialogs;
   const [saved, setSaved] = useState<ConnectionConfig[]>([]);
   const [conns, setConns] = useState<Conn[]>([]);
-  const [importingConns, setImportingConns] = useState(false);
-  const [dialog, setDialog] = useState<{ editing: ConnectionConfig | null } | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsAt, setSettingsAt] = useState<"updates" | undefined>();
-  const [updateAsk, setUpdateAsk] = useState(false);
   const update = useUpdate();
-  const [searchOpen, setSearchOpen] = useState(false);
   const { historyDays } = useSettings();
 
   // Look for a new version shortly after start and every few hours, while the setting is on. A dev build is not an installed app, so it never does.
@@ -62,16 +57,7 @@ export default function App() {
     void api.historyKeep(historyDays).catch(() => {});
   }, [historyDays]);
 
-  const [removing, setRemoving] = useState<ConnectionConfig | null>(null);
-  const [importing, setImporting] = useState<{ conn: Conn; schema: string; table: string } | null>(null);
-  const [creating, setCreating] = useState<{ conn: Conn; schema: string } | null>(null);
-  const [creatingSchema, setCreatingSchema] = useState<Conn | null>(null);
-  const [droppingSchema, setDroppingSchema] = useState<{ conn: Conn; schema: SchemaInfo } | null>(null);
-  const [scripting, setScripting] = useState<{ conn: Conn; schema: string } | null>(null);
-  const [creatingView, setCreatingView] = useState<{ conn: Conn; schema: string } | null>(null);
   const [importTick, setImportTick] = useState(0);
-  const [acting, setActing] = useState<{ conn: Conn; schema: string; table: TableInfo; action: TableActionName } | null>(null);
-  const [exporting, setExporting] = useState<{ conn: Conn; source: ExportSource } | null>(null);
   const [status, setStatus] = useState<Status>({});
   const {
     tabs,
@@ -98,7 +84,7 @@ export default function App() {
     setTxn,
     dropConnTabs,
   } = useTabs(() => setStatus({}));
-  useShortcuts({ search: () => setSearchOpen(true), settings: () => setSettingsOpen(true), history: openHistory });
+  useShortcuts({ search: () => show("search", true), settings: () => show("settings", {}), history: openHistory });
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -109,17 +95,15 @@ export default function App() {
   const [connecting, setConnecting] = useState<Set<string>>(new Set());
   const [canRun, setCanRun] = useState(false);
   const runRef = useRef<(() => void) | null>(null);
-  /** A write waiting for a yes on a production data source. */
-  const [prodAsk, setProdAsk] = useState<{ what: string; answer: (yes: boolean) => void } | null>(null);
 
   // Tell the write guard which sources are production, and give it a way to ask.
   useEffect(() => {
     conns.forEach((c) => markProduction(c.id, c.config.advanced.production));
   }, [conns]);
   useEffect(() => {
-    setProductionAsker((what) => new Promise<boolean>((resolve) => setProdAsk({ what, answer: resolve })));
+    setProductionAsker((what) => new Promise<boolean>((resolve) => show("production", { what, answer: resolve })));
     return () => setProductionAsker(null);
-  }, []);
+  }, [show]);
 
   useEffect(() => {
     api.listConnections().then(setSaved).catch((e) => setNotice(`Could not read your saved data sources: ${errorMessage(e)}`));
@@ -213,10 +197,10 @@ export default function App() {
     });
 
   useAppMenu({
-    "new-source": () => setDialog({ editing: null }),
+    "new-source": () => show("connect", { editing: null }),
     "open-file": () => void openFilePicker(),
-    import: () => setImportingConns(true),
-    settings: () => setSettingsOpen(true),
+    import: () => show("importConnections", true),
+    settings: () => show("settings", {}),
     "close-tab": () => {
       if (activeKey) closeTabs([activeKey]);
     },
@@ -259,7 +243,7 @@ export default function App() {
     try {
       const conn = toConn(await api.connect(stored.id), stored);
       setConns((cs) => [...cs.filter((c) => c.id !== conn.id), conn]);
-      setDialog(null);
+      close("connect");
       if (!was && stored.driver !== "mongodb" && stored.driver !== "redis") openConsole(conn, "", false);
       return { id: stored.id, error: null };
     } catch (e) {
@@ -268,7 +252,7 @@ export default function App() {
   };
 
   const remove = async (config: ConnectionConfig) => {
-    setRemoving(null);
+    close("remove");
     try {
       await api.removeConnection(config.id);
       dropConn(config.id);
@@ -294,7 +278,7 @@ export default function App() {
   );
   /** Open what a search result points at. Shift opens a table on its structure. */
   const openFromSearch = (t: Target, shift: boolean) => {
-    setSearchOpen(false);
+    close("search");
     if (t.kind === "table" || t.kind === "column") {
       const conn = conns.find((c) => c.id === t.connId);
       if (!conn) return;
@@ -310,9 +294,9 @@ export default function App() {
         if (tab) setActiveKey(tab.key);
         else if (isSql(open)) openConsole(open, "", false);
       } else void connectConfig(config);
-    } else if (t.id === "settings") setSettingsOpen(true);
+    } else if (t.id === "settings") show("settings", {});
     else if (t.id === "history") openHistory();
-    else if (t.id === "add") setDialog({ editing: null });
+    else if (t.id === "add") show("connect", { editing: null });
     else if (sqlConn) {
       if (t.id === "console") openConsole(sqlConn, "", false);
       else if (t.id === "compare") openCompare(sqlConn);
@@ -323,33 +307,24 @@ export default function App() {
     }
   };
 
-  const searchEl = searchOpen && <SearchDialog conns={conns} saved={saved} sqlOpen={sqlConn !== null} onOpen={openFromSearch} onClose={() => setSearchOpen(false)} />;
-  const settingsEl = settingsOpen && (
-    <SettingsDialog
-      section={settingsAt}
-      onInstall={() => setUpdateAsk(true)}
-      onClose={() => {
-        setSettingsOpen(false);
-        setSettingsAt(undefined);
-      }}
-    />
-  );
-  const updateEl = updateAsk && update.phase === "available" && (
+  const searchEl = dialogs.search && <SearchDialog conns={conns} saved={saved} sqlOpen={sqlConn !== null} onOpen={openFromSearch} onClose={() => close("search")} />;
+  const settingsEl = settings && <SettingsDialog section={settings.at} onInstall={() => show("updateAsk", true)} onClose={() => close("settings")} />;
+  const updateEl = dialogs.updateAsk && update.phase === "available" && (
     <ConfirmDialog
       title={`Install RecordPro ${update.version}?`}
       message="RecordPro downloads the update and restarts. Open consoles with an uncommitted transaction and edits you have not saved are lost, so finish those first."
       confirmLabel="Install and restart"
       confirmVariant="primary"
-      onCancel={() => setUpdateAsk(false)}
+      onCancel={() => close("updateAsk")}
       onConfirm={() => {
-        setUpdateAsk(false);
+        close("updateAsk");
         void updater.install();
       }}
     />
   );
-  const importConnsEl = importingConns && (
+  const importConnsEl = dialogs.importConnections && (
     <ImportConnectionsDialog
-      onClose={() => setImportingConns(false)}
+      onClose={() => close("importConnections")}
       onImported={(added) => {
         setSaved((s) => [...s, ...added]);
         setNotice(`Imported ${added.length} ${added.length === 1 ? "connection" : "connections"}. Open Edit on each to enter its password.`);
@@ -361,7 +336,7 @@ export default function App() {
     <ConnectDialog
       editing={dialog.editing}
       connected={!!dialog.editing && conns.some((c) => c.id === dialog.editing!.id)}
-      onClose={() => setDialog(null)}
+      onClose={() => close("connect")}
       onSave={save}
     />
   );
@@ -372,11 +347,11 @@ export default function App() {
       confirmLabel="Continue"
       onCancel={() => {
         prodAsk.answer(false);
-        setProdAsk(null);
+        close("production");
       }}
       onConfirm={() => {
         prodAsk.answer(true);
-        setProdAsk(null);
+        close("production");
       }}
     />
   );
@@ -386,7 +361,7 @@ export default function App() {
       message="This deletes the saved data source and its password from the macOS Keychain. The database itself is not touched."
       confirmLabel="Remove"
       onConfirm={() => remove(removing)}
-      onCancel={() => setRemoving(null)}
+      onCancel={() => close("remove")}
     />
   );
 
@@ -395,10 +370,10 @@ export default function App() {
       <NewTableDialog
         conn={creating.conn}
         schema={creating.schema}
-        onClose={() => setCreating(null)}
+        onClose={() => close("newTable")}
         onCreated={(table) => {
           const { conn, schema } = creating;
-          setCreating(null);
+          close("newTable");
           void refresh(conn).then(() => openTable(conn, schema, table, "structure"));
         }}
       />
@@ -409,10 +384,10 @@ export default function App() {
       <NewViewDialog
         conn={creatingView.conn}
         schema={creatingView.schema}
-        onClose={() => setCreatingView(null)}
+        onClose={() => close("newView")}
         onCreated={(view) => {
           const { conn, schema } = creatingView;
-          setCreatingView(null);
+          close("newView");
           void refresh(conn, () => openTable(conn, schema, view, "data"));
         }}
       />
@@ -422,9 +397,9 @@ export default function App() {
     <Suspense fallback={null}>
       <NewSchemaDialog
         conn={creatingSchema}
-        onClose={() => setCreatingSchema(null)}
+        onClose={() => close("newSchema")}
         onCreated={() => {
-          setCreatingSchema(null);
+          close("newSchema");
           void refresh(creatingSchema);
         }}
       />
@@ -435,10 +410,10 @@ export default function App() {
       <DropSchemaDialog
         conn={droppingSchema.conn}
         schema={droppingSchema.schema}
-        onClose={() => setDroppingSchema(null)}
+        onClose={() => close("dropSchema")}
         onDone={() => {
           const { conn, schema } = droppingSchema;
-          setDroppingSchema(null);
+          close("dropSchema");
           void refresh(conn, () => applySchemaDrop(conn.id, schema.name));
         }}
       />
@@ -446,7 +421,7 @@ export default function App() {
   );
   const exportSchemaEl = scripting && (
     <Suspense fallback={null}>
-      <ExportSchemaDialog conn={scripting.conn} schema={scripting.schema} onClose={() => setScripting(null)} />
+      <ExportSchemaDialog conn={scripting.conn} schema={scripting.schema} onClose={() => close("exportSchema")} />
     </Suspense>
   );
   const tableActionEl = acting && (
@@ -457,10 +432,10 @@ export default function App() {
         table={acting.table.name}
         isView={acting.table.kind === "view"}
         action={acting.action}
-        onClose={() => setActing(null)}
+        onClose={() => close("tableAction")}
         onDone={(change) => {
           const { conn, schema, table } = acting;
-          setActing(null);
+          close("tableAction");
           void refresh(conn, () => applyTableAction(conn.id, schema, table.name, change));
         }}
       />
@@ -472,7 +447,7 @@ export default function App() {
       conn={importing.conn}
       schema={importing.schema}
       table={importing.table}
-      onClose={() => setImporting(null)}
+      onClose={() => close("importData")}
       onImported={() => {
         setImportTick((n) => n + 1);
         void refresh(importing.conn);
@@ -480,7 +455,7 @@ export default function App() {
     />
     </Suspense>
   );
-  const exportEl = exporting && <ExportDialog conn={exporting.conn} source={exporting.source} onClose={() => setExporting(null)} />;
+  const exportEl = exporting && <ExportDialog conn={exporting.conn} source={exporting.source} onClose={() => close("exportData")} />;
 
   if (conns.length === 0) {
     return (
@@ -489,14 +464,14 @@ export default function App() {
           saved={saved}
           error={notice}
           busy={busy || connecting.size > 0}
-          onNewSource={() => setDialog({ editing: null })}
+          onNewSource={() => show("connect", { editing: null })}
           onOpenFile={openFilePicker}
           onOpenSample={openSample}
           onOpenSaved={openSaved}
-          onRemove={setRemoving}
-          onEdit={(c) => setDialog({ editing: c })}
-          onImportConnections={() => setImportingConns(true)}
-          onSettings={() => setSettingsOpen(true)}
+          onRemove={(c) => show("remove", c)}
+          onEdit={(c) => show("connect", { editing: c })}
+          onImportConnections={() => show("importConnections", true)}
+          onSettings={() => show("settings", {})}
         />
         {settingsEl}
         {updateEl}
@@ -512,7 +487,7 @@ export default function App() {
 
   return (
     <div className="app">
-      <Header conn={activeConn} onRun={activeTab?.kind === "console" && canRun ? () => runRef.current?.() : null} onSettings={() => setSettingsOpen(true)} onSearch={() => setSearchOpen(true)} />
+      <Header conn={activeConn} onRun={activeTab?.kind === "console" && canRun ? () => runRef.current?.() : null} onSettings={() => show("settings", {})} onSearch={() => show("search", true)} />
       {settingsEl}
       {searchEl}
       {closeEl}
@@ -541,21 +516,21 @@ export default function App() {
           onColumnAction={openColumnAction}
           onOpenDiagram={openDiagram}
           onCompare={openCompare}
-          onImport={(conn, schema, table) => setImporting({ conn, schema, table })}
-          onNewTable={(conn, schema) => setCreating({ conn, schema })}
-          onNewView={(conn, schema) => setCreatingView({ conn, schema })}
-          onNewSchema={setCreatingSchema}
-          onDropSchema={(conn, schema) => setDroppingSchema({ conn, schema })}
-          onExportSchema={(conn, schema) => setScripting({ conn, schema })}
-          onTableAction={(conn, schema, table, action) => setActing({ conn, schema, table, action })}
-          onExport={(conn, schema, table) => setExporting({ conn, source: { kind: "table", schema, table, columns: conn.schema.schemas.find((s) => s.name === schema)?.tables.find((t) => t.name === table)?.columns.map((c) => c.name) ?? [] } })}
+          onImport={(conn, schema, table) => show("importData", { conn, schema, table })}
+          onNewTable={(conn, schema) => show("newTable", { conn, schema })}
+          onNewView={(conn, schema) => show("newView", { conn, schema })}
+          onNewSchema={(c) => show("newSchema", c)}
+          onDropSchema={(conn, schema) => show("dropSchema", { conn, schema })}
+          onExportSchema={(conn, schema) => show("exportSchema", { conn, schema })}
+          onTableAction={(conn, schema, table, action) => show("tableAction", { conn, schema, table, action })}
+          onExport={(conn, schema, table) => show("exportData", { conn, source: { kind: "table", schema, table, columns: conn.schema.schemas.find((s) => s.name === schema)?.tables.find((t) => t.name === table)?.columns.map((c) => c.name) ?? [] } })}
           onOpenConsole={openConsole}
           onConnect={(c) => void connectConfig(c)}
           onDisconnect={disconnect}
           onRefresh={refresh}
-          onEdit={(c) => setDialog({ editing: c })}
-          onRemove={setRemoving}
-          onAdd={() => setDialog({ editing: null })}
+          onEdit={(c) => show("connect", { editing: c })}
+          onRemove={(c) => show("remove", c)}
+          onAdd={() => show("connect", { editing: null })}
         />
         <main className="main">
           {notice && (
@@ -602,11 +577,8 @@ export default function App() {
         conn={activeConn}
         tab={activeTab}
         status={status}
-        onInstallUpdate={() => setUpdateAsk(true)}
-        onUpdateProblem={() => {
-          setSettingsAt("updates");
-          setSettingsOpen(true);
-        }}
+        onInstallUpdate={() => show("updateAsk", true)}
+        onUpdateProblem={() => show("settings", { at: "updates" })}
       />
       {updateEl}
       {dialogEl}
