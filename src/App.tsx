@@ -24,6 +24,8 @@ import { TabStrip } from "@/components/layout/TabStrip";
 import { TabPages } from "@/components/layout/TabPages";
 import { useTabs } from "@/lib/hooks/useTabs";
 import { useDialogs } from "@/lib/hooks/useDialogs";
+import { useCloseGuard } from "@/lib/hooks/useCloseGuard";
+import { historyTarget } from "@/lib/app/historyTarget";
 import { useAppMenu } from "@/lib/hooks/useAppMenu";
 import { useGlobalErrors } from "@/lib/hooks/useGlobalErrors";
 import { useIconTooltips } from "@/lib/hooks/useIconTooltips";
@@ -81,7 +83,11 @@ export default function App() {
     pendingClose,
     cancelClose,
     confirmClose,
+    confirmLosing,
+    hasUnsaved,
+    guardAll,
     setTxn,
+    setUnsaved,
     dropConnTabs,
   } = useTabs(() => setStatus({}));
   useShortcuts({ search: () => show("search", true), settings: () => show("settings", {}), history: openHistory });
@@ -91,6 +97,7 @@ export default function App() {
   useGlobalErrors(setNotice);
   useIconTooltips();
   useNoBrowserMenu();
+  useCloseGuard(hasUnsaved, guardAll);
 
   const [connecting, setConnecting] = useState<Set<string>>(new Set());
   const [canRun, setCanRun] = useState(false);
@@ -219,6 +226,10 @@ export default function App() {
   // ---- data sources ----
 
   const disconnect = async (conn: Conn) => {
+    if (await confirmLosing(conn.id)) await disconnectNow(conn);
+  };
+
+  const disconnectNow = async (conn: Conn) => {
     await api.disconnect(conn.id).catch(() => undefined);
     dropConn(conn.id);
   };
@@ -236,9 +247,11 @@ export default function App() {
 
   const save = async (config: ConnectionConfig, secrets: Secrets): Promise<{ id: string; error: string | null }> => {
     const was = conns.find((c) => c.id === config.id);
+    // Saving reconnects, which closes its tabs. Ask while nothing has changed yet.
+    if (was && !(await confirmLosing(was.id))) throw new Error("Nothing was saved.");
     const stored = await api.saveConnection(config, secrets);
     setSaved((s) => (s.some((c) => c.id === stored.id) ? s.map((c) => (c.id === stored.id ? stored : c)) : [...s, stored]));
-    if (was) await disconnect(was);
+    if (was) await disconnectNow(was);
     setNotice(null);
     try {
       const conn = toConn(await api.connect(stored.id), stored);
@@ -253,6 +266,7 @@ export default function App() {
 
   const remove = async (config: ConnectionConfig) => {
     close("remove");
+    if (!(await confirmLosing(config.id))) return;
     try {
       await api.removeConnection(config.id);
       dropConn(config.id);
@@ -263,15 +277,20 @@ export default function App() {
   };
 
   const openFromHistory = (entry: HistoryEntry, run: boolean) => {
-    const conn = conns.find((c) => c.config.name === entry.connection);
+    const { conn } = historyTarget(entry, conns, saved);
     if (conn) openConsole(conn, entry.sql, run);
   };
 
   const closeEl = pendingClose && (
     <ConfirmDialog
-      title="Close with an open transaction?"
-      message="A console has changes that are not committed. Closing it rolls them back."
-      confirmLabel="Roll back and close"
+      title={pendingClose.edits ? "Discard unsaved changes?" : "Close with an open transaction?"}
+      message={[
+        pendingClose.txn && "A console has changes that are not committed. Closing it rolls them back.",
+        pendingClose.edits && "A table tab has edits or structure changes that have not been applied. They will be lost.",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      confirmLabel={pendingClose.txn ? (pendingClose.edits ? "Roll back and discard" : "Roll back and close") : "Discard changes"}
       onCancel={cancelClose}
       onConfirm={confirmClose}
     />
@@ -490,7 +509,6 @@ export default function App() {
       <Header conn={activeConn} onRun={activeTab?.kind === "console" && canRun ? () => runRef.current?.() : null} onSettings={() => show("settings", {})} onSearch={() => show("search", true)} />
       {settingsEl}
       {searchEl}
-      {closeEl}
       <div className="workspace">
         <ToolRail
           explorerActive={activeTab?.kind !== "history" && activeTab?.kind !== "compare"}
@@ -557,6 +575,8 @@ export default function App() {
             onOpenFromHistory={openFromHistory}
             onRefresh={(c) => void refresh(c)}
             onTxn={setTxn}
+            onUnsaved={setUnsaved}
+            saved={saved}
             registerRun={registerRun}
           />
           {!activeTab && (
@@ -591,6 +611,8 @@ export default function App() {
       {exportSchemaEl}
       {tableActionEl}
       {dropSchemaEl}
+      {/* Over any dialog that led to the question. */}
+      {closeEl}
       {/* Last, so it sits over whichever dialog asked to change a production source. */}
       {prodEl}
     </div>

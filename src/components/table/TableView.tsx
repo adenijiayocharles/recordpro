@@ -52,9 +52,11 @@ interface Props {
   /** A column action picked in the Explorer; `onColumnRequestDone` once it has been carried out. */
   columnRequest?: ColumnRequest;
   onColumnRequestDone?: () => void;
+  /** Told whether this tab holds edits or structure changes that have not been applied. */
+  onUnsaved?: (dirty: boolean) => void;
 }
 
-export function TableView({ conn, schema, table, active, onStatus, view, onView, onOpenInEditor, onSchemaChanged, externalReload, onOpenReference, openFilter, columnRequest, onColumnRequestDone }: Props) {
+export function TableView({ conn, schema, table, active, onStatus, view, onView, onOpenInEditor, onSchemaChanged, externalReload, onOpenReference, openFilter, columnRequest, onColumnRequestDone, onUnsaved }: Props) {
   const [picked, setPicked] = useState<{ from: number; to: number } | null>(null);
   const {
     sort, setSort, pageIndex, setPageIndex, page, error, setError, loading, filter, filterDraft, setFilterDraft, filterError, slow, stop,
@@ -81,6 +83,15 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   // Rows waiting for the answer to "Delete this row?", when they came from the right-click menu.
   const [toDelete, setToDelete] = useState<number[] | null>(null);
   const [edit, setEdit] = useState<{ mode: "rename" | "type"; column: string } | null>(null);
+  const dirty = rowEdits.length > 0 || pending.length > 0;
+  const unsavedRef = useRef(onUnsaved);
+  useEffect(() => {
+    unsavedRef.current = onUnsaved;
+  });
+  useEffect(() => {
+    unsavedRef.current?.(dirty);
+  }, [dirty]);
+  useEffect(() => () => unsavedRef.current?.(false), []);
   const queue = (c: Change) => setPending((p) => [...p, c]);
   const onRowAction = (a: RowAction) => {
     if (a.kind === "rename" || a.kind === "type") setEdit({ mode: a.kind, column: a.column });

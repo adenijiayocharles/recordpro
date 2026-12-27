@@ -181,6 +181,7 @@ pub async fn run(
     // A failure to write history must never hide the query's own result.
     let _ = history
         .add(NewEntry {
+            connection_id: id,
             connection: &conn.config.name,
             database: &database,
             sql,

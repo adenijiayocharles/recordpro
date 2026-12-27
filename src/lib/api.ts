@@ -189,6 +189,8 @@ export interface HistoryEntry {
   id: number;
   ts_ms: number;
   connection: string;
+  /** The data source it ran on; null for entries from before this was recorded. */
+  connection_id: string | null;
   database: string;
   sql: string;
   status: "ok" | "error";
