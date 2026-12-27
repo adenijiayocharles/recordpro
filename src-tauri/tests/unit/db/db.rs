@@ -80,3 +80,21 @@ fn query_run_serialises_with_a_status_tag() {
     };
     assert_eq!(serde_json::to_value(&ok).unwrap()["status"], "ok");
 }
+
+#[tokio::test]
+async fn a_stop_pressed_as_a_sqlite_statement_starts_is_not_lost() {
+    let db = Db::Sqlite(drivers::sqlite::open_memory().await.unwrap());
+    let mut session = db.open_session().await.unwrap();
+    let stop = session.stopper().unwrap();
+    // Long enough for the progress handler to be asked, and it ends by itself.
+    let slow = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200000) \
+                SELECT count(*) FROM n";
+    let mut run = Box::pin(session.run_from(slow, 0, 10));
+    // Started, and waiting for the connection: now the user presses Stop.
+    assert!(futures_util::poll!(run.as_mut()).is_pending());
+    stop.request();
+    assert!(matches!(run.as_mut().await, QueryRun::Error { .. }));
+    drop(run);
+    // It stops that statement only.
+    assert!(matches!(session.run_from("SELECT 1", 0, 10).await, QueryRun::Ok { .. }));
+}

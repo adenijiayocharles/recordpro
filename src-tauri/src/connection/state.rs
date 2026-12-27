@@ -284,7 +284,7 @@ struct Pinned {
     /// The server's id for the connection.
     backend: Option<i64>,
     /// The same for SQLite, which is stopped from inside the process.
-    stop: Option<Arc<AtomicBool>>,
+    stop: Option<Arc<db::Stop>>,
 }
 
 const STOP_LIMIT: Duration = Duration::from_secs(3);
@@ -374,7 +374,7 @@ impl Connections {
             return Ok(false);
         };
         if let Some(stop) = &pinned.stop {
-            stop.store(true, Ordering::SeqCst);
+            stop.request();
             return Ok(true);
         }
         match pinned.backend {

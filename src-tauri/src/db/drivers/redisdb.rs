@@ -54,6 +54,15 @@ fn failed(e: redis::RedisError) -> AppError {
     AppError::Invalid(format!("Redis: {e}"))
 }
 
+/// What a database shows when its keys could not be listed. A login that may
+/// not run SCAN still connects, with nothing listed; anything else is told.
+fn listing_failure(e: AppError) -> AppResult<Vec<TableInfo>> {
+    if e.to_string().contains("NOPERM") {
+        return Ok(Vec::new());
+    }
+    Err(e)
+}
+
 /// The logical database a data source starts on: the Database field, or 0.
 pub fn parse_db(text: &str) -> AppResult<i64> {
     let t = text.trim();
@@ -340,7 +349,10 @@ impl Redis {
         for (db, size) in sizes {
             let mut tables = Vec::new();
             if size > 0 {
-                tables = self.groups(db).await.unwrap_or_default();
+                tables = match self.groups(db).await {
+                    Ok(tables) => tables,
+                    Err(e) => listing_failure(e)?,
+                };
             }
             schemas.push(SchemaInfo {
                 name: format!("db{db}"),

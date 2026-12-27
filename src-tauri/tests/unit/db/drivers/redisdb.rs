@@ -505,3 +505,11 @@ async fn live_a_dropped_connection_is_dialled_again() {
     assert_eq!(killed, 1);
     r.ping().await.unwrap();
 }
+
+#[test]
+fn a_scan_the_login_may_not_run_is_empty_and_any_other_failure_is_told() {
+    let denied = AppError::Invalid("Redis: NOPERM: no permissions to run 'scan'".into());
+    assert!(listing_failure(denied).unwrap().is_empty());
+    let other = AppError::Invalid("Redis: broken pipe".into());
+    assert!(listing_failure(other).is_err());
+}
