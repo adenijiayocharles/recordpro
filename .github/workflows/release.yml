@@ -57,7 +57,8 @@ jobs:
         working-directory: src-tauri
 
   # The same audit as ci.yml: nothing with a known vulnerability is released.
-  audit:
+  # Not named "audit", which is a required check on pull requests.
+  release-audit:
     if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || github.event.pull_request.merged == true
     runs-on: ubuntu-24.04
     steps:
@@ -75,7 +76,7 @@ jobs:
           command: check advisories
 
   version:
-    needs: [check, audit]
+    needs: [check, release-audit]
     runs-on: ubuntu-latest
     permissions:
       contents: write

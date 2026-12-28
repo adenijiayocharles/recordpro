@@ -1,5 +1,6 @@
-# Checks every pull request into development and main. Releases are built by
-# release.yml, which does not wait for this.
+# Checks every pull request into development and main. GitHub requires
+# front-end, live-databases and audit to pass before one can be merged, so
+# renaming one of those jobs means changing the branch protection too.
 name: CI
 
 on:
