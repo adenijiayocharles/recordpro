@@ -287,6 +287,7 @@ async fn live_pg_dump_round_trip() {
 }
 
 /// A build from before psql could be told to refuse commands in a script.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_dump_tool_that_does_not_guard_its_script_is_refused() {
     use std::os::unix::fs::PermissionsExt;
