@@ -375,7 +375,7 @@ async fn live_a_stopped_query_is_ended_on_the_server() {
         let running = mongo
             .client
             .database("admin")
-            .run_command(doc! { "currentOp": 1, "ns": "rp_stop.slow" })
+            .run_command(doc! { "currentOp": 1, "$ownOps": true, "ns": "rp_stop.slow" })
             .await
             .unwrap();
         assert!(running.get_array("inprog").unwrap().is_empty(), "{running}");
