@@ -1,4 +1,3 @@
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -23,7 +22,7 @@ fn stops_the_processes_and_removes_the_files_still_listed() {
     std::fs::write(folder.join("options.cnf"), "password").unwrap();
     let part = dir.path().join("export.part");
     std::fs::write(&part, "rows").unwrap();
-    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    let mut child = crate::platform::sleeper().spawn().unwrap();
 
     let _process = registry.add(Left::Process(child.id()));
     let _folder = registry.add(Left::Path(folder.clone()));
@@ -48,8 +47,7 @@ fn leaves_alone_what_has_already_been_dealt_with() {
 
 #[tokio::test]
 async fn a_tunnel_and_an_export_file_are_listed_while_they_live() {
-    let child = tokio::process::Command::new("sleep")
-        .arg("30")
+    let child = tokio::process::Command::from(crate::platform::sleeper())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
@@ -62,7 +60,7 @@ async fn a_tunnel_and_an_export_file_are_listed_while_they_live() {
     let tunnel = crate::connection::tunnel::Tunnel::over(child, port);
     assert!(LEFT.holds_process(pid), "the tunnel's ssh is not listed");
     let closed = tunnel.closed();
-    let status = Command::new("kill").arg(pid.to_string()).status().unwrap();
+    let status = crate::platform::kill(pid).status().unwrap();
     assert!(status.success());
     assert!(closed.await);
     // The port is taken over right after, which is when the entry has gone.

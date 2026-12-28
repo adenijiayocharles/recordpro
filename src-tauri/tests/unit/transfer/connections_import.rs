@@ -580,3 +580,26 @@ fn a_file_over_the_size_limit_is_refused_without_reading_it() {
     assert_eq!(read_capped(&small).unwrap(), b"{}");
     assert!(read_capped(dir.path()).is_err(), "a folder is not a file");
 }
+
+#[test]
+fn on_windows_the_other_tools_are_looked_for_under_roaming_app_data() {
+    let home = tempfile::tempdir().unwrap();
+    let roaming = home.path().join("AppData").join("Roaming");
+    for file in [
+        "DBeaverData/workspace6/General/.dbeaver/data-sources.json",
+        "pgadmin/pgadmin4.db",
+        "beekeeper-studio/app.db",
+        "JetBrains/DataGrip2025.1/options/dataSources.xml",
+    ] {
+        let path = roaming.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "x").unwrap();
+    }
+    let mut tools: Vec<String> = well_known_on(home.path(), true)
+        .iter()
+        .map(|(tool, _)| format!("{tool:?}"))
+        .collect();
+    tools.sort();
+    assert_eq!(tools, ["Beekeeper", "DBeaver", "DataGrip", "PgAdmin"]);
+    assert!(well_known_on(home.path(), false).is_empty());
+}

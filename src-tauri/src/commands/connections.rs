@@ -309,3 +309,10 @@ pub async fn cancel_page(job: String, state: State<'_, AppState>) -> AppResult<(
     state.exports.cancel(&job);
     Ok(())
 }
+
+/// Stop the tunnels and dump tools and remove unfinished files, before an
+/// installer that ends the app without its usual exit.
+#[tauri::command]
+pub fn stop_leftovers() {
+    crate::cleanup::LEFT.run();
+}

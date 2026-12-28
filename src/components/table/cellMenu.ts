@@ -5,6 +5,7 @@ import { copyText } from "@/lib/app/clipboard";
 import { isJsonColumn } from "@/lib/grid/jsonText";
 import { parseGrid, toInList, toInsertSql, toJson, toMarkdown, toTsv, type Block } from "@/lib/grid/copyFormats";
 import { isNumericColumn, quickCondition, type FilterOp } from "@/lib/db/quickFilter";
+import { isWindows, keys } from "@/lib/app/platform";
 
 export interface Rect {
   r1: number;
@@ -149,10 +150,10 @@ export function buildCellMenu(ctx: CellMenuContext): MenuItem[] {
 
   const top: MenuItem[] = [];
   if (isJsonColumn(column) || looksLikeJson(value)) top.push({ label: "View as JSON", onSelect: actions.viewJson });
-  if (actions.followRef && value !== null && value !== undefined) top.push({ label: actions.followRef.label, shortcut: "⌘-click", onSelect: actions.followRef.run });
+  if (actions.followRef && value !== null && value !== undefined) top.push({ label: actions.followRef.label, shortcut: isWindows() ? "Ctrl+click" : "⌘-click", onSelect: actions.followRef.run });
   if (actions.referencing?.length) top.push({ label: "Referencing rows", submenu: actions.referencing.map((r) => ({ label: r.label, onSelect: r.run })) });
   if (ctx.editable) {
-    top.push({ label: "Expanded edit", shortcut: "⇧↵", disabled: !live, hint: live ? undefined : "This row is marked for deletion", onSelect: actions.editInModal });
+    top.push({ label: "Expanded edit", shortcut: keys("Shift-Enter"), disabled: !live, hint: live ? undefined : "This row is marked for deletion", onSelect: actions.editInModal });
     top.push({
       label: "Set as NULL",
       disabled: !live || column.not_null,
@@ -179,7 +180,7 @@ export function buildCellMenu(ctx: CellMenuContext): MenuItem[] {
   }
 
   const copies: MenuItem[] = [
-    { label: "Copy", shortcut: "⌘C", disabled: value === undefined, onSelect: copy(cellsText(ctx, cells)) },
+    { label: "Copy", shortcut: keys("Mod-c"), disabled: value === undefined, onSelect: copy(cellsText(ctx, cells)) },
     { label: "Copy column name", onSelect: copy(column.name) },
     { label: many ? `Copy ${rows.length} rows as TSV for Excel` : "Copy row as TSV for Excel", onSelect: copy(toTsv(rowsBlock(ctx, rows))) },
     { label: many ? `Copy ${rows.length} rows as JSON` : "Copy row as JSON", onSelect: copy(toJson(rowsBlock(ctx, rows))) },
@@ -200,10 +201,10 @@ export function buildCellMenu(ctx: CellMenuContext): MenuItem[] {
       navigator.clipboard
         ?.readText()
         .then(then)
-        .catch(() => actions.notify("Paste was blocked here. Use ⌘V in the grid instead."));
+        .catch(() => actions.notify(`Paste was blocked here. Use ${keys("Mod-v")} in the grid instead.`));
     };
     groups.push([
-      { label: "Paste", shortcut: "⌘V", disabled: !live, onSelect: read(actions.pasteText) },
+      { label: "Paste", shortcut: keys("Mod-v"), disabled: !live, onSelect: read(actions.pasteText) },
       { label: "Paste as new rows", onSelect: read(actions.pasteAsRows) },
     ]);
     groups.push([

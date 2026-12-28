@@ -1,5 +1,10 @@
 use super::*;
 #[test]
+fn the_app_data_folder_is_refused_however_windows_spells_it() {
+    assert!(check_data_path(std::path::Path::new("/u/appdata/Roaming/x.csv"), &["csv"]).is_err());
+}
+
+#[test]
 fn only_data_files_outside_hidden_places_are_accepted() {
     let w = |p: &str| check_data_path(Path::new(p), WRITE_EXTENSIONS);
     assert!(w("/Users/a/Downloads/orders.CSV").is_ok());

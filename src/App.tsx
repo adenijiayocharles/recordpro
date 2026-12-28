@@ -32,6 +32,7 @@ import { useIconTooltips } from "@/lib/hooks/useIconTooltips";
 import { useNoBrowserMenu } from "@/lib/hooks/useNoBrowserMenu";
 import { useKeyboardMenu } from "@/lib/hooks/useKeyboardMenu";
 import { useShortcuts } from "@/lib/hooks/useShortcuts";
+import { secretStore } from "@/lib/app/platform";
 
 const NewViewDialog = lazy(() => import("@/components/dialogs/NewViewDialog").then((m) => ({ default: m.NewViewDialog })));
 const DropSchemaDialog = lazy(() => import("@/components/dialogs/DropSchemaDialog").then((m) => ({ default: m.DropSchemaDialog })));
@@ -381,7 +382,7 @@ export default function App() {
   const confirmEl = removing && (
     <ConfirmDialog
       title={`Remove ${removing.name}?`}
-      message="This deletes the saved data source and its password from the macOS Keychain. The database itself is not touched."
+      message={`This deletes the saved data source and its password from the ${secretStore()}. The database itself is not touched.`}
       confirmLabel="Remove"
       onConfirm={() => remove(removing)}
       onCancel={() => close("remove")}

@@ -11,6 +11,7 @@ import { Icon, PATHS } from "@/components/common/Icon";
 import { IndexesDialog } from "@/components/mongo/IndexesDialog";
 import type { Conn, Status } from "@/lib/types";
 import { Button, TextInput } from "@/components/common/ui";
+import { keys } from "@/lib/app/platform";
 
 type View = "tree" | "table" | "json";
 
@@ -231,7 +232,7 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
             <Button type="button" onClick={() => setPipeline(NEW_PIPELINE)}>
               Reset
             </Button>
-            <span className="dim">Reads only: $out and $merge are not run. ⌘↵ runs it.</span>
+            <span className="dim">Reads only: $out and $merge are not run. {keys("Mod-Enter")} runs it.</span>
           </div>
         </form>
       )}

@@ -4,6 +4,7 @@ import { ACTIONS, FIXED, bindingFor, bindingFromEvent, conflict, show, type Acti
 import { ACCENTS, APP_FONTS, DEFAULTS, getSettings, saveSettings, type Settings } from "@/lib/app/settings";
 import { Button, Select, TextInput } from "@/components/common/ui";
 import { appVersion, updater, useUpdate } from "@/lib/app/updater";
+import { isWindows } from "@/lib/app/platform";
 
 type Section = "appearance" | "editor" | "data" | "keymap" | "queries" | "updates" | "drivers";
 const SECTIONS: { id: Section; label: string }[] = [
@@ -256,7 +257,7 @@ export function SettingsDialog({ onClose, onInstall, section: first }: { onClose
                     {keyError}
                   </div>
                 )}
-                <p className="set-foot">Click Change, then press the keys. A shortcut needs ⌘, Ctrl or Alt so it cannot stop a letter typing. Escape cancels.</p>
+                <p className="set-foot">Click Change, then press the keys. A shortcut needs {isWindows() ? "Ctrl or Alt" : "⌘, Ctrl or Alt"} so it cannot stop a letter typing. Escape cancels.</p>
                 <h3>Built in to the editor</h3>
                 <table className="set-table">
                   <tbody>

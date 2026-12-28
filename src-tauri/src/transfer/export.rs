@@ -373,18 +373,7 @@ pub const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
 /// `~` and `~/` at the start of a path mean the home folder.
 pub fn expand_path(path: &str) -> PathBuf {
-    let path = path.trim();
-    let rest = if path == "~" {
-        Some("")
-    } else {
-        path.strip_prefix("~/")
-    };
-    if let Some(rest) = rest
-        && let Some(home) = std::env::var_os("HOME")
-    {
-        return Path::new(&home).join(rest);
-    }
-    PathBuf::from(path)
+    crate::platform::expand_home(path.trim())
 }
 
 /// File types the app writes: exports, saved DDL, document dumps and diagrams.
@@ -412,10 +401,12 @@ pub fn check_data_path(path: &Path, allowed: &[&str]) -> AppResult<()> {
     // The app's own data (connections.json, history) and the user's Library
     // are not places an export belongs.
     let in_library =
-        std::env::var_os("HOME").is_some_and(|h| path.starts_with(Path::new(&h).join("Library")));
-    let app_data = path
-        .components()
-        .any(|c| matches!(c, Component::Normal(n) if n == "com.recordpro.app" || n == "AppData"));
+        crate::platform::home_dir().is_some_and(|h| path.starts_with(h.join("Library")));
+    // Without case: neither macOS nor Windows tells `AppData` from `appdata`.
+    let app_data = path.components().any(|c| {
+        matches!(c, Component::Normal(n)
+            if n.eq_ignore_ascii_case("com.recordpro.app") || n.eq_ignore_ascii_case("AppData"))
+    });
     if in_library || app_data {
         return Err(AppError::Invalid(
             "Choose a folder such as Documents or Downloads, not the Library or the app's own data"

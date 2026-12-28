@@ -12,6 +12,32 @@ fn fake(dir: &Path, name: &str, version: &str) -> PathBuf {
 }
 
 #[test]
+fn windows_installs_keep_their_tools_under_program_files() {
+    let root = tempfile::tempdir().unwrap();
+    for dir in [
+        "PostgreSQL/17/bin",
+        "MySQL/MySQL Server 8.4/bin",
+        "MariaDB 11.4/bin",
+        "Other/1/bin",
+    ] {
+        std::fs::create_dir_all(root.path().join(dir)).unwrap();
+    }
+    let mut found = windows_dirs(root.path());
+    found.sort();
+    assert_eq!(
+        found,
+        vec![
+            root.path().join("MariaDB 11.4").join("bin"),
+            root.path()
+                .join("MySQL")
+                .join("MySQL Server 8.4")
+                .join("bin"),
+            root.path().join("PostgreSQL").join("17").join("bin"),
+        ]
+    );
+}
+
+#[test]
 fn versions_are_read_from_each_tools_own_wording() {
     for (output, expected) in [
         (

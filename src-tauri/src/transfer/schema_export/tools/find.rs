@@ -38,11 +38,13 @@ pub fn parse_version(output: &str) -> Option<(u32, bool)> {
 
 /// The tool and whether it is a finished release.
 fn probe(dir: &Path, name: &str) -> Option<(Tool, bool)> {
-    let path = dir.join(name);
+    let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     if !path.is_file() {
         return None;
     }
-    let output = Command::new(&path).arg("--version").output().ok()?;
+    let mut command = Command::new(&path);
+    command.arg("--version");
+    let output = crate::platform::no_window(&mut command).output().ok()?;
     let version = String::from_utf8_lossy(&output.stdout);
     let (major, mariadb) = parse_version(&version)?;
     let stable = !["alpha", "beta", "devel", "rc"].iter().any(|early| {
@@ -98,12 +100,38 @@ fn bins(parent: &str) -> impl Iterator<Item = PathBuf> {
         .map(|entry| entry.path().join("bin"))
 }
 
+/// Where the PostgreSQL, MySQL and MariaDB installers put their programs.
+pub fn windows_dirs(program_files: &Path) -> Vec<PathBuf> {
+    let children = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+    };
+    let mariadb = children(program_files).filter(|dir| {
+        dir.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("MariaDB"))
+    });
+    children(&program_files.join("PostgreSQL"))
+        .chain(children(&program_files.join("MySQL")))
+        .chain(mariadb)
+        .map(|install| install.join("bin"))
+        .filter(|bin| bin.is_dir())
+        .collect()
+}
+
 pub fn default_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect())
         .unwrap_or_default();
     // A relative entry would run whatever sits in the current folder.
     dirs.retain(|dir| dir.is_absolute());
+    if cfg!(windows)
+        && let Some(program_files) = std::env::var_os("ProgramFiles")
+    {
+        dirs.extend(windows_dirs(Path::new(&program_files)));
+    }
     for fixed in [
         "/opt/homebrew/bin",
         "/usr/local/bin",
@@ -134,6 +162,6 @@ pub fn status(name: &str, tool: Option<Tool>, minimum: Option<u32>) -> ToolStatu
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "../../../../tests/unit/transfer/schema_export/tools/find.rs"]
 mod tests;

@@ -22,6 +22,9 @@ fn the_window_gets_only_the_permissions_it_uses() {
             "dialog:allow-open",
             "dialog:allow-save",
             "updater:allow-check",
+            // Apart, so that on Windows the installer waits for the unsaved-work question.
+            "updater:allow-download",
+            "updater:allow-install",
             "updater:allow-download-and-install",
             "process:allow-restart",
         ]

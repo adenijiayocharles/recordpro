@@ -4,6 +4,7 @@ import { KINDS, kindOf } from "@/lib/grid/columnKind";
 import { SEARCH_TABS, buildIndex, pieces, search, type Hit, type SearchGroup, type SearchTab, type Target } from "@/lib/app/search";
 import type { ConnectionConfig } from "@/lib/api";
 import type { Conn } from "@/lib/types";
+import { keys } from "@/lib/app/platform";
 
 interface Props {
   conns: Conn[];
@@ -130,7 +131,7 @@ export function SearchDialog({ conns, saved, sqlOpen, onOpen, onClose }: Props) 
         <div className="search-foot">
           <span>↑↓ move</span>
           <span>↵ open</span>
-          <span>⇧↵ open structure</span>
+          <span>{keys("Shift-Enter")} open structure</span>
           <span>⇥ next tab</span>
           <span className="search-count">Searching {sources} data {sources === 1 ? "source" : "sources"}</span>
         </div>

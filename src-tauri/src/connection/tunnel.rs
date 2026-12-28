@@ -21,6 +21,18 @@ use crate::connection::config::{SshAuth, SshConfig};
 use crate::error::{AppError, AppResult};
 
 const SECRET_ENV: &str = "RECORDPRO_SSH_SECRET";
+/// Set for `ssh` on Windows, so that the app it runs to ask for the secret
+/// prints it instead of opening.
+const ASKPASS_ENV: &str = "RECORDPRO_ASKPASS";
+
+/// Print the tunnel's secret if this run of the app is `ssh` asking for it.
+pub fn answer_askpass() -> bool {
+    if std::env::var_os(ASKPASS_ENV).is_none() {
+        return false;
+    }
+    println!("{}", std::env::var(SECRET_ENV).unwrap_or_default());
+    true
+}
 
 pub struct Tunnel {
     /// Owns `ssh`, so aborting it kills the process.
@@ -36,15 +48,7 @@ impl Drop for Tunnel {
     }
 }
 
-/// `~/x` to the home folder; anything else is returned as is.
-pub fn expand_home(path: &str) -> PathBuf {
-    if let Some(rest) = path.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME")
-    {
-        return Path::new(&home).join(rest);
-    }
-    PathBuf::from(path)
-}
+pub use crate::platform::expand_home;
 
 /// The arguments for `ssh`. Pure, so it can be tested without a server.
 pub fn build_args(
@@ -108,8 +112,20 @@ pub fn build_args(
     a
 }
 
-/// A script that prints the secret from the environment. ssh runs it when it
-/// needs a password or passphrase.
+/// The program `ssh` runs when it needs the password or passphrase. Windows
+/// cannot run a script there, so it is the app itself.
+#[cfg(windows)]
+fn askpass_program(_dir: &Path) -> AppResult<PathBuf> {
+    Ok(std::env::current_exe()?)
+}
+
+#[cfg(not(windows))]
+fn askpass_program(dir: &Path) -> AppResult<PathBuf> {
+    ensure_askpass(dir)
+}
+
+/// A script that prints the secret from the environment.
+#[cfg(not(windows))]
 fn ensure_askpass(dir: &Path) -> AppResult<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join("askpass.sh");
@@ -132,6 +148,7 @@ fn free_local_port() -> AppResult<u16> {
 
 /// Process ids listening on a loopback TCP port, or `None` if they cannot be
 /// found out (no `lsof`).
+#[cfg(not(windows))]
 async fn listeners_on(port: u16) -> Option<Vec<u32>> {
     let out = Command::new("lsof")
         .args([
@@ -155,6 +172,37 @@ async fn listeners_on(port: u16) -> Option<Vec<u32>> {
             .filter_map(|l| l.trim().parse().ok())
             .collect(),
     )
+}
+
+#[cfg(windows)]
+async fn listeners_on(port: u16) -> Option<Vec<u32>> {
+    let mut netstat = Command::new("netstat");
+    netstat
+        .args(["-ano", "-p", "TCP"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    crate::platform::no_window(netstat.as_std_mut());
+    let out = netstat.output().await.ok()?;
+    out.status
+        .success()
+        .then(|| netstat_listeners(&String::from_utf8_lossy(&out.stdout), port))
+}
+
+/// The processes `netstat -ano` shows listening on a loopback port. A listener
+/// is told by its empty peer, because the state's name is translated.
+#[cfg(any(windows, test))]
+fn netstat_listeners(output: &str, port: u16) -> Vec<u32> {
+    let local = format!("127.0.0.1:{port}");
+    output
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            match fields[..] {
+                ["TCP", at, "0.0.0.0:0", .., pid] if at == local => pid.parse().ok(),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// Whether `ssh_pid` is the only thing listening on `port`. The port was free
@@ -243,9 +291,11 @@ pub async fn open(
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    crate::platform::no_window(cmd.as_std_mut());
     if let Some(secret) = secret {
         cmd.env(SECRET_ENV, secret)
-            .env("SSH_ASKPASS", ensure_askpass(askpass_dir)?)
+            .env("SSH_ASKPASS", askpass_program(askpass_dir)?)
+            .env(ASKPASS_ENV, "1")
             .env("SSH_ASKPASS_REQUIRE", "force")
             // Older ssh only uses the askpass program when DISPLAY is set.
             .env("DISPLAY", "recordpro");

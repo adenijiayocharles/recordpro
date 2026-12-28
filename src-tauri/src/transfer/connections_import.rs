@@ -623,7 +623,21 @@ pub async fn load(path: &Path) -> AppResult<(Tool, Parsed)> {
 
 /// The files other tools keep their connections in, when they exist.
 pub fn well_known(home: &Path) -> Vec<(Tool, PathBuf)> {
-    let support = home.join("Library/Application Support");
+    well_known_on(home, cfg!(windows))
+}
+
+/// TablePlus keeps another format on Windows, so it is only looked for on a Mac.
+fn well_known_on(home: &Path, windows: bool) -> Vec<(Tool, PathBuf)> {
+    let support = if windows {
+        home.join("AppData").join("Roaming")
+    } else {
+        home.join("Library/Application Support")
+    };
+    let dbeaver = if windows {
+        support.join("DBeaverData")
+    } else {
+        home.join("Library/DBeaverData")
+    };
     let mut found: Vec<(Tool, PathBuf)> = Vec::new();
     let mut add = |tool: Tool, p: PathBuf| {
         if p.is_file() && !found.iter().any(|(_, q)| *q == p) {
@@ -669,7 +683,7 @@ pub fn well_known(home: &Path) -> Vec<(Tool, PathBuf)> {
         }
     }
 
-    if let Ok(spaces) = std::fs::read_dir(home.join("Library/DBeaverData/workspace6")) {
+    if let Ok(spaces) = std::fs::read_dir(dbeaver.join("workspace6")) {
         let mut spaces: Vec<PathBuf> = spaces.flatten().map(|d| d.path()).collect();
         spaces.sort();
         for space in spaces {
@@ -685,10 +699,12 @@ pub fn well_known(home: &Path) -> Vec<(Tool, PathBuf)> {
         }
     }
 
-    add(
-        Tool::TablePlus,
-        support.join("com.tinyapp.TablePlus/Data/Connections.plist"),
-    );
+    if !windows {
+        add(
+            Tool::TablePlus,
+            support.join("com.tinyapp.TablePlus/Data/Connections.plist"),
+        );
+    }
     add(Tool::PgAdmin, support.join("pgadmin/pgadmin4.db"));
     add(Tool::PgAdmin, home.join(".pgadmin/pgadmin4.db"));
     add(Tool::Beekeeper, support.join("beekeeper-studio/app.db"));

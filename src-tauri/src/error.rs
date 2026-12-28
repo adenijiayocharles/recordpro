@@ -15,7 +15,7 @@ pub enum AppError {
     Invalid(String),
     #[error("{0}")]
     Io(#[from] std::io::Error),
-    #[error("Keychain: {0}")]
+    #[error("{store}: {0}", store = crate::platform::SECRET_STORE)]
     Secret(String),
     #[error("SSH tunnel: {0}")]
     Tunnel(String),
