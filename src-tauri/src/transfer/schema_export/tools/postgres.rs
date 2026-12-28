@@ -324,6 +324,8 @@ pub async fn export(
     out.check_cancelled()?;
     // The dump holds the data, so only this account may look in the folder.
     let dir = tempfile::Builder::new().prefix("rp-dump-").tempdir()?;
+    // Removed on quit too, when nothing is dropped.
+    let _listed = crate::cleanup::LEFT.add(crate::cleanup::Left::Path(dir.path().into()));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

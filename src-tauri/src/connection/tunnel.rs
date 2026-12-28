@@ -177,9 +177,11 @@ impl Tunnel {
     /// this is dropped, hanging up on everyone who calls.
     pub(crate) fn over(mut child: Child, local_port: u16) -> Self {
         let (report, died) = watch::channel(false);
+        let listed = crate::cleanup::process(child.id());
         let watcher = tokio::spawn(async move {
             // An error means the process cannot be followed, which is as bad.
             let _ = child.wait().await;
+            drop(listed);
             let _ = report.send(true);
             let pause = || tokio::time::sleep(Duration::from_millis(50));
             // Neither step gives up: a port that is let go of can be taken.
@@ -251,6 +253,9 @@ pub async fn open(
     let mut child = cmd
         .spawn()
         .map_err(|e| AppError::Tunnel(format!("could not run ssh: {e}")))?;
+
+    // Quitting while the tunnel is still opening must stop `ssh` too.
+    let _opening = crate::cleanup::process(child.id());
 
     // Keep draining ssh's stderr while it runs, so the pipe never fills; the
     // text is kept (capped) for the error message if ssh gives up.

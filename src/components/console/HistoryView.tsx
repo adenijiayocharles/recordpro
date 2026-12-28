@@ -19,12 +19,17 @@ const when = (ms: number) =>
 
 export function HistoryView({ conns, saved, active, onOpen }: Props) {
   const { historyDays } = useSettings();
+  const [setAside, setSetAside] = useState<string | null>(null);
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [reloads, setReloads] = useState(0);
+  // Asked again after a clear, which removes the file.
+  useEffect(() => {
+    api.historySetAside().then(setSetAside, () => undefined);
+  }, [reloads]);
 
   // Reload each time the view is shown, so new runs appear.
   useEffect(() => {
@@ -91,6 +96,11 @@ export function HistoryView({ conns, saved, active, onOpen }: Props) {
       </div>
 
       <div className="history-detail">
+        {setAside && (
+          <div className="banner error" role="status">
+            The history file was damaged, so a new one was started. The old one is kept as {setAside} in the app’s data folder until you clear history or it is older than history is kept.
+          </div>
+        )}
         {error && (
           <div className="banner error" role="alert">
             {error}
@@ -152,7 +162,7 @@ export function HistoryView({ conns, saved, active, onOpen }: Props) {
               </Button>
             </span>
           ) : (
-            <Button type="button" disabled={entries.length === 0 && !search} onClick={() => setConfirmClear(true)}>
+            <Button type="button" disabled={entries.length === 0 && !search && !setAside} onClick={() => setConfirmClear(true)}>
               Clear history
             </Button>
           )}

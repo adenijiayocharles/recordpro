@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const api = vi.hoisted(() => ({ runQuery: vi.fn(), explainQuery: vi.fn(), checkSql: vi.fn(() => Promise.resolve([])), consoleTxn: vi.fn(() => Promise.resolve()), cancelQuery: vi.fn(() => Promise.resolve()) }));
 vi.mock("@/lib/api", async (original) => ({ ...(await original<typeof import("@/lib/api")>()), api }));
 import { ConsoleView } from "@/components/console/ConsoleView";
+import { getSettings, saveSettings } from "@/lib/app/settings";
 
 vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 // CodeMirror measures text, which jsdom cannot.
@@ -67,5 +68,16 @@ describe("the console", () => {
     expect(screen.queryByText(/Still running/)).toBeNull();
     await act(async () => header!());
     expect(sent()).toHaveLength(3);
+  });
+
+  it("forgets the open transaction when the connection is lost", async () => {
+    saveSettings({ ...getSettings(), transaction: "manual" });
+    api.runQuery.mockResolvedValueOnce(ok).mockResolvedValueOnce({ status: "error", error: { message: "gone", code: "session_lost", position: null, hint: null } });
+    open("insert into a values (1)");
+    await act(async () => header!());
+    expect(screen.getByText(/Transaction open/)).toBeTruthy();
+    await act(async () => header!());
+    expect(screen.queryByText(/Transaction open/)).toBeNull();
+    saveSettings({ ...getSettings(), transaction: "auto" });
   });
 });

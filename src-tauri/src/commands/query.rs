@@ -77,6 +77,16 @@ pub async fn history_list(
     state.history.list(search.as_deref(), limit).await
 }
 
+/// The name a damaged history file was given when a new one replaced it, while
+/// that file is still there.
+#[tauri::command]
+pub async fn history_set_aside(state: State<'_, AppState>) -> AppResult<Option<String>> {
+    Ok(state
+        .history_set_aside
+        .clone()
+        .filter(|name| state.dir.join(name).exists()))
+}
+
 #[tauri::command]
 pub async fn history_clear(state: State<'_, AppState>) -> AppResult<()> {
     state.history.clear().await
@@ -105,7 +115,13 @@ pub async fn console_txn(
     );
     let session = state.conns.session(&id, &console).await?;
     let outcome = session.lock().await.txn(&statements).await;
-    outcome.map_err(|e| AppError::Invalid(e.message))
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(e) if state.conns.drop_dead_session(&id, &console).await => {
+            Err(AppError::SessionLost(e.message))
+        }
+        Err(e) => Err(AppError::Invalid(e.message)),
+    }
 }
 
 /// Drop history older than `days` (the Settings choice).

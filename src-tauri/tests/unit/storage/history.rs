@@ -283,3 +283,85 @@ async fn a_history_file_from_an_older_version_keeps_its_entries_and_gains_the_so
         .collect();
     assert_eq!(ids, [Some("s".into()), None]);
 }
+
+#[tokio::test]
+async fn a_damaged_file_is_set_aside_and_history_starts_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.sqlite");
+    let damaged = vec![b'x'; 4096];
+    std::fs::write(&path, &damaged).unwrap();
+
+    let (history, aside) = History::open_or_replace(&path).await.unwrap();
+
+    let aside = aside.expect("the damaged file was kept");
+    assert_eq!(std::fs::read(dir.path().join(&aside)).unwrap(), damaged);
+    assert!(history.list(None, 10).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_file_that_only_cannot_be_opened_is_left_where_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.sqlite");
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("inside"), "x").unwrap();
+
+    assert!(History::open_or_replace(&path).await.is_err());
+    assert!(path.join("inside").exists());
+}
+
+/// The names in `dir` of the damaged copies and their journals.
+fn set_aside_files(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains(".damaged-"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn clearing_history_also_removes_the_damaged_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.sqlite");
+    std::fs::write(&path, vec![b'x'; 4096]).unwrap();
+    let (history, _) = History::open_or_replace(&path).await.unwrap();
+    let journal = dir
+        .path()
+        .join(format!("{}-wal", set_aside_files(dir.path())[0]));
+    std::fs::write(&journal, "old statements").unwrap();
+
+    history.clear().await.unwrap();
+
+    assert_eq!(set_aside_files(dir.path()), Vec::<String>::new());
+    assert!(path.exists(), "the file in use stays");
+}
+
+#[tokio::test]
+async fn a_damaged_copy_is_kept_no_longer_than_history_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.sqlite");
+    let day = 24 * 60 * 60 * 1000;
+    let named = |age: i64| format!("history.sqlite.damaged-{}", now_ms() - age * day);
+    let (old, recent) = (named(40), named(2));
+    std::fs::write(dir.path().join(&old), "x").unwrap();
+    std::fs::write(dir.path().join(&recent), "x").unwrap();
+    let history = History::open(&path).await.unwrap();
+
+    history.purge_days(now_ms(), 30).await.unwrap();
+
+    assert_eq!(set_aside_files(dir.path()), vec![recent]);
+}
+
+#[tokio::test]
+async fn only_the_latest_damaged_copy_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.sqlite");
+    let earlier = format!("history.sqlite.damaged-{}", now_ms() - 1000);
+    std::fs::write(dir.path().join(&earlier), "x").unwrap();
+    std::fs::write(&path, vec![b'x'; 4096]).unwrap();
+
+    let (_, aside) = History::open_or_replace(&path).await.unwrap();
+
+    assert_eq!(set_aside_files(dir.path()), vec![aside.unwrap()]);
+}

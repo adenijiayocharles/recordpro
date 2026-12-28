@@ -195,6 +195,8 @@ pub async fn export(
 ) -> AppResult<()> {
     out.check_cancelled()?;
     let dir = tempfile::Builder::new().prefix("rp-dump-").tempdir()?;
+    // Removed on quit too, when nothing is dropped.
+    let _listed = crate::cleanup::LEFT.add(crate::cleanup::Left::Path(dir.path().into()));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

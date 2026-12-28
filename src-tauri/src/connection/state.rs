@@ -21,6 +21,8 @@ pub struct AppState {
     pub store: Arc<ConnectionStore>,
     pub secrets: Arc<dyn SecretStore>,
     pub history: History,
+    /// The new name of a damaged history file that was replaced at startup.
+    pub history_set_aside: Option<String>,
     pub conns: Connections,
     pub exports: Exports,
 }
@@ -434,6 +436,32 @@ impl Connections {
     pub async fn end_session(&self, id: &str, console: &str) {
         let key = (id.to_string(), console.to_string());
         self.sessions.lock().await.remove(&key);
+    }
+
+    /// After something failed on a console: whether its connection is gone, and
+    /// if so forget it, so that the next run connects again. Nothing is run
+    /// again here, because what the old connection held is lost with it.
+    pub async fn drop_dead_session(&self, id: &str, console: &str) -> bool {
+        const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
+        let key = (id.to_string(), console.to_string());
+        let slot = self.sessions.lock().await.get(&key).cloned();
+        let Some(slot) = slot else {
+            return false;
+        };
+        let Some(session) = slot.get().map(|p| p.session.clone()) else {
+            return false;
+        };
+        let alive =
+            tokio::time::timeout(ANSWERS_WITHIN, async { session.lock().await.alive().await })
+                .await
+                .unwrap_or(false);
+        if !alive {
+            let mut sessions = self.sessions.lock().await;
+            if sessions.get(&key).is_some_and(|s| Arc::ptr_eq(s, &slot)) {
+                sessions.remove(&key);
+            }
+        }
+        !alive
     }
 
     /// Stop the statement a console is running, if the server can. The session
