@@ -4,7 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Explorer } from "@/components/layout/Explorer";
 import type { Conn } from "@/lib/types";
+import { fakeLayout } from "../../helpers/layout";
 
+fakeLayout();
 afterEach(cleanup);
 
 const table = (name: string, kind: "table" | "view") => ({ name, kind, columns: [] });

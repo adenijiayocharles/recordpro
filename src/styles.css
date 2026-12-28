@@ -558,10 +558,21 @@ p {
 .filter::placeholder {
   color: var(--muted);
 }
+/* Only the rows near the screen are drawn, placed by their offset, so the tree scrolls itself. */
 .tree {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.tree-rows {
+  position: relative;
+}
+.tree-slot {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  box-sizing: border-box;
 }
 .row {
   display: flex;
@@ -628,12 +639,6 @@ p {
 .folder {
   padding-left: 24px;
   color: var(--text-2);
-}
-/* A schema with thousands of tables: the browser skips layout and paint for the
-   ones scrolled out of view, so only what is on screen costs anything. */
-.tree-item {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 29px;
 }
 .table-row {
   padding: 0 8px 0 36px;
