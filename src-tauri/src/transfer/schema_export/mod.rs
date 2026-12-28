@@ -1,10 +1,10 @@
 //! A schema written to a file that builds a working copy of it on another server.
 
-pub mod output;
 pub mod choose;
 pub mod data;
 pub mod mysql;
 pub mod order;
+pub mod output;
 pub mod postgres;
 pub mod sqlite;
 pub mod tools;
@@ -14,8 +14,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
-use crate::transfer::schema_export::tools::find;
 use crate::error::AppResult;
+use crate::transfer::schema_export::tools::find;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -111,7 +111,11 @@ pub async fn info(db: &Db, schema: &str) -> AppResult<ExportInfo> {
     let (kinds, needs, not_included) = match db {
         Db::Sqlite(pool) => {
             let kinds = present(&sqlite::counts(pool).await?);
-            (kinds, sqlite::NEEDS.to_vec(), sqlite::unsupported(pool).await?)
+            (
+                kinds,
+                sqlite::NEEDS.to_vec(),
+                sqlite::unsupported(pool).await?,
+            )
         }
         Db::Postgres(pool) => (
             present(&postgres::counts(pool, schema).await?),
@@ -126,7 +130,10 @@ pub async fn info(db: &Db, schema: &str) -> AppResult<ExportInfo> {
         _ => return Err(crate::db::not_sql()),
     };
     let held = |kind| kinds.iter().any(|k: &KindCount| k.kind == kind);
-    let needs = needs.into_iter().filter(|&(a, b)| held(a) && held(b)).collect();
+    let needs = needs
+        .into_iter()
+        .filter(|&(a, b)| held(a) && held(b))
+        .collect();
     Ok(ExportInfo {
         kinds,
         needs,

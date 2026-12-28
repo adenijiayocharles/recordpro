@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { formatCount } from "@/lib/grid/format";
 import { api, errorMessage, type ColumnInfo, type CompareResult } from "@/lib/api";
 import { changeText, defaultKey, sharedColumns } from "@/lib/db/compareView";
@@ -100,6 +100,12 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
   const lcols = columnsOf(conns, left);
   const rcols = columnsOf(conns, right);
   const shared = useMemo(() => sharedColumns(lcols, rcols), [lcols, rcols]);
+  // Bumped when the choice changes, so an answer for the old one is dropped.
+  const asked = useRef(0);
+  const forget = () => {
+    asked.current++;
+    setBusy(false);
+  };
   const sameKey = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
   // Pick a sensible key whenever the tables change, and drop one that no longer fits.
@@ -110,6 +116,7 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
       const next = fit.length > 0 && fit.length === k.length ? k : defaultKey(lcols, rcols);
       return sameKey(k, next) ? k : next;
     });
+    forget();
     setResult(null);
     setError(null);
     // lcols and rcols are derived from left and right
@@ -131,15 +138,18 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
   const same = left.connId === right.connId && left.schema === right.schema && left.table === right.table;
 
   const run = async () => {
+    const mine = ++asked.current;
     setBusy(true);
     setError(null);
     try {
-      setResult(await api.compareTables({ id: left.connId, schema: left.schema, table: left.table }, { id: right.connId, schema: right.schema, table: right.table }, key, name(left, lconn), name(right, rconn)));
+      const found = await api.compareTables({ id: left.connId, schema: left.schema, table: left.table }, { id: right.connId, schema: right.schema, table: right.table }, key, name(left, lconn), name(right, rconn));
+      if (mine === asked.current) setResult(found);
     } catch (e) {
+      if (mine !== asked.current) return;
       setResult(null);
       setError(errorMessage(e));
     } finally {
-      setBusy(false);
+      if (mine === asked.current) setBusy(false);
     }
   };
 
@@ -152,7 +162,10 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
   const script = result ? (direction === "lr" ? result.left_to_right : result.right_to_left) : null;
   const scriptConn = direction === "lr" ? rconn : lconn;
   const total = result ? result.changed + result.only_left + result.only_right : 0;
-  const toggleKey = (n: string) => setKey((k) => (k.includes(n) ? k.filter((x) => x !== n) : [...k, n]));
+  const toggleKey = (n: string) => {
+    forget();
+    setKey((k) => (k.includes(n) ? k.filter((x) => x !== n) : [...k, n]));
+  };
   const cell = (v: string | null | undefined) => (v === null || v === undefined ? <span className="null">NULL</span> : v === "" ? <span className="dim">(empty)</span> : v);
 
   if (conns.length === 0) {

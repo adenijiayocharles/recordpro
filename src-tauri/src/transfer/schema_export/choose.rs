@@ -10,7 +10,9 @@ use crate::db::Db;
 use crate::error::{AppError, AppResult};
 use crate::transfer::schema_export::output::Output;
 use crate::transfer::schema_export::tools::find::{self, Tool, ToolStatus};
-use crate::transfer::schema_export::{Contents, Engine, ExportRequest, ObjectKind, mysql, postgres, tools};
+use crate::transfer::schema_export::{
+    Contents, Engine, ExportRequest, ObjectKind, mysql, postgres, tools,
+};
 
 /// What a dump tool needs to reach the data source itself.
 pub struct Access<'a> {
@@ -24,9 +26,11 @@ pub struct Access<'a> {
 /// Looking runs each candidate, so it is done off the async threads.
 async fn locate(name: &'static str, access: &Access<'_>, minimum: u32) -> AppResult<Option<Tool>> {
     let extra = access.tools_dir.map(Path::to_path_buf);
-    tokio::task::spawn_blocking(move || find::find_for(name, extra.as_deref(), &find::default_dirs(), minimum))
-        .await
-        .map_err(|e| AppError::Invalid(e.to_string()))
+    tokio::task::spawn_blocking(move || {
+        find::find_for(name, extra.as_deref(), &find::default_dirs(), minimum)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(e.to_string()))
 }
 
 struct PgTools {
@@ -44,15 +48,22 @@ async fn pg_tools(pool: &sqlx::PgPool, access: &Access<'_>) -> AppResult<Result<
         .try_get_unchecked(0)?;
     let server = version.parse::<u32>().unwrap_or_default() / 10_000;
     let dump = locate("pg_dump", access, server).await?;
-    if let ToolStatus::Unavailable { reason } = find::status("pg_dump", dump.clone(), Some(server)) {
+    if let ToolStatus::Unavailable { reason } = find::status("pg_dump", dump.clone(), Some(server))
+    {
         return Ok(Err(reason));
     }
     // The dump's own restore: another install may not read its format.
-    let Some((dump, restore)) = dump.and_then(|d| find::beside(&d, "pg_restore").map(|r| (d, r))) else {
+    let Some((dump, restore)) = dump.and_then(|d| find::beside(&d, "pg_restore").map(|r| (d, r)))
+    else {
         return Ok(Err("pg_restore was not found next to pg_dump".into()));
     };
-    Ok(tools::postgres::env(access.config, access.password, access.tunnel_port, dump.major)
-        .map(|env| PgTools { dump, restore, env }))
+    Ok(tools::postgres::env(
+        access.config,
+        access.password,
+        access.tunnel_port,
+        dump.major,
+    )
+    .map(|env| PgTools { dump, restore, env }))
 }
 
 async fn mysqldump(access: &Access<'_>, schema: &str) -> AppResult<Result<Tool, String>> {
@@ -66,8 +77,16 @@ async fn mysqldump(access: &Access<'_>, schema: &str) -> AppResult<Result<Tool, 
         kinds: Default::default(),
         engine: Engine::Tool,
     };
-    Ok(tools::mysql::args(access.config, Path::new(""), &probe, &[], &[], &tool, access.tunnel_port)
-        .map(|_| tool))
+    Ok(tools::mysql::args(
+        access.config,
+        Path::new(""),
+        &probe,
+        &[],
+        &[],
+        &tool,
+        access.tunnel_port,
+    )
+    .map(|_| tool))
 }
 
 async fn mysql_notes(pool: &sqlx::MySqlPool, schema: &str) -> AppResult<Vec<String>> {
@@ -82,7 +101,11 @@ async fn mysql_notes(pool: &sqlx::MySqlPool, schema: &str) -> AppResult<Vec<Stri
 
 /// Whether the data source's dump tool can be used, and what its script would
 /// leave out. `None` for a database that has no such tool.
-pub async fn offer(db: &Db, access: &Access<'_>, schema: &str) -> AppResult<Option<(ToolStatus, Vec<String>)>> {
+pub async fn offer(
+    db: &Db,
+    access: &Access<'_>,
+    schema: &str,
+) -> AppResult<Option<(ToolStatus, Vec<String>)>> {
     let found = match db {
         Db::Postgres(pool) => {
             let status = match pg_tools(pool, access).await? {
@@ -104,7 +127,12 @@ pub async fn offer(db: &Db, access: &Access<'_>, schema: &str) -> AppResult<Opti
 }
 
 /// Write the script with the exporter the request names. Returns which it was.
-pub async fn run(db: &Db, access: &Access<'_>, req: &ExportRequest, out: &mut Output) -> AppResult<String> {
+pub async fn run(
+    db: &Db,
+    access: &Access<'_>,
+    req: &ExportRequest,
+    out: &mut Output,
+) -> AppResult<String> {
     if req.engine == Engine::BuiltIn {
         return crate::transfer::schema_export::export(db, req, out).await;
     }
@@ -114,7 +142,8 @@ pub async fn run(db: &Db, access: &Access<'_>, req: &ExportRequest, out: &mut Ou
             let t = pg_tools(pool, access).await?.map_err(AppError::Invalid)?;
             let notes = postgres::tool_notes(pool, schema).await?;
             let definers = postgres::definers(pool, schema).await?;
-            tools::postgres::export((&t.dump, &t.restore), &t.env, req, out, &notes, &definers).await?;
+            tools::postgres::export((&t.dump, &t.restore), &t.env, req, out, &notes, &definers)
+                .await?;
             Ok(format!("pg_dump {}", t.dump.major))
         }
         Db::MySql(pool) => {
@@ -123,7 +152,9 @@ pub async fn run(db: &Db, access: &Access<'_>, req: &ExportRequest, out: &mut Ou
                     "mysqldump does not write grants. Use the built-in exporter, or untick Grants and owners.".into(),
                 ));
             }
-            let tool = mysqldump(access, schema).await?.map_err(AppError::Invalid)?;
+            let tool = mysqldump(access, schema)
+                .await?
+                .map_err(AppError::Invalid)?;
             mysql::check_client_commands(pool, req).await?;
             let (views, tables) = mysql::names(pool, schema).await?;
             let create = mysql::create_database(pool, schema).await?;
@@ -135,10 +166,22 @@ pub async fn run(db: &Db, access: &Access<'_>, req: &ExportRequest, out: &mut Ou
                 tunnel_port: access.tunnel_port,
             };
             let notes = mysql_notes(pool, schema).await?;
-            tools::mysql::export(&tool, &connection, req, (&views, &tables), &create, &notes, &routines, out).await?;
+            tools::mysql::export(
+                &tool,
+                &connection,
+                req,
+                (&views, &tables),
+                &create,
+                &notes,
+                &routines,
+                out,
+            )
+            .await?;
             Ok(format!("mysqldump {}", tool.major))
         }
-        _ => Err(AppError::Invalid("This database has no dump tool; use the built-in exporter".into())),
+        _ => Err(AppError::Invalid(
+            "This database has no dump tool; use the built-in exporter".into(),
+        )),
     }
 }
 

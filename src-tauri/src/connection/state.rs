@@ -18,14 +18,16 @@ use crate::storage::store::ConnectionStore;
 /// Everything the commands share.
 pub struct AppState {
     pub dir: PathBuf,
-    pub store: ConnectionStore,
+    pub store: Arc<ConnectionStore>,
     pub secrets: Arc<dyn SecretStore>,
     pub history: History,
+    /// The new name of a damaged history file that was replaced at startup.
+    pub history_set_aside: Option<String>,
     pub conns: Connections,
     pub exports: Exports,
 }
 
-/// The exports that are running, so one can be told to stop.
+/// The exports and table pages that are running, so one can be told to stop.
 #[derive(Default)]
 pub struct Exports(
     std::sync::Mutex<HashMap<String, Arc<AtomicBool>>>,
@@ -88,6 +90,116 @@ pub struct OpenConn {
 }
 
 impl OpenConn {
+    /// A page of a table. The filter is SQL the user typed, so on a read-only
+    /// source it runs where it cannot write.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn page(
+        &self,
+        schema: &str,
+        table: &str,
+        sort: Option<&db::Sort>,
+        offset: i64,
+        limit: i64,
+        known_total: Option<i64>,
+        filter: Option<&str>,
+    ) -> AppResult<db::Page> {
+        self.page_watched(
+            schema,
+            table,
+            sort,
+            offset,
+            limit,
+            known_total,
+            filter,
+            None,
+        )
+        .await
+    }
+
+    /// A page of a table, ended by the source's query time limit or by `stop`.
+    /// The filter is SQL the user typed, so on a read-only source it runs where
+    /// it cannot write.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn page_watched(
+        &self,
+        schema: &str,
+        table: &str,
+        sort: Option<&db::Sort>,
+        offset: i64,
+        limit: i64,
+        known_total: Option<i64>,
+        filter: Option<&str>,
+        stop: Option<&AtomicBool>,
+    ) -> AppResult<db::Page> {
+        use db::drivers::{mysql, postgres, sqlite};
+        let watch = db::watch::Watch {
+            limit: Some(Duration::from_secs(
+                self.config.advanced.query_timeout_secs.max(1),
+            )),
+            stop,
+        };
+        let mut page = match &self.db {
+            Db::Sqlite(p) => {
+                sqlite::page_watched(
+                    p,
+                    schema,
+                    table,
+                    sort,
+                    offset,
+                    limit,
+                    known_total,
+                    filter,
+                    watch,
+                )
+                .await
+            }
+            Db::Postgres(p) => {
+                postgres::page_in(
+                    p,
+                    self.config.advanced.read_only,
+                    schema,
+                    table,
+                    sort,
+                    offset,
+                    limit,
+                    known_total,
+                    filter,
+                    watch,
+                )
+                .await
+            }
+            Db::MySql(p) => {
+                mysql::page_watched(
+                    p,
+                    schema,
+                    table,
+                    sort,
+                    offset,
+                    limit,
+                    known_total,
+                    filter,
+                    watch,
+                )
+                .await
+            }
+            Db::Mongo(_) | Db::Redis(_) => Err(db::not_sql()),
+        }?;
+        db::binary::cut_to_fit(&mut page.rows, db::MAX_RESULT_BYTES);
+        Ok(page)
+    }
+
+    /// The window asks before changing a production source. This is where that
+    /// yes is required, so a change that did not ask cannot happen.
+    pub fn may_change(&self, confirmed: bool) -> AppResult<()> {
+        if self.config.advanced.production && !confirmed {
+            return Err(AppError::Invalid(
+                "This data source is marked as production, so this change needs to be confirmed. Reconnect it if you have just changed that setting.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// The local end of the SSH tunnel, when there is one.
     pub fn tunnel_port(&self) -> Option<u16> {
         self._tunnel.as_ref().map(|t| t.local_port)
@@ -245,7 +357,7 @@ struct Pinned {
     /// The server's id for the connection.
     backend: Option<i64>,
     /// The same for SQLite, which is stopped from inside the process.
-    stop: Option<Arc<AtomicBool>>,
+    stop: Option<Arc<db::Stop>>,
 }
 
 const STOP_LIMIT: Duration = Duration::from_secs(3);
@@ -326,6 +438,32 @@ impl Connections {
         self.sessions.lock().await.remove(&key);
     }
 
+    /// After something failed on a console: whether its connection is gone, and
+    /// if so forget it, so that the next run connects again. Nothing is run
+    /// again here, because what the old connection held is lost with it.
+    pub async fn drop_dead_session(&self, id: &str, console: &str) -> bool {
+        const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
+        let key = (id.to_string(), console.to_string());
+        let slot = self.sessions.lock().await.get(&key).cloned();
+        let Some(slot) = slot else {
+            return false;
+        };
+        let Some(session) = slot.get().map(|p| p.session.clone()) else {
+            return false;
+        };
+        let alive =
+            tokio::time::timeout(ANSWERS_WITHIN, async { session.lock().await.alive().await })
+                .await
+                .unwrap_or(false);
+        if !alive {
+            let mut sessions = self.sessions.lock().await;
+            if sessions.get(&key).is_some_and(|s| Arc::ptr_eq(s, &slot)) {
+                sessions.remove(&key);
+            }
+        }
+        !alive
+    }
+
     /// Stop the statement a console is running, if the server can. The session
     /// stays open. Returns whether a stop was asked for.
     pub async fn cancel(&self, id: &str, console: &str) -> AppResult<bool> {
@@ -335,7 +473,7 @@ impl Connections {
             return Ok(false);
         };
         if let Some(stop) = &pinned.stop {
-            stop.store(true, Ordering::SeqCst);
+            stop.request();
             return Ok(true);
         }
         match pinned.backend {

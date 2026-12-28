@@ -1,3 +1,4 @@
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
@@ -6,16 +7,19 @@ use sqlx::postgres::{
     PgConnectOptions, PgDatabaseError, PgErrorPosition, PgPool, PgPoolOptions, PgRow, PgSslMode,
 };
 use sqlx::{
-    AssertSqlSafe, Column, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo, ValueRef,
+    AssertSqlSafe, Column, Connection, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo,
+    ValueRef,
 };
 
-use crate::db::{
-    ColumnInfo, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
-    clamp_paging, order_clause, query_error, where_clause,
-};
 use crate::connection::config::{ConnectionConfig, SslMode};
-use crate::error::{AppError, AppResult};
 use crate::connection::tunnel::expand_home;
+use crate::db::{
+    ColumnInfo, Db, Page, QueryError, QueryResult, Schema, SchemaInfo, Sort, TableInfo, TableKind,
+    clamp_paging, order_clause, query_error,
+    watch::{Watch, watched},
+    where_clause,
+};
+use crate::error::{AppError, AppResult};
 
 fn ssl_mode(cfg: &ConnectionConfig) -> PgSslMode {
     if !cfg.ssl.enabled {
@@ -30,22 +34,31 @@ fn ssl_mode(cfg: &ConnectionConfig) -> PgSslMode {
     }
 }
 
+/// The name the server's certificate is checked against, where to dial instead
+/// when there is a tunnel, and the port.
+fn address(cfg: &ConnectionConfig, tunnel_port: Option<u16>) -> (String, Option<IpAddr>, u16) {
+    match tunnel_port {
+        Some(p) => (cfg.host.clone(), Some(Ipv4Addr::LOCALHOST.into()), p),
+        None => (cfg.host.clone(), None, cfg.port),
+    }
+}
+
 /// Connect, going through `tunnel_port` on this machine when there is a tunnel.
 pub async fn connect(
     cfg: &ConnectionConfig,
     password: Option<&str>,
     tunnel_port: Option<u16>,
 ) -> AppResult<PgPool> {
-    let (host, port) = match tunnel_port {
-        Some(p) => ("127.0.0.1".to_string(), p),
-        None => (cfg.host.clone(), cfg.port),
-    };
+    let (host, addr, port) = address(cfg, tunnel_port);
     let mut options = PgConnectOptions::new()
         .host(&host)
         .port(port)
         .username(&cfg.user)
         .application_name("RecordPro")
         .ssl_mode(ssl_mode(cfg));
+    if let Some(addr) = addr {
+        options = options.hostaddr(addr);
+    }
     if !cfg.database.is_empty() {
         options = options.database(&cfg.database);
     }
@@ -319,6 +332,37 @@ pub async fn page(
     known_total: Option<i64>,
     filter: Option<&str>,
 ) -> AppResult<Page> {
+    page_in(
+        pool,
+        false,
+        schema,
+        table,
+        sort,
+        offset,
+        limit,
+        known_total,
+        filter,
+        Watch::default(),
+    )
+    .await
+}
+
+/// A page, ended early when `watch` says so. With `read_only` it runs in a
+/// read-only transaction that is rolled back, so nothing the filter calls can
+/// write, or leave a setting behind on the pooled connection.
+#[allow(clippy::too_many_arguments)]
+pub async fn page_in(
+    pool: &PgPool,
+    read_only: bool,
+    schema: &str,
+    table: &str,
+    sort: Option<&Sort>,
+    offset: i64,
+    limit: i64,
+    known_total: Option<i64>,
+    filter: Option<&str>,
+    watch: Watch<'_>,
+) -> AppResult<Page> {
     let cols = table_columns(pool, schema, table).await?;
     let tie_break = tie_break(pool, schema, table).await?;
     let order = order_clause(&cols, sort, quote_ident, &tie_break)?;
@@ -328,24 +372,57 @@ pub async fn page(
 
     // A count of every row is the slow part of a big table, so a page turn reuses the
     // count the caller already has. Reload and every write ask for a fresh one.
-    let total: i64 = match known_total {
-        Some(t) if t >= 0 => t,
-        _ => sqlx::query(AssertSqlSafe(format!(
-            "SELECT count(*) FROM {qualified}{wher}"
-        )))
-        .fetch_one(pool)
-        .await?
-        .try_get(0)?,
+    let mut conn = pool.acquire().await?;
+    let backend: Option<i64> = if watch.is_off() {
+        None
+    } else {
+        Some(
+            sqlx::query("SELECT pg_catalog.pg_backend_pid()::bigint")
+                .fetch_one(&mut *conn)
+                .await?
+                .try_get(0)?,
+        )
     };
-    let rows = sqlx::raw_sql(AssertSqlSafe(format!(
-        "SELECT * FROM {qualified}{wher}{order} LIMIT {limit} OFFSET {offset}"
-    )))
-    .fetch_all(pool)
-    .await?;
-    Ok(Page {
-        rows: rows.iter().map(row_values).collect(),
-        total,
-    })
+    let server = Db::Postgres(pool.clone());
+    let cancel = || async {
+        if let Some(backend) = backend {
+            // If it cannot be asked, the wait for the query goes on.
+            let _ = server.cancel(backend).await;
+        }
+    };
+    let work = async {
+        let mut conn = conn
+            .begin_with(if read_only {
+                "BEGIN READ ONLY"
+            } else {
+                "BEGIN"
+            })
+            .await?;
+        let total: i64 = match known_total {
+            Some(t) if t >= 0 => t,
+            _ => sqlx::query(AssertSqlSafe(format!(
+                "SELECT count(*) FROM {qualified}{wher}"
+            )))
+            .fetch_one(&mut *conn)
+            .await?
+            .try_get(0)?,
+        };
+        let rows = sqlx::raw_sql(AssertSqlSafe(format!(
+            "SELECT * FROM {qualified}{wher}{order} LIMIT {limit} OFFSET {offset}"
+        )))
+        .fetch_all(&mut *conn)
+        .await?;
+        if read_only {
+            conn.rollback().await?;
+        } else {
+            conn.commit().await?;
+        }
+        Ok(Page {
+            rows: rows.iter().map(row_values).collect(),
+            total,
+        })
+    };
+    watched(watch, work, cancel).await
 }
 
 /// The only row a query finds, as `page` would give it.
@@ -470,7 +547,8 @@ pub async fn run_from(
                 let values = row_values(&row);
                 bytes += crate::db::row_bytes(&values);
                 // Stop at the row count, or at the byte cap (always keeping one row).
-                if rows.len() >= fetch_size || (bytes > crate::db::MAX_RESULT_BYTES && !rows.is_empty())
+                if rows.len() >= fetch_size
+                    || (bytes > crate::db::MAX_RESULT_BYTES && !rows.is_empty())
                 {
                     truncated = true;
                     break;

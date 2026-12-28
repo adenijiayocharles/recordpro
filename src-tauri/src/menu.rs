@@ -26,6 +26,9 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     // instead of the tab. This one goes through the window's normal close, so the app can still ask
     // about an open transaction first.
     let close_window = item("close-window", "Close Window", Some("CmdOrCtrl+Shift+W"))?;
+    // Not the system's own Quit, which ends the app without asking the window. This one closes the
+    // window, so the app can ask first when work would be lost.
+    let quit = item("quit", &format!("Quit {APP_NAME}"), Some("CmdOrCtrl+Q"))?;
     let sep = || PredefinedMenuItem::separator(app);
 
     let about = AboutMetadata {
@@ -52,10 +55,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     {
         file.append(&sep()?)?;
         file.append(&settings)?;
-        file.append(&PredefinedMenuItem::quit(
-            app,
-            Some(&format!("Quit {APP_NAME}")),
-        )?)?;
+        file.append(&quit)?;
     }
     let edit = Submenu::with_items(
         app,
@@ -104,7 +104,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
                 &PredefinedMenuItem::hide_others(app, None)?,
                 &PredefinedMenuItem::show_all(app, None)?,
                 &sep()?,
-                &PredefinedMenuItem::quit(app, Some(&format!("Quit {APP_NAME}")))?,
+                &quit,
             ],
         )?;
         Menu::with_items(app, &[&app_menu, &file, &edit, &view, &window])
@@ -122,6 +122,17 @@ pub fn handle<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
     if id == "close-window" {
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.close();
+        }
+    } else if id == "quit" {
+        match app.get_webview_window("main") {
+            // Brought up first, so a question the page asks can be seen.
+            Some(window) => {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+                let _ = window.close();
+            }
+            None => app.exit(0),
         }
     } else if IDS.contains(&id) {
         let _ = app.emit("menu", id);

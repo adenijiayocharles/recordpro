@@ -1,7 +1,9 @@
 //! Passwords and SSH passphrases. They go to the macOS Keychain and nowhere
 //! else: not to the connections file, not to history, not to logs.
 
-use crate::connection::config::{SecretStatus, Secrets};
+use crate::connection::config::{
+    ConnectionConfig, Driver, SecretStatus, Secrets, SshAuth, SslMode,
+};
 use crate::error::{AppError, AppResult};
 
 /// A password or passphrase held in memory. Its text is overwritten with zeros
@@ -98,6 +100,34 @@ pub fn save(store: &dyn SecretStore, id: &str, secrets: &Secrets) -> AppResult<(
     apply(store, &ssh_account(id), &secrets.ssh_secret)
 }
 
+/// `save`, then `then`. If either fails, the secrets are put back as they were,
+/// so a new password is never left beside the old server's settings.
+pub fn save_with(
+    store: &dyn SecretStore,
+    id: &str,
+    secrets: &Secrets,
+    then: impl FnOnce() -> AppResult<()>,
+) -> AppResult<()> {
+    let (password, ssh_secret) = resolve(store, id, &Secrets::default())?;
+    // Only what this save touches is put back; an empty one means it was not there.
+    let before = Secrets {
+        password: secrets
+            .password
+            .as_ref()
+            .map(|_| password.unwrap_or_default()),
+        ssh_secret: secrets
+            .ssh_secret
+            .as_ref()
+            .map(|_| ssh_secret.unwrap_or_default()),
+    };
+    let done = save(store, id, secrets).and_then(|()| then());
+    if done.is_err() {
+        // The first failure is the one to report.
+        let _ = save(store, id, &before);
+    }
+    done
+}
+
 pub fn status(store: &dyn SecretStore, id: &str) -> AppResult<SecretStatus> {
     Ok(SecretStatus {
         password: store.get(&db_account(id))?.is_some(),
@@ -108,6 +138,87 @@ pub fn status(store: &dyn SecretStore, id: &str) -> AppResult<SecretStatus> {
 pub fn remove_all(store: &dyn SecretStore, id: &str) -> AppResult<()> {
     store.delete(&db_account(id))?;
     store.delete(&ssh_account(id))
+}
+
+fn same_host(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+fn same_bastion(a: &ConnectionConfig, b: &ConnectionConfig) -> bool {
+    same_host(&a.ssh.host, &b.ssh.host) && a.ssh.port == b.ssh.port && a.ssh.user == b.ssh.user
+}
+
+/// How much a connection proves about who is at the other end, as each driver
+/// reads the mode.
+fn server_check(c: &ConnectionConfig) -> u8 {
+    // MongoDB and Redis verify fully under every mode but "require".
+    let verifies_under_prefer = matches!(c.driver, Driver::Mongodb | Driver::Redis);
+    match c.ssl.mode {
+        _ if !c.ssl.enabled => 0,
+        SslMode::Disable => 0,
+        SslMode::Require => 2,
+        _ if verifies_under_prefer => 4,
+        SslMode::Prefer => 1,
+        SslMode::VerifyCa => 3,
+        SslMode::VerifyFull => 4,
+    }
+}
+
+/// Whether the server is now checked less, or against another authority.
+fn trusts_more(saved: &ConnectionConfig, now: &ConnectionConfig) -> bool {
+    let (before, after) = (server_check(saved), server_check(now));
+    after < before || (after >= 3 && before >= 3 && saved.ssl.ca_cert != now.ssl.ca_cert)
+}
+
+/// A saved password belongs to the server and user it was saved for. Refuses
+/// to use it anywhere else, so changing the host of a data source (by hand or
+/// by pasting a URL) cannot hand the password to another server.
+pub fn check_password_stays(
+    store: &dyn SecretStore,
+    saved: Option<&ConnectionConfig>,
+    now: &ConnectionConfig,
+    typed: &Secrets,
+) -> AppResult<()> {
+    let Some(saved) = saved else { return Ok(()) };
+    if typed.password.is_some() || now.driver == Driver::Sqlite {
+        return Ok(());
+    }
+    let same = saved.driver == now.driver
+        && same_host(&saved.host, &now.host)
+        && saved.port == now.port
+        && saved.user == now.user
+        // Anyone able to pose as the server would be handed the password.
+        && !trusts_more(saved, now)
+        // Through a tunnel the host name is looked up on the SSH server.
+        && saved.ssh.enabled == now.ssh.enabled
+        && (!now.ssh.enabled || same_bastion(saved, now));
+    if same || store.get(&db_account(&saved.id))?.is_none() {
+        return Ok(());
+    }
+    Err(AppError::Invalid(
+        "The server, user or SSL settings changed, so the saved password was not used. Type the password again, or remove it.".into(),
+    ))
+}
+
+/// The same for an SSH password. A key passphrase only unlocks a file on this
+/// machine, so it is not held back.
+pub fn check_ssh_secret_stays(
+    store: &dyn SecretStore,
+    saved: Option<&ConnectionConfig>,
+    now: &ConnectionConfig,
+    typed: &Secrets,
+) -> AppResult<()> {
+    let Some(saved) = saved else { return Ok(()) };
+    if typed.ssh_secret.is_some() || !now.ssh.enabled || now.ssh.auth != SshAuth::Password {
+        return Ok(());
+    }
+    let same = saved.ssh.enabled && saved.ssh.auth == SshAuth::Password && same_bastion(saved, now);
+    if same || store.get(&ssh_account(&saved.id))?.is_none() {
+        return Ok(());
+    }
+    Err(AppError::Invalid(
+        "The SSH server or user changed, so the saved SSH password was not used. Type it again, or remove it.".into(),
+    ))
 }
 
 /// The secrets to use for a connection attempt: what the dialog just typed,

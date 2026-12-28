@@ -26,12 +26,76 @@ pub fn hex(bytes: &[u8]) -> String {
 
 pub fn cell(bytes: &[u8], limit: Option<usize>) -> Value {
     if limit.is_some_and(|l| bytes.len() > l) {
-        // Not the bytes, but enough to tell whether they are still the same.
-        let mut hasher = DefaultHasher::new();
-        bytes.hash(&mut hasher);
-        json!({ "$binary": bytes.len(), "$check": format!("{:016X}", hasher.finish()) })
+        json!({ "$binary": bytes.len(), "$check": check(bytes) })
     } else {
         json!({ "$binary": bytes.len(), "$hex": hex(bytes) })
+    }
+}
+
+/// Not the bytes, but enough to tell whether they are still the same.
+fn check(bytes: &[u8]) -> String {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    format!("{:016X}", hasher.finish())
+}
+
+/// The check a value would be cut to, whatever form it is in now.
+fn check_of(v: &Value) -> Option<String> {
+    if let Value::String(s) = v {
+        return Some(check(s.as_bytes()));
+    }
+    match parts(v)? {
+        (_, Some(hex)) => Some(check(&unhex(hex)?)),
+        (_, None) => v.get("$check")?.as_str().map(String::from),
+    }
+}
+
+fn unhex(hex: &str) -> Option<Vec<u8>> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+/// Whether a cell that was loaded without its contents still holds them.
+/// `false` for a cell that was loaded in full.
+pub fn unchanged(loaded: &Value, now: &Value) -> bool {
+    matches!(parts(loaded), Some((_, None)))
+        && loaded
+            .get("$check")
+            .and_then(Value::as_str)
+            .is_some_and(|c| check_of(now).as_deref() == Some(c))
+}
+
+/// Largest values left out, in turn, until a page fits.
+const CUTS: [usize; 4] = [1 << 20, 64 << 10, 4 << 10, 1 << 10];
+
+/// Keep what a table page sends to the window near `budget` bytes. A page within
+/// it is left as it is. Over it, the largest values are replaced by their size
+/// and a check, so the grid shows them as too large to edit or copy. Text is
+/// marked `$text`, to be told from binary.
+pub fn cut_to_fit(rows: &mut [Vec<Value>], budget: usize) {
+    let weigh = |v: &Value| crate::db::row_bytes(std::slice::from_ref(v));
+    let mut total: usize = rows.iter().map(|r| crate::db::row_bytes(r)).sum();
+    for limit in CUTS {
+        for v in rows.iter_mut().flatten() {
+            if total <= budget {
+                return;
+            }
+            let cut = match &*v {
+                Value::String(s) if s.len() > limit => {
+                    json!({ "$binary": s.len(), "$text": true, "$check": check(s.as_bytes()) })
+                }
+                other => match parts(other) {
+                    Some((length, Some(hex))) if length as usize > limit => {
+                        json!({ "$binary": length, "$check": unhex(hex).map(|b| check(&b)) })
+                    }
+                    _ => continue,
+                },
+            };
+            total = total - weigh(v) + weigh(&cut);
+            *v = cut;
+        }
     }
 }
 

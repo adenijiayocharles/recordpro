@@ -39,7 +39,10 @@ fn record(path: &Path, version: &str, place: &str) -> std::io::Result<()> {
     let at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    writeln!(options.open(path)?, "{at} RecordPro {version} crashed at {place}")
+    writeln!(
+        options.open(path)?,
+        "{at} RecordPro {version} crashed at {place}"
+    )
 }
 
 #[cfg(test)]

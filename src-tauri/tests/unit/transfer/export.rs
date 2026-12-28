@@ -29,8 +29,7 @@ fn a_visible_link_into_a_hidden_or_app_folder_is_refused() {
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(base.join(".hidden"), base.join("Documents")).unwrap();
-        std::os::unix::fs::symlink(base.join("com.recordpro.app"), base.join("Exports"))
-            .unwrap();
+        std::os::unix::fs::symlink(base.join("com.recordpro.app"), base.join("Exports")).unwrap();
         for link in ["Documents", "Exports"] {
             let p = base.join(link).join("out.csv");
             assert!(
@@ -241,9 +240,8 @@ fn sql_insert_escapes_per_dialect() {
     )
     .unwrap();
     assert!(
-        my.rows(&rows).starts_with(
-            "INSERT INTO `db`.`t` (`id`, `name`) VALUES (1, 'it''s a \\\\ test');"
-        )
+        my.rows(&rows)
+            .starts_with("INSERT INTO `db`.`t` (`id`, `name`) VALUES (1, 'it''s a \\\\ test');")
     );
     assert_eq!(pg.begin(), "", "no header line in SQL");
 }
@@ -303,4 +301,13 @@ fn writes_files_safely() {
     );
     assert!(write_file("", b"x", true).is_err());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_diagram_can_be_saved_as_svg() {
+    // The usual temporary folder is hidden, which the file check refuses.
+    let dir = tempfile::Builder::new().prefix("rp").tempdir().unwrap();
+    let path = dir.path().join("shop.svg");
+    write_file(path.to_str().unwrap(), b"<svg/>", false).unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "<svg/>");
 }

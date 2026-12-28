@@ -17,11 +17,18 @@ pub(crate) async fn pool() -> Option<PgPool> {
     c.port = var("PORT")?.parse().unwrap();
     c.user = var("USER")?;
     c.database = var("DB")?;
-    Some(crate::db::drivers::postgres::connect(&c, Some(&var("PASSWORD")?), None).await.unwrap())
+    Some(
+        crate::db::drivers::postgres::connect(&c, Some(&var("PASSWORD")?), None)
+            .await
+            .unwrap(),
+    )
 }
 
 pub(crate) async fn run(pool: &PgPool, sql: &str) {
-    sqlx::raw_sql(AssertSqlSafe(sql.to_string())).execute(pool).await.unwrap_or_else(|e| panic!("{e}\n{sql}"));
+    sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
+        .execute(pool)
+        .await
+        .unwrap_or_else(|e| panic!("{e}\n{sql}"));
 }
 
 async fn lines(pool: &PgPool, sql: &str) -> Vec<String> {
@@ -35,10 +42,24 @@ async fn lines(pool: &PgPool, sql: &str) -> Vec<String> {
 }
 
 async fn script(pool: &PgPool, schema: &str, contents: Contents, kinds: &[ObjectKind]) -> String {
-    let dir = tempfile::Builder::new().prefix("rp-export-").tempdir().unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("rp-export-")
+        .tempdir()
+        .unwrap();
     let path = dir.path().join("out.sql");
-    let mut out = Output::create(path.to_str().unwrap(), false, Default::default(), Box::new(|_| {})).unwrap();
-    let req = ExportRequest { engine: Default::default(), schema: schema.into(), contents, kinds: kinds.iter().copied().collect::<BTreeSet<_>>() };
+    let mut out = Output::create(
+        path.to_str().unwrap(),
+        false,
+        Default::default(),
+        Box::new(|_| {}),
+    )
+    .unwrap();
+    let req = ExportRequest {
+        engine: Default::default(),
+        schema: schema.into(),
+        contents,
+        kinds: kinds.iter().copied().collect::<BTreeSet<_>>(),
+    };
     export(pool, &req, &mut out).await.unwrap();
     out.finish().unwrap();
     std::fs::read_to_string(path).unwrap()
@@ -149,7 +170,11 @@ async fn live_postgres_round_trip() {
 #[tokio::test]
 async fn live_postgres_lists_what_it_leaves_out() {
     let Some(pool) = pool().await else { return };
-    run(&pool, "DROP SCHEMA IF EXISTS rp_left CASCADE; DROP SCHEMA IF EXISTS rp_other CASCADE").await;
+    run(
+        &pool,
+        "DROP SCHEMA IF EXISTS rp_left CASCADE; DROP SCHEMA IF EXISTS rp_other CASCADE",
+    )
+    .await;
     run(&pool, "CREATE SCHEMA rp_other; CREATE TABLE rp_other.far (id int PRIMARY KEY); CREATE SCHEMA rp_left; \
         CREATE TABLE rp_left.near (id int REFERENCES rp_other.far (id)); \
         CREATE AGGREGATE rp_left.total (int4) (sfunc = int4pl, stype = int4); \
@@ -157,25 +182,40 @@ async fn live_postgres_lists_what_it_leaves_out() {
         CREATE TABLE rp_left.guarded (id int); CREATE POLICY mine ON rp_left.guarded USING (true)").await;
     let found = unsupported(&pool, "rp_left").await.unwrap().join("\n");
     let script = script(&pool, "rp_left", Contents::StructureAndData, &ALL).await;
-    let header: String = script.lines().filter(|l| l.starts_with("-- Not included")).collect::<Vec<_>>().join("\n");
+    let header: String = script
+        .lines()
+        .filter(|l| l.starts_with("-- Not included"))
+        .collect::<Vec<_>>()
+        .join("\n");
     for name in ["total", "split", "guarded", "rp_other.far"] {
         assert!(found.contains(name), "{name} missing from {found}");
         assert!(header.contains(name), "{name} missing from {header}");
     }
-    run(&pool, "DROP SCHEMA rp_left CASCADE; DROP SCHEMA rp_other CASCADE").await;
+    run(
+        &pool,
+        "DROP SCHEMA rp_left CASCADE; DROP SCHEMA rp_other CASCADE",
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn live_postgres_data_only_and_grants() {
     let Some(pool) = pool().await else { return };
     run(&pool, DROP).await;
-    run(&pool, "DO $$ BEGIN CREATE ROLE rp_reader; EXCEPTION WHEN duplicate_object THEN NULL; END $$").await;
+    run(
+        &pool,
+        "DO $$ BEGIN CREATE ROLE rp_reader; EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+    )
+    .await;
     run(&pool, SETUP).await;
     run(&pool, r#"GRANT USAGE ON SCHEMA "Rp Exp" TO rp_reader; GRANT SELECT ON "Rp Exp".b_owner TO rp_reader; REVOKE ALL ON FUNCTION "Rp Exp".zdefault() FROM PUBLIC"#).await;
     let mut kinds = ALL.to_vec();
     kinds.push(ObjectKind::Grants);
     let structure = script(&pool, "Rp Exp", Contents::Structure, &kinds).await;
-    assert!(!structure.contains("INSERT INTO \"Rp Exp\".b_owner"), "{structure}");
+    assert!(
+        !structure.contains("INSERT INTO \"Rp Exp\".b_owner"),
+        "{structure}"
+    );
     let data = script(&pool, "Rp Exp", Contents::Data, &ALL).await;
     assert!(!data.contains("CREATE "), "{data}");
     const RIGHTS: &str = r#"SELECT coalesce(nspacl::text, '') FROM pg_namespace WHERE nspname = 'Rp Exp' UNION ALL SELECT coalesce(relacl::text, '') FROM pg_class WHERE oid = '"Rp Exp".b_owner'::regclass UNION ALL SELECT coalesce(proacl::text, '') FROM pg_proc WHERE oid = '"Rp Exp".zdefault()'::regprocedure"#;
@@ -185,12 +225,19 @@ async fn live_postgres_data_only_and_grants() {
     run(&pool, DROP).await;
     run(&pool, &structure).await;
     // The two keys point at each other, so no order of rows satisfies both.
-    assert!(data.contains("-- Warning: some foreign keys form a loop"), "{data}");
+    assert!(
+        data.contains("-- Warning: some foreign keys form a loop"),
+        "{data}"
+    );
     run(&pool, r#"ALTER TABLE "Rp Exp".b_owner DROP CONSTRAINT b_owner_pet_fkey; ALTER TABLE "Rp Exp"."a Pet" DROP CONSTRAINT "a Pet_owner_fkey""#).await;
     run(&pool, &data).await;
     run(&pool, r#"ALTER TABLE "Rp Exp".b_owner ADD CONSTRAINT b_owner_pet_fkey FOREIGN KEY (pet) REFERENCES "Rp Exp"."a Pet" (id); ALTER TABLE "Rp Exp"."a Pet" ADD CONSTRAINT "a Pet_owner_fkey" FOREIGN KEY (owner) REFERENCES "Rp Exp".b_owner (id)"#).await;
     // The trigger was already there, so it logged the rows as they were added.
-    run(&pool, r#"DELETE FROM "Rp Exp".log; INSERT INTO "Rp Exp".log VALUES ('added'), ('added')"#).await;
+    run(
+        &pool,
+        r#"DELETE FROM "Rp Exp".log; INSERT INTO "Rp Exp".log VALUES ('added'), ('added')"#,
+    )
+    .await;
     assert_eq!(lines(&pool, RIGHTS).await, rights, "{structure}");
     let after = snapshot(&pool).await;
     for (i, (a, b)) in after.iter().zip(&before).enumerate() {
@@ -222,13 +269,37 @@ async fn live_postgres_export_never_runs_a_row_policy() {
     run(&pool, "CREATE SCHEMA rp_rls; CREATE FUNCTION rp_rls.boom() RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN RAISE 'policy ran'; END $$; \
         CREATE TABLE rp_rls.t (a int); INSERT INTO rp_rls.t VALUES (1); ALTER TABLE rp_rls.t ENABLE ROW LEVEL SECURITY; \
         CREATE POLICY p ON rp_rls.t USING (rp_rls.boom()); GRANT USAGE ON SCHEMA rp_rls TO rp_low; GRANT SELECT ON rp_rls.t TO rp_low").await;
-    let low = PgPool::connect_with((*pool.connect_options()).clone().username("rp_low").password("low")).await.unwrap();
-    let dir = tempfile::Builder::new().prefix("rp-export-").tempdir().unwrap();
+    let low = PgPool::connect_with(
+        (*pool.connect_options())
+            .clone()
+            .username("rp_low")
+            .password("low"),
+    )
+    .await
+    .unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("rp-export-")
+        .tempdir()
+        .unwrap();
     let path = dir.path().join("out.sql");
-    let mut out = Output::create(path.to_str().unwrap(), false, Default::default(), Box::new(|_| {})).unwrap();
-    let req = ExportRequest { engine: Default::default(), schema: "rp_rls".into(), contents: Contents::Data, kinds: ALL.into_iter().collect() };
+    let mut out = Output::create(
+        path.to_str().unwrap(),
+        false,
+        Default::default(),
+        Box::new(|_| {}),
+    )
+    .unwrap();
+    let req = ExportRequest {
+        engine: Default::default(),
+        schema: "rp_rls".into(),
+        contents: Contents::Data,
+        kinds: ALL.into_iter().collect(),
+    };
     let err = export(&low, &req, &mut out).await.unwrap_err().to_string();
-    assert!(err.contains("row-level security") && !err.contains("policy ran"), "{err}");
+    assert!(
+        err.contains("row-level security") && !err.contains("policy ran"),
+        "{err}"
+    );
     low.close().await;
     run(&pool, "DROP SCHEMA rp_rls CASCADE").await;
 }
@@ -286,13 +357,17 @@ async fn live_postgres_a_definer_function_does_not_borrow_rights_without_grants(
     let Some(pool) = pool().await else { return };
     run(&pool, "DROP SCHEMA IF EXISTS rp_def CASCADE").await;
     run(&pool, "CREATE SCHEMA rp_def; CREATE FUNCTION rp_def.f(a int) RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT a'").await;
-    const DEFINER: &str = "SELECT prosecdef::text FROM pg_proc WHERE oid = 'rp_def.f(int)'::regprocedure";
+    const DEFINER: &str =
+        "SELECT prosecdef::text FROM pg_proc WHERE oid = 'rp_def.f(int)'::regprocedure";
     let left = unsupported(&pool, "rp_def").await.unwrap();
     assert!(left.iter().any(|l| l.contains("rp_def.f")), "{left:?}");
     let mut granted = ALL.to_vec();
     granted.push(ObjectKind::Grants);
     let with = script(&pool, "rp_def", Contents::Structure, &granted).await;
-    let without: Vec<ObjectKind> = ALL.into_iter().filter(|k| *k != ObjectKind::Grants).collect();
+    let without: Vec<ObjectKind> = ALL
+        .into_iter()
+        .filter(|k| *k != ObjectKind::Grants)
+        .collect();
     let script = script(&pool, "rp_def", Contents::Structure, &without).await;
     for (script, expected) in [(script, "false"), (with, "true")] {
         run(&pool, "DROP SCHEMA rp_def CASCADE").await;
@@ -319,7 +394,11 @@ async fn live_postgres_asking_about_a_schema_runs_nothing_planted() {
         definers(&pool, "rp_plant").await
     }
     .await;
-    run(&pool, "DROP FUNCTION public.format(text, name, name); DROP SCHEMA rp_plant CASCADE").await;
+    run(
+        &pool,
+        "DROP FUNCTION public.format(text, name, name); DROP SCHEMA rp_plant CASCADE",
+    )
+    .await;
     assert_eq!(asked.unwrap(), ["rp_plant.f()"]);
 }
 
@@ -339,20 +418,31 @@ async fn live_postgres_keeps_virtual_columns_and_identity_options() {
     let script = script(&pool, "rp_cols", Contents::StructureAndData, &ALL).await;
     run(&pool, "DROP SCHEMA rp_cols CASCADE").await;
     run(&pool, &script).await;
-    assert_eq!((lines(&pool, SHAPE).await, lines(&pool, ROWS).await), before, "{script}");
+    assert_eq!(
+        (lines(&pool, SHAPE).await, lines(&pool, ROWS).await),
+        before,
+        "{script}"
+    );
     run(&pool, "DROP SCHEMA rp_cols CASCADE").await;
 }
 
 #[tokio::test]
 async fn live_postgres_names_the_extensions_a_schema_needs() {
     let Some(pool) = pool().await else { return };
-    run(&pool, "DROP SCHEMA IF EXISTS rp_ext CASCADE; DROP EXTENSION IF EXISTS citext CASCADE").await;
+    run(
+        &pool,
+        "DROP SCHEMA IF EXISTS rp_ext CASCADE; DROP EXTENSION IF EXISTS citext CASCADE",
+    )
+    .await;
     run(&pool, "CREATE SCHEMA rp_ext; CREATE EXTENSION citext SCHEMA rp_ext; CREATE TABLE rp_ext.u (e rp_ext.citext)").await;
     let listed = unsupported(&pool, "rp_ext").await.unwrap();
     let for_tool = tool_notes(&pool, "rp_ext").await.unwrap();
     run(&pool, "DROP SCHEMA rp_ext CASCADE").await;
     for notes in [listed, for_tool] {
-        assert!(notes.iter().any(|n| n.contains("extension citext")), "{notes:?}");
+        assert!(
+            notes.iter().any(|n| n.contains("extension citext")),
+            "{notes:?}"
+        );
         assert!(!notes.iter().any(|n| n.contains("aggregate")), "{notes:?}");
     }
 }
@@ -360,12 +450,29 @@ async fn live_postgres_names_the_extensions_a_schema_needs() {
 #[tokio::test]
 async fn live_postgres_a_tool_script_names_the_schema_its_keys_need() {
     let Some(pool) = pool().await else { return };
-    run(&pool, "DROP SCHEMA IF EXISTS rp_key CASCADE; DROP SCHEMA IF EXISTS rp_keyed CASCADE").await;
-    run(&pool, "CREATE SCHEMA rp_key; CREATE TABLE rp_key.p (id int PRIMARY KEY); CREATE SCHEMA rp_keyed; \
-        CREATE TABLE rp_keyed.t (p int CONSTRAINT t_p_fkey REFERENCES rp_key.p)").await;
+    run(
+        &pool,
+        "DROP SCHEMA IF EXISTS rp_key CASCADE; DROP SCHEMA IF EXISTS rp_keyed CASCADE",
+    )
+    .await;
+    run(
+        &pool,
+        "CREATE SCHEMA rp_key; CREATE TABLE rp_key.p (id int PRIMARY KEY); CREATE SCHEMA rp_keyed; \
+        CREATE TABLE rp_keyed.t (p int CONSTRAINT t_p_fkey REFERENCES rp_key.p)",
+    )
+    .await;
     let notes = tool_notes(&pool, "rp_keyed").await.unwrap();
-    run(&pool, "DROP SCHEMA rp_keyed CASCADE; DROP SCHEMA rp_key CASCADE").await;
-    assert!(notes.iter().any(|n| n.contains("t_p_fkey") && n.contains("rp_key")), "{notes:?}");
+    run(
+        &pool,
+        "DROP SCHEMA rp_keyed CASCADE; DROP SCHEMA rp_key CASCADE",
+    )
+    .await;
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("t_p_fkey") && n.contains("rp_key")),
+        "{notes:?}"
+    );
 }
 
 /// The table DDL view reads on the app's own connection, along its search path.
@@ -393,7 +500,11 @@ async fn live_postgres_keeps_comments_and_column_grants() {
     let Some(pool) = pool().await else { return };
     const RESET: &str = "DROP SCHEMA IF EXISTS rp_said CASCADE";
     run(&pool, RESET).await;
-    run(&pool, "DO $$ BEGIN CREATE ROLE rp_reader; EXCEPTION WHEN duplicate_object THEN NULL; END $$").await;
+    run(
+        &pool,
+        "DO $$ BEGIN CREATE ROLE rp_reader; EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+    )
+    .await;
     run(&pool, "CREATE SCHEMA rp_said; COMMENT ON SCHEMA rp_said IS 'the schema'; \
         CREATE TABLE rp_said.p (id int PRIMARY KEY); \
         CREATE TABLE rp_said.t (a int CONSTRAINT positive CHECK (a > 0), p int CONSTRAINT to_p REFERENCES rp_said.p); \
@@ -405,7 +516,8 @@ async fn live_postgres_keeps_comments_and_column_grants() {
         CREATE TRIGGER tr BEFORE INSERT ON rp_said.t FOR EACH ROW EXECUTE FUNCTION rp_said.f(); \
         COMMENT ON TRIGGER tr ON rp_said.t IS 'the trigger'; \
         GRANT SELECT (a), UPDATE (p) ON rp_said.t TO rp_reader").await;
-    const SAID: &str = "SELECT d.description FROM pg_description d WHERE d.description LIKE 'the %' ORDER BY 1";
+    const SAID: &str =
+        "SELECT d.description FROM pg_description d WHERE d.description LIKE 'the %' ORDER BY 1";
     const COLUMNS: &str = "SELECT attname || ' ' || attacl::text FROM pg_attribute WHERE attrelid = 'rp_said.t'::regclass AND attacl IS NOT NULL ORDER BY 1";
     let before = (lines(&pool, SAID).await, lines(&pool, COLUMNS).await);
     let mut kinds = ALL.to_vec();

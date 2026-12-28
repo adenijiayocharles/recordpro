@@ -94,13 +94,20 @@ async fn plan_import(
     }
     let parsed = read_csv(path.to_string(), delimiter.map(str::to_string)).await?;
     let existing = conn.db.table_detail(schema, table).await?;
-    let (mut edits, problems) = import::to_inserts(&parsed, mappings, options);
-    let rows = parsed.rows.len();
-    if let Some(n) = only {
-        edits.truncate(n);
-    }
-    let planned = edit::plan_edits(conn.config.driver, schema, table, &existing, &edits)?;
-    Ok((rows, planned, problems))
+    let driver = conn.config.driver;
+    let (schema, table) = (schema.to_string(), table.to_string());
+    let (mappings, options) = (mappings.to_vec(), options.clone());
+    // Converting and planning tens of thousands of rows is a lot of CPU.
+    blocking(move || {
+        let (mut edits, problems) = import::to_inserts(&parsed, &mappings, &options);
+        let rows = parsed.rows.len();
+        if let Some(n) = only {
+            edits.truncate(n);
+        }
+        let planned = edit::plan_edits(driver, &schema, &table, &existing, &edits)?;
+        Ok((rows, planned, problems))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -146,9 +153,11 @@ pub async fn import_apply(
     mappings: Vec<ColumnMapping>,
     options: ImportOptions,
     one_transaction: bool,
+    confirmed: bool,
     state: State<'_, AppState>,
 ) -> AppResult<ApplyReport> {
     let conn = state.conns.get(&id).await?;
+    conn.may_change(confirmed)?;
     if conn.config.advanced.read_only {
         return Err(AppError::Invalid("This data source is read-only".into()));
     }

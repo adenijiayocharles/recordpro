@@ -18,10 +18,10 @@ use redis::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::db::{ColumnInfo, Schema, SchemaInfo, TableInfo, TableKind};
 use crate::connection::config::{ConnectionConfig, SslMode};
-use crate::error::{AppError, AppResult};
 use crate::connection::tunnel::expand_home;
+use crate::db::{ColumnInfo, Schema, SchemaInfo, TableInfo, TableKind};
+use crate::error::{AppError, AppResult};
 
 /// Keys sampled per database to build the prefix groups in the explorer.
 const GROUP_SAMPLE: usize = 5_000;
@@ -52,6 +52,15 @@ pub struct Redis {
 
 fn failed(e: redis::RedisError) -> AppError {
     AppError::Invalid(format!("Redis: {e}"))
+}
+
+/// What a database shows when its keys could not be listed. A login that may
+/// not run SCAN still connects, with nothing listed; anything else is told.
+fn listing_failure(e: AppError) -> AppResult<Vec<TableInfo>> {
+    if e.to_string().contains("NOPERM") {
+        return Ok(Vec::new());
+    }
+    Err(e)
 }
 
 /// The logical database a data source starts on: the Database field, or 0.
@@ -242,11 +251,26 @@ impl Redis {
         if !(0..=MAX_DB).contains(&db) {
             return Err(AppError::Invalid("No such Redis database".into()));
         }
+        // A connection the server has dropped stays dropped, so a cached one is
+        // tried first and replaced if it is gone. Nothing the user asked for is
+        // sent twice: only this PING can be repeated.
+        let cached = self.conns.lock().await.get(&db).cloned();
+        let dead = match cached {
+            Some(mut c) => redis::cmd("PING")
+                .query_async::<redis::Value>(&mut c)
+                .await
+                .is_err_and(|e| e.is_unrecoverable_error()),
+            None => false,
+        };
         let mut map = self.conns.lock().await;
         if self.closed.load(Ordering::SeqCst) {
-            return Err(AppError::Invalid("This data source is disconnected.".into()));
+            return Err(AppError::Invalid(
+                "This data source is disconnected.".into(),
+            ));
         }
-        if let Some(c) = map.get(&db) {
+        if let Some(c) = map.get(&db)
+            && !dead
+        {
             return Ok(c.clone());
         }
         let config = AsyncConnectionConfig::new()
@@ -327,7 +351,10 @@ impl Redis {
         for (db, size) in sizes {
             let mut tables = Vec::new();
             if size > 0 {
-                tables = self.groups(db).await.unwrap_or_default();
+                tables = match self.groups(db).await {
+                    Ok(tables) => tables,
+                    Err(e) => listing_failure(e)?,
+                };
             }
             schemas.push(SchemaInfo {
                 name: format!("db{db}"),
@@ -772,7 +799,9 @@ impl Redis {
         // back would add a second entry and leave the first.
         match edit {
             RedisEdit::HashSet { field, value } if field.contains(UNREADABLE) => {
-                let exists: bool = self.run(db, redis::cmd("HEXISTS").arg(key).arg(field)).await?;
+                let exists: bool = self
+                    .run(db, redis::cmd("HEXISTS").arg(key).arg(field))
+                    .await?;
                 if !exists {
                     return Err(not_text("field name"));
                 }
@@ -782,7 +811,9 @@ impl Redis {
                 self.keeps_bytes(db, key, field, value).await?;
             }
             RedisEdit::ZAdd { member, .. } if member.contains(UNREADABLE) => {
-                let score: Option<f64> = self.run(db, redis::cmd("ZSCORE").arg(key).arg(member)).await?;
+                let score: Option<f64> = self
+                    .run(db, redis::cmd("ZSCORE").arg(key).arg(member))
+                    .await?;
                 if score.is_none() {
                     return Err(not_text("member"));
                 }

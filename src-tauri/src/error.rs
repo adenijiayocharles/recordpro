@@ -19,7 +19,12 @@ pub enum AppError {
     Secret(String),
     #[error("SSH tunnel: {0}")]
     Tunnel(String),
+    /// A console's connection is gone, and what it held with it.
+    #[error("{0} {SESSION_LOST}")]
+    SessionLost(String),
 }
+
+pub const SESSION_LOST: &str = "The connection to the server was lost. This console connects again on its next run. Any open transaction, temporary tables and settings made in it are gone.";
 
 impl AppError {
     /// The kind, for the window to act on without reading the message.
@@ -33,6 +38,7 @@ impl AppError {
             Self::Io(_) => "io",
             Self::Secret(_) => "secret",
             Self::Tunnel(_) => "tunnel",
+            Self::SessionLost(_) => "session_lost",
         }
     }
 }

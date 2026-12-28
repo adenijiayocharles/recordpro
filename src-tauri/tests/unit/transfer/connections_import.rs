@@ -44,18 +44,30 @@ fn a_user_and_password_inside_a_url_are_never_kept() {
 #[test]
 fn sqlite_urls_give_a_file_with_the_macros_filled_in() {
     let t = |url: &str| jdbc(url, Some("/work/proj")).unwrap();
-    assert_eq!(t("jdbc:sqlite:/data/dev.db").file.as_deref(), Some("/data/dev.db"));
+    assert_eq!(
+        t("jdbc:sqlite:/data/dev.db").file.as_deref(),
+        Some("/data/dev.db")
+    );
     assert_eq!(
         t("jdbc:sqlite:$PROJECT_DIR$/app.db").file.as_deref(),
         Some("/work/proj/app.db")
     );
-    assert_eq!(t("jdbc:sqlite:relative.db").file.as_deref(), Some("/work/proj/relative.db"));
+    assert_eq!(
+        t("jdbc:sqlite:relative.db").file.as_deref(),
+        Some("/work/proj/relative.db")
+    );
     assert_eq!(t("jdbc:sqlite:/data/dev.db").driver, Driver::Sqlite);
 }
 
 #[test]
 fn urls_for_other_databases_and_nonsense_are_not_understood() {
-    for url in ["jdbc:oracle:thin:@h:1521:x", "jdbc:sqlserver://h", "", "not a url", "jdbc:"] {
+    for url in [
+        "jdbc:oracle:thin:@h:1521:x",
+        "jdbc:sqlserver://h",
+        "",
+        "not a url",
+        "jdbc:",
+    ] {
         assert!(jdbc(url, None).is_none(), "{url}");
     }
 }
@@ -106,8 +118,20 @@ fn datagrip_sources_are_read_with_their_users_from_the_local_file() {
     assert_eq!(p.items.len(), 3);
     let pg = find(&p.items, "prod-postgres");
     assert_eq!(
-        (pg.driver, pg.host.as_str(), pg.port, pg.database.as_str(), pg.user.as_str()),
-        (Driver::Postgres, "analytics.prod.internal", 5432, "analytics", "analyst")
+        (
+            pg.driver,
+            pg.host.as_str(),
+            pg.port,
+            pg.database.as_str(),
+            pg.user.as_str()
+        ),
+        (
+            Driver::Postgres,
+            "analytics.prod.internal",
+            5432,
+            "analytics",
+            "analyst"
+        )
     );
     assert_eq!(find(&p.items, "shop-mysql").user, "shop_app");
     let lite = find(&p.items, "local-sqlite");
@@ -169,11 +193,20 @@ fn dbeaver_connections_are_read() {
     assert_eq!(p.items.len(), 4);
     let pg = find(&p.items, "analytics");
     assert_eq!(
-        (pg.driver, pg.host.as_str(), pg.port, pg.database.as_str(), pg.user.as_str()),
+        (
+            pg.driver,
+            pg.host.as_str(),
+            pg.port,
+            pg.database.as_str(),
+            pg.user.as_str()
+        ),
         (Driver::Postgres, "db.example.com", 5432, "analytics", "")
     );
     assert_eq!(find(&p.items, "shop").user, "root");
-    assert_eq!(find(&p.items, "notes").file.as_deref(), Some("/Users/me/notes.db"));
+    assert_eq!(
+        find(&p.items, "notes").file.as_deref(),
+        Some("/Users/me/notes.db")
+    );
     let mongo = find(&p.items, "events");
     assert_eq!((mongo.driver, mongo.port), (Driver::Mongodb, 27017));
 }
@@ -222,16 +255,30 @@ fn tableplus_connections_are_read_with_ports_as_text_or_numbers() {
     assert_eq!(p.skipped, 1);
     let pg = find(&p.items, "staging");
     assert_eq!(
-        (pg.driver, pg.host.as_str(), pg.port, pg.database.as_str(), pg.user.as_str()),
+        (
+            pg.driver,
+            pg.host.as_str(),
+            pg.port,
+            pg.database.as_str(),
+            pg.user.as_str()
+        ),
         (Driver::Postgres, "staging.internal", 5432, "app", "deploy")
     );
     assert_eq!(find(&p.items, "cache").port, 6379);
-    assert_eq!(find(&p.items, "notes").file.as_deref(), Some("/Users/me/notes.sqlite"));
+    assert_eq!(
+        find(&p.items, "notes").file.as_deref(),
+        Some("/Users/me/notes.sqlite")
+    );
 }
 
 #[test]
 fn tableplus_rejects_bytes_that_are_not_a_plist() {
-    for bad in [&b""[..], b"hello", b"{\"a\":1}", b"<plist><dict></dict></plist>"] {
+    for bad in [
+        &b""[..],
+        b"hello",
+        b"{\"a\":1}",
+        b"<plist><dict></dict></plist>",
+    ] {
         assert!(tableplus(bad).is_err(), "{bad:?}");
     }
 }
@@ -248,7 +295,13 @@ fn pgadmin_servers_json_is_read() {
     assert_eq!((p.items.len(), p.skipped), (1, 1));
     let s = find(&p.items, "Local");
     assert_eq!(
-        (s.driver, s.host.as_str(), s.port, s.database.as_str(), s.user.as_str()),
+        (
+            s.driver,
+            s.host.as_str(),
+            s.port,
+            s.database.as_str(),
+            s.user.as_str()
+        ),
         (Driver::Postgres, "localhost", 5432, "postgres", "postgres")
     );
     assert!(pgadmin_json("{}").is_err() && pgadmin_json("nope").is_err());
@@ -277,7 +330,10 @@ async fn temp_db(sql: &[&str]) -> (tempfile::TempDir, std::path::PathBuf) {
         .await
         .unwrap();
     for s in sql {
-        sqlx::query(sqlx::AssertSqlSafe(s.to_string())).execute(&mut c).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(s.to_string()))
+            .execute(&mut c)
+            .await
+            .unwrap();
     }
     c.close().await.unwrap();
     (dir, path)
@@ -295,7 +351,10 @@ async fn pgadmin_database_is_read_without_being_changed() {
     let p = pgadmin_db(&path).await.unwrap();
     assert_eq!((p.items.len(), p.skipped), (1, 1));
     assert_eq!(find(&p.items, "Local").user, "postgres");
-    assert!(!format!("{p:?}").contains("ENCRYPTED"), "the password column is never read");
+    assert!(
+        !format!("{p:?}").contains("ENCRYPTED"),
+        "the password column is never read"
+    );
     assert_eq!(std::fs::read(&path).unwrap(), before, "read-only");
 }
 
@@ -400,8 +459,22 @@ fn a_candidate_becomes_a_source_with_no_secret_and_default_settings() {
     let cfg = to_config(&c, "new-id".into());
     assert_eq!(cfg.id, "new-id");
     assert_eq!(
-        (cfg.name.as_str(), cfg.driver, cfg.host.as_str(), cfg.port, cfg.database.as_str(), cfg.user.as_str()),
-        ("x", Driver::Postgres, "db.example.com", 5432, "analytics", "analyst")
+        (
+            cfg.name.as_str(),
+            cfg.driver,
+            cfg.host.as_str(),
+            cfg.port,
+            cfg.database.as_str(),
+            cfg.user.as_str()
+        ),
+        (
+            "x",
+            Driver::Postgres,
+            "db.example.com",
+            5432,
+            "analytics",
+            "analyst"
+        )
     );
     assert!(cfg.file.is_none() && !cfg.ssh.enabled);
     assert!(cfg.validate().is_ok());
@@ -449,12 +522,23 @@ fn files_are_found_in_the_usual_places_and_missing_ones_are_ignored() {
         ),
     );
     let beekeeper = touch("Library/Application Support/beekeeper-studio/app.db", "x");
-    let dbeaver = touch("Library/DBeaverData/workspace6/General/.dbeaver/data-sources.json", "{}");
+    let dbeaver = touch(
+        "Library/DBeaverData/workspace6/General/.dbeaver/data-sources.json",
+        "{}",
+    );
     let found = well_known(h);
     let of = |tool: Tool| -> Vec<&std::path::PathBuf> {
-        found.iter().filter(|(t, _)| *t == tool).map(|(_, p)| p).collect()
+        found
+            .iter()
+            .filter(|(t, _)| *t == tool)
+            .map(|(_, p)| p)
+            .collect()
     };
-    assert_eq!(of(Tool::DataGrip), [&ds], "the same project listed twice is read once");
+    assert_eq!(
+        of(Tool::DataGrip),
+        [&ds],
+        "the same project listed twice is read once"
+    );
     assert_eq!(of(Tool::Beekeeper), [&beekeeper]);
     assert_eq!(of(Tool::DBeaver), [&dbeaver]);
     assert!(of(Tool::TablePlus).is_empty() && of(Tool::PgAdmin).is_empty());
@@ -463,13 +547,22 @@ fn files_are_found_in_the_usual_places_and_missing_ones_are_ignored() {
 #[test]
 fn a_file_is_recognised_by_its_name_and_its_start() {
     let t = |name: &str, head: &[u8]| detect(std::path::Path::new(name), head);
-    assert_eq!(t("/p/.idea/dataSources.xml", b"<?xml"), Some(Format::DataGrip));
+    assert_eq!(
+        t("/p/.idea/dataSources.xml", b"<?xml"),
+        Some(Format::DataGrip)
+    );
     assert_eq!(t("/x/data-sources.json", b"{"), Some(Format::DBeaver));
     assert_eq!(t("/x/data-sources-2.json", b"{"), Some(Format::DBeaver));
     assert_eq!(t("/x/Connections.plist", b"<?xml"), Some(Format::TablePlus));
     assert_eq!(t("/x/servers.json", b"{"), Some(Format::PgAdminJson));
-    assert_eq!(t("/x/pgadmin4.db", b"SQLite format 3\0"), Some(Format::PgAdminDb));
-    assert_eq!(t("/x/app.db", b"SQLite format 3\0"), Some(Format::BeekeeperDb));
+    assert_eq!(
+        t("/x/pgadmin4.db", b"SQLite format 3\0"),
+        Some(Format::PgAdminDb)
+    );
+    assert_eq!(
+        t("/x/app.db", b"SQLite format 3\0"),
+        Some(Format::BeekeeperDb)
+    );
     assert_eq!(t("/x/connections.json", b"{"), Some(Format::BeekeeperJson));
     assert_eq!(t("/x/notes.txt", b"hello"), None);
     assert_eq!(t("/x/app.db", b"not sqlite"), None);

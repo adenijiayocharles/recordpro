@@ -9,6 +9,16 @@ async fn mongo(state: &State<'_, AppState>, id: &str) -> AppResult<Mongo> {
     }
 }
 
+/// The same, for a change: a production source needs a yes first.
+async fn mongo_to_write(
+    state: &State<'_, AppState>,
+    id: &str,
+    confirmed: bool,
+) -> AppResult<Mongo> {
+    state.conns.get(id).await?.may_change(confirmed)?;
+    mongo(state, id).await
+}
+
 /// One page of documents from a MongoDB collection.
 #[tauri::command]
 pub async fn mongo_find(
@@ -26,9 +36,10 @@ pub async fn mongo_insert(
     database: String,
     collection: String,
     document: String,
+    confirmed: bool,
     state: State<'_, AppState>,
 ) -> AppResult<serde_json::Value> {
-    mongo(&state, &id)
+    mongo_to_write(&state, &id, confirmed)
         .await?
         .insert(&database, &collection, &document)
         .await
@@ -42,9 +53,10 @@ pub async fn mongo_replace(
     collection: String,
     document_id: String,
     document: String,
+    confirmed: bool,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    mongo(&state, &id)
+    mongo_to_write(&state, &id, confirmed)
         .await?
         .replace(&database, &collection, &document_id, &document)
         .await
@@ -56,9 +68,10 @@ pub async fn mongo_delete(
     database: String,
     collection: String,
     document_id: String,
+    confirmed: bool,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    mongo(&state, &id)
+    mongo_to_write(&state, &id, confirmed)
         .await?
         .delete(&database, &collection, &document_id)
         .await
@@ -81,9 +94,13 @@ pub async fn mongo_indexes(
 pub async fn mongo_create_index(
     id: String,
     request: IndexRequest,
+    confirmed: bool,
     state: State<'_, AppState>,
 ) -> AppResult<String> {
-    mongo(&state, &id).await?.create_index(&request).await
+    mongo_to_write(&state, &id, confirmed)
+        .await?
+        .create_index(&request)
+        .await
 }
 
 #[tauri::command]
@@ -92,9 +109,10 @@ pub async fn mongo_drop_index(
     database: String,
     collection: String,
     name: String,
+    confirmed: bool,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    mongo(&state, &id)
+    mongo_to_write(&state, &id, confirmed)
         .await?
         .drop_index(&database, &collection, &name)
         .await

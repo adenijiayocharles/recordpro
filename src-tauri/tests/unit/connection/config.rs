@@ -142,8 +142,7 @@ fn config_survives_a_json_round_trip() {
         ca_cert: Some("/c.pem".into()),
         ..Default::default()
     };
-    let back: ConnectionConfig =
-        serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+    let back: ConnectionConfig = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
     assert_eq!(back, c);
     assert!(serde_json::to_string(&c).unwrap().contains("\"verify-ca\""));
 }

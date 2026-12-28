@@ -248,3 +248,20 @@ fn a_line_break_in_the_label_cannot_escape_the_comment() {
     assert_eq!(s.text.lines().count(), 1);
     assert!(s.text.starts_with("-- a DROP TABLE t;"));
 }
+
+#[test]
+fn very_large_differences_are_shortened_for_the_window() {
+    let row = |v: String| DiffRow {
+        kind: DiffKind::OnlyLeft,
+        key: vec![Some(Datum::Text("1".into()))],
+        left: Some(vec![Some(Datum::Text("1".into())), Some(Datum::Text(v))]),
+        right: None,
+        differs: vec![],
+    };
+    let mut small = vec![row("x".repeat(100))];
+    cut_for_window(&mut small, 1_000);
+    assert_eq!(small, vec![row("x".repeat(100))]);
+    let mut large = vec![row("x".repeat(5_000))];
+    cut_for_window(&mut large, 1_000);
+    assert_eq!(large, vec![row("<5000 bytes, too large to show>".into())]);
+}

@@ -1,3 +1,4 @@
+mod cleanup;
 mod commands;
 mod connection;
 mod db;
@@ -37,13 +38,16 @@ pub fn run() {
                 dir.join("crash.log"),
                 app.package_info().version.to_string(),
             );
-            let history = tauri::async_runtime::block_on(storage::history::History::open(
-                &dir.join("history.sqlite"),
-            ))?;
+            let (history, history_set_aside) = tauri::async_runtime::block_on(
+                storage::history::History::open_or_replace(&dir.join("history.sqlite")),
+            )?;
             app.manage(connection::state::AppState {
-                store: storage::store::ConnectionStore::new(dir.join("connections.json")),
+                store: Arc::new(storage::store::ConnectionStore::new(
+                    dir.join("connections.json"),
+                )),
                 secrets: Arc::new(storage::secrets::Keychain),
                 history,
+                history_set_aside,
                 conns: connection::state::Connections::default(),
                 exports: Default::default(),
                 dir,
@@ -66,6 +70,7 @@ pub fn run() {
             commands::connections::disconnect,
             commands::connections::get_schema,
             commands::connections::table_page,
+            commands::connections::cancel_page,
             commands::schema::table_detail,
             commands::schema::list_column_types,
             commands::schema::table_ddl,
@@ -119,12 +124,19 @@ pub fn run() {
             commands::query::check_sql,
             commands::query::cancel_query,
             commands::query::history_list,
+            commands::query::history_set_aside,
             commands::query::history_clear,
             commands::query::history_keep,
             commands::query::console_txn,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_, event| {
+            // The process ends right after this, without dropping anything.
+            if let tauri::RunEvent::Exit = event {
+                cleanup::LEFT.run();
+            }
+        });
 }
 
 #[cfg(test)]

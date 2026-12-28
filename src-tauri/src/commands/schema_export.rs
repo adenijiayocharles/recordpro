@@ -35,7 +35,11 @@ pub async fn schema_export_info(
 }
 
 /// The saved password, for a tool that connects by itself.
-async fn password(state: &AppState, id: &str, conn: &OpenConn) -> AppResult<Option<secrets::Secret>> {
+async fn password(
+    state: &AppState,
+    id: &str,
+    conn: &OpenConn,
+) -> AppResult<Option<secrets::Secret>> {
     if !matches!(conn.config.driver, Driver::Postgres | Driver::Mysql) {
         return Ok(None);
     }
@@ -84,9 +88,14 @@ pub async fn schema_export(
     let cancel = Arc::new(AtomicBool::new(false));
     let _running = state.exports.start(job, cancel.clone());
     // A closed dialog is not a reason to stop writing, so a failed send is ignored.
-    let mut out = Output::create(&path, overwrite, cancel, Box::new(move |p| {
-        let _ = on_progress.send(p);
-    }))?;
+    let mut out = Output::create(
+        &path,
+        overwrite,
+        cancel,
+        Box::new(move |p| {
+            let _ = on_progress.send(p);
+        }),
+    )?;
     let password = password(&state, &id, &conn).await?;
     let access = access(&conn, secrets::exposed(&password), &tools_dir);
     let exporter = choose::run(&conn.db, &access, &request, &mut out).await?;

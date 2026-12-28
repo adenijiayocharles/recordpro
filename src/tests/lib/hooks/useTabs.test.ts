@@ -36,7 +36,7 @@ describe("useTabs", () => {
     act(() => result.current.setTxn("console:1", true));
     act(() => result.current.closeTabs(["console:1"]));
     expect(result.current.tabs).toHaveLength(1);
-    expect(result.current.pendingClose).toEqual({ keys: ["console:1"], keep: undefined });
+    expect(result.current.pendingClose).toMatchObject({ txn: true, edits: false });
     act(() => result.current.cancelClose());
     expect(result.current.tabs).toHaveLength(1);
     act(() => result.current.closeTabs(["console:1"]));
@@ -73,5 +73,29 @@ describe("useTabs", () => {
     expect(result.current.tabs).toHaveLength(1);
     const seq = (t: unknown) => (t as { columnRequest: { seq: number } }).columnRequest.seq;
     expect(seq(result.current.activeTab)).toBeGreaterThan(seq(first));
+  });
+  it("asks before closing a tab with unapplied edits", () => {
+    const { result } = renderHook(() => useTabs(() => undefined));
+    act(() => result.current.openTable(conn, "main", "users"));
+    act(() => result.current.setUnsaved("c1/main/users", true));
+    act(() => result.current.closeTabs(["c1/main/users"]));
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.pendingClose).toMatchObject({ txn: false, edits: true });
+    act(() => result.current.confirmClose());
+    expect(result.current.tabs).toHaveLength(0);
+    expect(result.current.hasUnsaved()).toBe(false);
+  });
+  it("asks before a source with work to lose is disconnected, and answers either way", async () => {
+    const { result } = renderHook(() => useTabs(() => undefined));
+    act(() => result.current.openConsole(conn, "", false));
+    await expect(result.current.confirmLosing("c1")).resolves.toBe(true);
+    act(() => result.current.setTxn("console:1", true));
+    let answer!: Promise<boolean>;
+    act(() => void (answer = result.current.confirmLosing("c1")));
+    act(() => result.current.cancelClose());
+    await expect(answer).resolves.toBe(false);
+    act(() => void (answer = result.current.confirmLosing("c1")));
+    act(() => result.current.confirmClose());
+    await expect(answer).resolves.toBe(true);
   });
 });

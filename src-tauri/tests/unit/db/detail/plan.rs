@@ -46,10 +46,9 @@ fn postgres_json_becomes_a_tree_with_self_times() {
 
 #[test]
 fn a_plain_postgres_plan_has_no_timings() {
-    let p = parse_postgres(
-        r#"[{"Plan":{"Node Type":"Seq Scan","Relation Name":"t","Plan Rows":5}}]"#,
-    )
-    .unwrap();
+    let p =
+        parse_postgres(r#"[{"Plan":{"Node Type":"Seq Scan","Relation Name":"t","Plan Rows":5}}]"#)
+            .unwrap();
     assert!(!p.analyzed);
     let r = p.root.unwrap();
     assert_eq!(

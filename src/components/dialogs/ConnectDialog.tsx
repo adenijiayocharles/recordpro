@@ -1,7 +1,7 @@
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { Dialog } from "@/components/dialogs/Dialog";
 import { hasRefusedStartupWord, unqualifiedTables } from "@/lib/db/sql";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useLayoutEffect } from "react";
 import { Icon, PATHS } from "@/components/common/Icon";
 import {
   api,
@@ -170,26 +170,31 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
 
   const ready = cfg.driver === "sqlite" ? (cfg.file ?? "").trim() !== "" : cfg.host.trim() !== "" && cfg.port > 0;
 
-  const runTest = async () => {
-    setTest({ state: "running" });
+  // What the form holds now, so a test that finishes late is not reported for settings it never tried.
+  const form = useRef("");
+  useLayoutEffect(() => {
+    form.current = JSON.stringify([prepared(), secrets()]);
+  });
+
+  const runCheck = async (show: (t: Test) => void, check: () => Promise<string>) => {
+    const tried = form.current;
+    show({ state: "running" });
+    let done: Test;
     try {
-      const r = await api.testConnection(prepared(), secrets());
-      const label = DRIVER_LABEL[cfg.driver];
-      setTest({ state: "ok", text: `Connected · ${label} ${r.version} · ${r.millis} ms` });
+      done = { state: "ok", text: await check() };
     } catch (e) {
-      setTest({ state: "fail", text: errorMessage(e) });
+      done = { state: "fail", text: errorMessage(e) };
     }
+    show(form.current === tried ? done : { state: "idle" });
   };
 
-  const runTunnelTest = async () => {
-    setTunnel({ state: "running" });
-    try {
-      const r = await api.testTunnel(prepared(), secrets());
-      setTunnel({ state: "ok", text: `Tunnel open · ${r.description}` });
-    } catch (e) {
-      setTunnel({ state: "fail", text: errorMessage(e) });
-    }
-  };
+  const runTest = () =>
+    runCheck(setTest, async () => {
+      const r = await api.testConnection(prepared(), secrets());
+      return `Connected · ${DRIVER_LABEL[cfg.driver]} ${r.version} · ${r.millis} ms`;
+    });
+
+  const runTunnelTest = () => runCheck(setTunnel, async () => `Tunnel open · ${(await api.testTunnel(prepared(), secrets())).description}`);
 
   const startupRefused = server && hasRefusedStartupWord(cfg.advanced.on_connect);
   const startupTables = server ? [...new Set(unqualifiedTables(cfg.advanced.on_connect))] : [];

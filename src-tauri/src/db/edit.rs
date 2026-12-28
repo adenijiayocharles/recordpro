@@ -6,8 +6,8 @@
 use serde::Deserialize;
 
 use super::binary;
-use super::change::{Planned, check_name, invalid};
 use super::change::Guard;
+use super::change::{Planned, check_name, invalid};
 use super::detail::{ColumnDetail, TableDetail};
 use super::quote::{literal, q, qualified};
 use crate::connection::config::Driver;
@@ -30,7 +30,10 @@ pub struct Loaded {
 }
 
 /// Why an update may not go ahead: someone changed a value it replaces.
-pub fn stale(expected: &[(String, serde_json::Value)], now: &[serde_json::Value]) -> Option<String> {
+pub fn stale(
+    expected: &[(String, serde_json::Value)],
+    now: &[serde_json::Value],
+) -> Option<String> {
     use serde_json::Value as Json;
     // The window's numbers come back without a trailing `.0`.
     let same = |a: &Json, b: &Json| match (a.as_f64(), b.as_f64()) {
@@ -40,7 +43,7 @@ pub fn stale(expected: &[(String, serde_json::Value)], now: &[serde_json::Value]
     let changed: Vec<&str> = expected
         .iter()
         .zip(now)
-        .filter(|((_, then), now)| !same(then, now))
+        .filter(|((_, then), now)| !same(then, now) && !crate::db::binary::unchanged(then, now))
         .map(|((column, _), _)| column.as_str())
         .collect();
     (!changed.is_empty()).then(|| {

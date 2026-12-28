@@ -121,3 +121,31 @@ describe("Drop schema in the Explorer", () => {
     expect(off("Drop database…")).toBe(true);
   });
 });
+
+describe("moving through the Explorer with the arrow keys", () => {
+  const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+  const at = () => document.activeElement!.textContent;
+
+  it("goes up and down, and opens and closes what has children", () => {
+    setup(conn("postgres"));
+    (screen.getByText("postgres source").closest("button") as HTMLButtonElement).focus();
+    press("ArrowDown");
+    expect(at()).toContain("public");
+    press("ArrowDown");
+    expect(at()).toContain("tables");
+    press("ArrowDown");
+    expect(at()).toContain("orders");
+    press("ArrowUp");
+    expect(at()).toContain("tables");
+    press("ArrowLeft");
+    expect(screen.queryByText("orders")).toBeNull();
+    press("ArrowRight");
+    expect(screen.getByText("orders")).toBeTruthy();
+    press("ArrowRight");
+    expect(at()).toContain("orders");
+    press("ArrowLeft");
+    expect(at()).toContain("tables");
+    press("Home");
+    expect(at()).toContain("postgres source");
+  });
+});

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useImperativeHandle, type Ref } from "react";
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewline } from "@codemirror/commands";
 import { MySQL, PostgreSQL, SQLite, sql, type SQLDialect } from "@codemirror/lang-sql";
@@ -46,6 +46,8 @@ interface Props {
   onCheck: (statements: string[]) => Promise<(QueryError | null)[]>;
   /** Run this text; `from` is where it starts in the document. */
   onRun: (text: string, from: number) => void;
+  /** Filled in once the editor exists. */
+  handle?: Ref<EditorHandle>;
 }
 
 // MongoDB and Redis never open a SQL editor; their entries only complete the type.
@@ -204,12 +206,20 @@ function prefsExtension(p: Settings) {
   ];
 }
 
-export function SqlEditor({ initialDoc, driver, schema, error, onChange, onCheck, onRun }: Props) {
+/** What the console's own buttons can ask the editor. */
+export interface EditorHandle {
+  /** What the run shortcut would run now, or null for an empty editor. */
+  current: () => { text: string; from: number } | null;
+}
+
+export function SqlEditor({ initialDoc, driver, schema, error, onChange, onCheck, onRun, handle }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const language = useRef(new Compartment());
   const prefs = useRef(new Compartment());
   const runKey = useRef(new Compartment());
+  const hereRef = useRef<EditorHandle["current"]>(() => null);
+  useImperativeHandle(handle, () => ({ current: () => hereRef.current() }), []);
   const runHereRef = useRef<(v: EditorView) => boolean>(() => false);
   const runMenuRef = useRef<(v: EditorView) => boolean>(() => false);
   const runAllRef = useRef<(v: EditorView) => boolean>(() => false);
@@ -245,16 +255,17 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onCheck
   );
 
   useEffect(() => {
-    const runHere = (v: EditorView, explicit = false) => {
+    // The menu's Execute always takes what is selected; the shortcut follows the setting.
+    const statementHere = (v: EditorView, explicit = false) => {
       const { from, to } = v.state.selection.main;
       const doc = v.state.doc.toString();
-      // The menu's Execute always runs what is selected; the shortcut follows the setting.
-      if (from !== to && (explicit || settingsRef.current.runSelection)) {
-        runRef.current(doc.slice(from, to), from);
-        return true;
-      }
+      if (from !== to && (explicit || settingsRef.current.runSelection)) return { text: doc.slice(from, to), from };
       const span = statementAt(doc, from);
-      if (span) runRef.current(doc.slice(span.from, span.to), span.from);
+      return span ? { text: doc.slice(span.from, span.to), from: span.from } : null;
+    };
+    const runHere = (v: EditorView, explicit = false) => {
+      const here = statementHere(v, explicit);
+      if (here) runRef.current(here.text, here.from);
       return true;
     };
     runHereRef.current = (v) => runHere(v);
@@ -396,7 +407,9 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onCheck
     const v = new EditorView({ state, parent: host.current! });
     view.current = v;
     scheduleRef.current(v);
+    hereRef.current = () => statementHere(v);
     return () => {
+      hereRef.current = () => null;
       clearTimeout(timer);
       version++;
       v.destroy();

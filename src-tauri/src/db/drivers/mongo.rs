@@ -15,9 +15,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::connection::config::{ConnectionConfig, SslMode};
+use crate::connection::tunnel::expand_home;
 use crate::db::{Schema, SchemaInfo, TableInfo, TableKind};
 use crate::error::{AppError, AppResult};
-use crate::connection::tunnel::expand_home;
 
 /// Most documents one find returns.
 pub const MAX_LIMIT: i64 = 1000;

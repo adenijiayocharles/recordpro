@@ -8,11 +8,11 @@ import { QueryOutcomeView } from "@/components/console/QueryOutcomeView";
 import { OutputLog, type LogLine } from "@/components/console/OutputLog";
 import { uniqueColumns, type Outcome } from "@/lib/db/queryOutcome";
 import { Icon, PATHS } from "@/components/common/Icon";
-import { SqlEditor, type EditorError } from "@/components/console/SqlEditor";
+import { SqlEditor, type EditorError, type EditorHandle } from "@/components/console/SqlEditor";
 import { PlanView } from "@/components/console/PlanView";
-import { api, errorMessage, type ColumnInfo, type Plan, type QueryError } from "@/lib/api";
+import { api, errorCode, errorMessage, type ColumnInfo, type Plan, type QueryError } from "@/lib/api";
 import { describeColumn } from "@/lib/grid/columnKind";
-import { splitStatements, statementAt } from "@/lib/db/sql";
+import { splitStatements } from "@/lib/db/sql";
 import { rangeText } from "@/lib/db/paging";
 import { countNodes } from "@/lib/db/schemaTools";
 import type { Conn, Status } from "@/lib/types";
@@ -81,11 +81,26 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
   const [exporting, setExporting] = useState(false);
   const [turning, setTurning] = useState(false);
   const [confirm, setConfirm] = useState<{ list: Stmt[]; at: number; reason: string } | null>(null);
-  const doc = useRef(initialSql);
+  const editor = useRef<EditorHandle | null>(null);
   const runs = useRef(0);
+  // One thing runs at a time on this console's session: a second would drop the rest of a script.
+  const busy = useRef(false);
+  const [held, setHeld] = useState(false);
+  const idle = useCallback(() => {
+    busy.current = false;
+    setHeld(false);
+  }, []);
+  // A closed console sends nothing more: its session is gone, and a new one would have no transaction.
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
 
   /** Run statements in order, each in its own result tab, stopping at the first error. */
-  const runList = useCallback(
+  const runStatements = useCallback(
     async (list: Stmt[], start: number, confirmed: boolean) => {
       const id = ++runs.current;
       setTurning(false);
@@ -97,6 +112,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
         // In manual mode the first statement opens a transaction that stays until Commit or Rollback.
         if (manual && !txnRef.current) {
           await api.consoleTxn(conn.id, session, "begin", prefs.isolation);
+          if (gone.current) return;
           setOpen(true);
         }
       } catch (e) {
@@ -113,7 +129,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
         let failed = false;
         try {
           const r = await api.runQuery(conn.id, st.text, session, undefined, confirmed && i === start);
-          if (id !== runs.current) return;
+          if (gone.current || id !== runs.current) return;
           if (r.status === "error" && r.error.code === "needs_confirm") {
             // Nothing ran. Ask first, then carry on from this statement; the answer covers this one only.
             setResults((all) => all.slice(0, i));
@@ -132,13 +148,15 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
                 : `${formatCount(res.rows.length)} row${res.rows.length === 1 ? "" : "s"}${res.truncated ? " (more not fetched)" : ""}`;
             line = { time: clock(), text: `${firstWords(st.text)} → ${what} in ${formatCount(res.elapsed_ms)} ms`, ok: true };
           } else {
+            // The connection took its transaction with it.
+            if (r.error.code === "session_lost") setOpen(false);
             failed = true;
             put(i, { kind: "error", error: r.error, at: Date.now() });
             setEditorError({ statementFrom: st.from, position: r.error.position, message: r.error.message, hint: r.error.hint });
             line = { time: clock(), text: `${firstWords(st.text)} → ${r.error.message}`, ok: false };
           }
         } catch (e) {
-          if (id !== runs.current) return;
+          if (gone.current || id !== runs.current) return;
           failed = true;
           const error: QueryError = { message: errorMessage(e), code: null, position: null, hint: null };
           put(i, { kind: "error", error, at: Date.now() });
@@ -156,9 +174,23 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
     [conn.id, session, manual, prefs.isolation, setOpen, put],
   );
 
+  const runList = useCallback(
+    async (list: Stmt[], start: number, confirmed: boolean) => {
+      if (busy.current) return setHeld(true);
+      busy.current = true;
+      try {
+        await runStatements(list, start, confirmed);
+      } finally {
+        idle();
+      }
+    },
+    [runStatements, idle],
+  );
+
   /** Run the text: one statement as is, a script one statement at a time. */
   const run = useCallback(
     async (text: string, from: number, confirmed = false) => {
+      if (busy.current) return setHeld(true);
       const spans = splitStatements(text);
       if (spans.length > MAX_STATEMENTS) {
         setResults([{ kind: "error", error: { message: `That is ${spans.length} statements; run at most ${MAX_STATEMENTS} at a time.`, code: null, position: null, hint: null }, at: Date.now() }]);
@@ -180,6 +212,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
       setOpen(false);
       setLog((l) => [...l, { time: clock(), text: action === "commit" ? "Committed" : "Rolled back", ok: true }]);
     } catch (e) {
+      if (errorCode(e) === "session_lost") setOpen(false);
       setTxnError(errorMessage(e));
     } finally {
       setTxnBusy(false);
@@ -189,28 +222,31 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
   /** Show another page of the result on screen, by running its statement again. */
   const turn = useCallback(
     async (sql: string, from: number, skip: number) => {
+      if (busy.current) return setHeld(true);
+      busy.current = true;
       const id = ++runs.current;
       const at = cur;
       setTurning(true);
       let next: Outcome;
       try {
         const r = await api.runQuery(conn.id, sql, session, skip);
+        if (r.status === "error" && r.error.code === "session_lost") setOpen(false);
         next = r.status === "ok" ? { kind: "ok", result: r.result, at: Date.now(), sql, from, skip } : { kind: "error", error: r.error, at: Date.now() };
       } catch (e) {
         next = { kind: "error", error: { message: errorMessage(e), code: null, position: null, hint: null }, at: Date.now() };
       }
-      if (id !== runs.current) return;
+      idle();
+      if (gone.current || id !== runs.current) return;
       setTurning(false);
       put(at, next);
     },
-    [conn.id, session, cur, put],
+    [conn.id, session, cur, put, idle, setOpen],
   );
 
-  // The header's Run button runs the statement under the caret, like ⌘↵.
+  // The header's Run button runs what ⌘↵ would.
   const runCurrent = useCallback(() => {
-    const text = doc.current;
-    const span = statementAt(text, text.length);
-    if (span) void run(text.slice(span.from, span.to), span.from);
+    const here = editor.current?.current();
+    if (here) void run(here.text, here.from);
   }, [run]);
 
   const autoRan = useRef(false);
@@ -245,14 +281,13 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
   // Plans the statement under the caret. Analyze runs it, so the server only allows that for a plain SELECT.
   const explain = useCallback(
     async (analyze: boolean) => {
-      const text = doc.current;
-      const span = statementAt(text, text.length);
+      const here = editor.current?.current();
       setTab("plan");
-      if (!span) {
+      if (!here) {
         setPlan({ kind: "error", message: "Write a statement to explain." });
         return;
       }
-      const sql = text.slice(span.from, span.to);
+      const sql = here.text;
       setPlan({ kind: "running" });
       try {
         setPlan({ kind: "ok", plan: await api.explainQuery(conn.id, sql, analyze), sql, at: Date.now() });
@@ -269,14 +304,6 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
 
   const check = useCallback((statements: string[]) => api.checkSql(conn.id, statements), [conn.id]);
 
-  const onChange = useCallback(
-    (text: string) => {
-      doc.current = text;
-      onSql(text);
-    },
-    [onSql],
-  );
-
   return (
     <div className="console">
       <div className="console-editor">
@@ -285,7 +312,8 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
           driver={conn.config.driver}
           schema={conn.schema}
           error={editorError}
-          onChange={onChange}
+          onChange={onSql}
+          handle={editor}
           onCheck={check}
           onRun={run}
         />
@@ -350,6 +378,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
             </div>
           )}
           <span className="results-stats" role="status" aria-live="polite">
+            {held && <span className="err-text">Still running: press Stop or wait, then run again. </span>}
             {outcome.kind === "running" && "Running…"}
             {outcome.kind === "ok" &&
               (outcome.result.affected != null

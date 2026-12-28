@@ -8,7 +8,7 @@ use crate::connection::config::{ConnectionConfig, Driver};
 use crate::connection::state::Connections;
 use crate::db::detail::can_page;
 use crate::db::{QueryError, QueryRun};
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, SESSION_LOST};
 use crate::storage::history::{History, NewEntry};
 
 /// What the window asked to run.
@@ -47,7 +47,8 @@ pub async fn run(
     // A production source asks before anything that is not a plain read.
     let production_ask = production_reason(&conn.config, sql);
     if !confirmed
-        && let Some(why) = crate::db::detail::destructive_reason(conn.config.driver, sql).or(production_ask)
+        && let Some(why) =
+            crate::db::detail::destructive_reason(conn.config.driver, sql).or(production_ask)
     {
         return Ok(QueryRun::Error {
             error: QueryError {
@@ -74,7 +75,7 @@ pub async fn run(
         _ => ("START TRANSACTION READ ONLY", "ROLLBACK"),
     };
 
-        // A later page runs the statement again, which must never repeat a change.
+    // A later page runs the statement again, which must never repeat a change.
     let pageable = can_page(sql);
     if skip > 0 && !pageable {
         return Ok(QueryRun::Error {
@@ -104,7 +105,18 @@ pub async fn run(
                     return err;
                 }
                 let run = s.run_from(sql, skip, fetch_size).await;
-                let _ = s.run_from(end, 0, 1).await;
+                // The rest of a long result would be read and thrown away, on
+                // this query's time. Stopping it loses nothing, since the
+                // transaction is rolled back either way.
+                if cut_short(&run)
+                    && let Some(c) = console
+                {
+                    let _ = conns.cancel(id, c).await;
+                }
+                // After a cancel the first try can meet its error instead.
+                if let QueryRun::Error { .. } = s.run_from(end, 0, 1).await {
+                    let _ = s.run_from(end, 0, 1).await;
+                }
                 run
             }
             (Some(s), false) => s.lock().await.run_from(sql, skip, fetch_size).await,
@@ -114,7 +126,10 @@ pub async fn run(
                         return err;
                     }
                     let run = s.run_from(sql, 0, fetch_size).await;
-                    let _ = s.run_from(end, 0, 1).await;
+                    // Cut short, the connection is closed with the rest unread.
+                    if !cut_short(&run) {
+                        let _ = s.run_from(end, 0, 1).await;
+                    }
                     run
                 }
                 Err(e) => QueryRun::Error {
@@ -140,6 +155,14 @@ pub async fn run(
             }
         }
     };
+    if let (Some(c), QueryRun::Error { error }) = (console, &mut run)
+        && session.is_some()
+        && conns.drop_dead_session(id, c).await
+    {
+        error.message = format!("{} {SESSION_LOST}", error.message);
+        error.code = Some("session_lost".into());
+        error.position = None;
+    }
     let elapsed = started.elapsed().as_millis() as u64;
     if let QueryRun::Ok { result } = &mut run {
         result.pageable = pageable;
@@ -166,6 +189,7 @@ pub async fn run(
     // A failure to write history must never hide the query's own result.
     let _ = history
         .add(NewEntry {
+            connection_id: id,
             connection: &conn.config.name,
             database: &database,
             sql,
@@ -176,6 +200,11 @@ pub async fn run(
         })
         .await;
     Ok(run)
+}
+
+/// Whether rows were left over after the page that is shown.
+fn cut_short(run: &QueryRun) -> bool {
+    matches!(run, QueryRun::Ok { result } if result.truncated)
 }
 
 /// Why a statement must be confirmed on a production source: it is not a plain read.

@@ -8,6 +8,16 @@ async fn redis(state: &State<'_, AppState>, id: &str) -> AppResult<std::sync::Ar
     }
 }
 
+/// The same, for a change: a production source needs a yes first.
+async fn redis_to_write(
+    state: &State<'_, AppState>,
+    id: &str,
+    confirmed: bool,
+) -> AppResult<std::sync::Arc<Redis>> {
+    state.conns.get(id).await?.may_change(confirmed)?;
+    redis(state, id).await
+}
+
 /// One batch of keys from a Redis database (`db` is its number), found with `SCAN`.
 #[tauri::command]
 pub async fn redis_scan(
@@ -43,9 +53,13 @@ pub async fn redis_edit(
     db: i64,
     key: String,
     edit: RedisEdit,
+    confirmed: bool,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    redis(&state, &id).await?.edit(db, &key, &edit).await
+    redis_to_write(&state, &id, confirmed)
+        .await?
+        .edit(db, &key, &edit)
+        .await
 }
 
 /// Rename a key; refuses to replace one that exists.
@@ -55,9 +69,13 @@ pub async fn redis_rename(
     db: i64,
     key: String,
     new_name: String,
+    confirmed: bool,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    redis(&state, &id).await?.rename(db, &key, &new_name).await
+    redis_to_write(&state, &id, confirmed)
+        .await?
+        .rename(db, &key, &new_name)
+        .await
 }
 
 /// Delete a key. The window asks first.
@@ -66,9 +84,13 @@ pub async fn redis_delete(
     id: String,
     db: i64,
     key: String,
+    confirmed: bool,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    redis(&state, &id).await?.delete(db, &key).await
+    redis_to_write(&state, &id, confirmed)
+        .await?
+        .delete(db, &key)
+        .await
 }
 
 /// Expire a key after `seconds`, or keep it for ever with `None`.
@@ -78,9 +100,13 @@ pub async fn redis_ttl(
     db: i64,
     key: String,
     seconds: Option<u64>,
+    confirmed: bool,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    redis(&state, &id).await?.set_ttl(db, &key, seconds).await
+    redis_to_write(&state, &id, confirmed)
+        .await?
+        .set_ttl(db, &key, seconds)
+        .await
 }
 
 /// Run a typed redis-cli line. A destructive one comes back with `confirm` set and does not run until sent again with `confirmed`.

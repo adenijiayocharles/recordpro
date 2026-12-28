@@ -39,7 +39,8 @@ const MEMBERS: &str = "WITH member(classid, objid, kind, oid) AS ( \
         CASE WHEN conrelid <> 0 THEN conrelid ELSE contypid END FROM pg_constraint WHERE connamespace = $1::oid AND contype <> 'f' \
     UNION ALL SELECT 'pg_rewrite'::regclass, w.oid, 'r', w.ev_class FROM pg_rewrite w JOIN pg_class c ON c.oid = w.ev_class WHERE c.relnamespace = $1::oid ) ";
 
-const NOT_FROM_EXTENSION: &str = "NOT EXISTS (SELECT 1 FROM pg_depend e WHERE e.objid = o.oid AND e.deptype = 'e')";
+const NOT_FROM_EXTENSION: &str =
+    "NOT EXISTS (SELECT 1 FROM pg_depend e WHERE e.objid = o.oid AND e.deptype = 'e')";
 
 type Key = (char, i64);
 
@@ -182,10 +183,16 @@ async fn counts_on(pool: &PgPool, schema: &str) -> AppResult<Vec<(ObjectKind, u6
         (ObjectKind::Tables, of("r")),
         (ObjectKind::Views, of("v")),
         (ObjectKind::MaterializedViews, of("m")),
-        (ObjectKind::Functions, functions(pool, oid).await?.len() as u64),
+        (
+            ObjectKind::Functions,
+            functions(pool, oid).await?.len() as u64,
+        ),
         (ObjectKind::Triggers, triggers),
         (ObjectKind::Types, types(pool, oid).await?.len() as u64),
-        (ObjectKind::Sequences, sequences(pool, oid).await?.len() as u64),
+        (
+            ObjectKind::Sequences,
+            sequences(pool, oid).await?.len() as u64,
+        ),
         // Always a choice: there is something to own.
         (ObjectKind::Grants, 1),
     ])
@@ -202,9 +209,24 @@ async fn needs_on(pool: &PgPool, schema: &str) -> AppResult<Vec<(ObjectKind, Obj
         };
         kinds.insert(('r', r.oid), kind);
     }
-    kinds.extend(sequences(pool, oid).await?.iter().map(|s| (('r', s.0), ObjectKind::Sequences)));
-    kinds.extend(types(pool, oid).await?.iter().map(|t| (('t', t.0), ObjectKind::Types)));
-    kinds.extend(functions(pool, oid).await?.iter().map(|f| (('p', f.0), ObjectKind::Functions)));
+    kinds.extend(
+        sequences(pool, oid)
+            .await?
+            .iter()
+            .map(|s| (('r', s.0), ObjectKind::Sequences)),
+    );
+    kinds.extend(
+        types(pool, oid)
+            .await?
+            .iter()
+            .map(|t| (('t', t.0), ObjectKind::Types)),
+    );
+    kinds.extend(
+        functions(pool, oid)
+            .await?
+            .iter()
+            .map(|f| (('p', f.0), ObjectKind::Functions)),
+    );
     let mut found = std::collections::BTreeSet::new();
     for (a, b) in dependencies(pool, oid).await? {
         if let (Some(&a), Some(&b)) = (kinds.get(&a), kinds.get(&b))
@@ -223,7 +245,11 @@ async fn needs_on(pool: &PgPool, schema: &str) -> AppResult<Vec<(ObjectKind, Obj
         if kinds.contains_key(&('p', get(r, 0)?)) {
             found.insert((ObjectKind::Triggers, ObjectKind::Functions));
         }
-        let on = if get::<String>(r, 1)? == "v" { ObjectKind::Views } else { ObjectKind::Tables };
+        let on = if get::<String>(r, 1)? == "v" {
+            ObjectKind::Views
+        } else {
+            ObjectKind::Tables
+        };
         found.insert((ObjectKind::Triggers, on));
     }
     Ok(found.into_iter().collect())
@@ -245,7 +271,9 @@ async fn reader(pool: &PgPool) -> AppResult<PgPool> {
             let again = connected.swap(true, Ordering::SeqCst);
             Box::pin(async move {
                 if again {
-                    return Err(sqlx::Error::Protocol("the export's connection was lost".into()));
+                    return Err(sqlx::Error::Protocol(
+                        "the export's connection was lost".into(),
+                    ));
                 }
                 sqlx::raw_sql(SESSION).execute(conn).await?;
                 Ok(())
@@ -391,7 +419,11 @@ async fn dependencies(pool: &PgPool, schema: i64) -> AppResult<Vec<(Key, Key)>> 
 }
 
 fn in_order(objects: Vec<Object>, needs: &[(Key, Key)]) -> Vec<Object> {
-    let at: HashMap<Key, usize> = objects.iter().enumerate().map(|(i, o)| (o.key, i)).collect();
+    let at: HashMap<Key, usize> = objects
+        .iter()
+        .enumerate()
+        .map(|(i, o)| (o.key, i))
+        .collect();
     let edges: Vec<(usize, usize)> = needs
         .iter()
         .filter_map(|(a, b)| Some((*at.get(a)?, *at.get(b)?)))
@@ -406,7 +438,11 @@ fn in_order(objects: Vec<Object>, needs: &[(Key, Key)]) -> Vec<Object> {
 
 /// Tables so that, where their keys allow it, each is filled after the ones it
 /// points at. The flag says whether some keys could not be honoured.
-async fn by_foreign_keys(pool: &PgPool, schema: i64, tables: &mut Vec<(i64, String)>) -> AppResult<bool> {
+async fn by_foreign_keys(
+    pool: &PgPool,
+    schema: i64,
+    tables: &mut Vec<(i64, String)>,
+) -> AppResult<bool> {
     let keys = query(
         pool,
         "SELECT conrelid::int8, confrelid::int8 FROM pg_constraint WHERE connamespace = $1::oid AND contype = 'f'",
@@ -431,7 +467,12 @@ async fn by_foreign_keys(pool: &PgPool, schema: i64, tables: &mut Vec<(i64, Stri
     Ok(broken)
 }
 
-async fn rows_of(pool: &PgPool, schema: &str, table: (i64, &str), out: &mut Output) -> AppResult<()> {
+async fn rows_of(
+    pool: &PgPool,
+    schema: &str,
+    table: (i64, &str),
+    out: &mut Output,
+) -> AppResult<()> {
     // Generated columns are worked out again on load.
     let columns = sqlx::query(
         "SELECT attname::text, attidentity::text FROM pg_attribute WHERE attrelid = $1::oid AND attnum > 0 AND NOT attisdropped AND attgenerated = '' ORDER BY attnum",
@@ -502,7 +543,9 @@ async fn sequence_values(
         .await?;
         let (value, called): (String, String) =
             (at.try_get_unchecked(0)?, at.try_get_unchecked(1)?);
-        out.write(&format!("SELECT pg_catalog.setval({target}, {value}, {called});\n"))?;
+        out.write(&format!(
+            "SELECT pg_catalog.setval({target}, {value}, {called});\n"
+        ))?;
     }
     Ok(())
 }
@@ -555,7 +598,8 @@ pub fn psql_would_obey(sql: &str) -> bool {
     // Every non-ASCII character can be part of a name.
     let starts = |c: char| c.is_ascii_alphabetic() || c == '_' || !c.is_ascii();
     let continues = |c: char| starts(c) || c.is_ascii_digit();
-    let length_while = |s: &str, keep: &dyn Fn(char) -> bool| s.find(|c| !keep(c)).unwrap_or(s.len());
+    let length_while =
+        |s: &str, keep: &dyn Fn(char) -> bool| s.find(|c| !keep(c)).unwrap_or(s.len());
     let mut i = 0;
     while let Some(c) = sql[i..].chars().next() {
         let rest = &sql[i..];
@@ -583,7 +627,9 @@ pub fn psql_would_obey(sql: &str) -> bool {
                 let exponent = rest[n..]
                     .strip_prefix(['e', 'E'])
                     .map(|e| e.strip_prefix(['+', '-']).unwrap_or(e));
-                if let Some(digits) = exponent.filter(|e| e.starts_with(|c: char| c.is_ascii_digit())) {
+                if let Some(digits) =
+                    exponent.filter(|e| e.starts_with(|c: char| c.is_ascii_digit()))
+                {
                     n = rest.len() - digits.len() + length_while(digits, &|c| c.is_ascii_digit());
                 }
                 // What a number runs into is read differently by each version.
@@ -702,7 +748,11 @@ async fn write(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResul
         "v" => req.wants(ObjectKind::Views),
         _ => req.wants(ObjectKind::MaterializedViews),
     };
-    let chosen: HashSet<i64> = relations.iter().filter(|r| wanted(r)).map(|r| r.oid).collect();
+    let chosen: HashSet<i64> = relations
+        .iter()
+        .filter(|r| wanted(r))
+        .map(|r| r.oid)
+        .collect();
     let tables: HashSet<i64> = relations
         .iter()
         .filter(|r| r.kind == "r" && wanted(r))
@@ -714,9 +764,14 @@ async fn write(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResul
         .map(|r| (r.oid, r.name.clone()))
         .collect();
 
-    out.write("-- RecordPro schema export (PostgreSQL, built in). Load with psql or any client.\n")?;
+    out.write(
+        "-- RecordPro schema export (PostgreSQL, built in). Load with psql or any client.\n",
+    )?;
     for what in unsupported_on(pool, schema).await? {
-        out.write(&format!("-- Not included: {}\n", what.replace(['\r', '\n'], " ")))?;
+        out.write(&format!(
+            "-- Not included: {}\n",
+            what.replace(['\r', '\n'], " ")
+        ))?;
     }
     if !req.structure() {
         if by_foreign_keys(pool, oid, &mut table_data).await? {
@@ -733,10 +788,28 @@ async fn write(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResul
         out.write(&format!("CREATE SCHEMA IF NOT EXISTS {};\n", qi(schema)))?;
         let mut objects = Vec::new();
         if req.wants(ObjectKind::Types) {
-            objects.extend(types(pool, oid).await?.into_iter().map(|(o, name, sql)| Object { key: ('t', o), name, sql }));
+            objects.extend(
+                types(pool, oid)
+                    .await?
+                    .into_iter()
+                    .map(|(o, name, sql)| Object {
+                        key: ('t', o),
+                        name,
+                        sql,
+                    }),
+            );
         }
         if req.wants(ObjectKind::Sequences) {
-            objects.extend(sequences(pool, oid).await?.into_iter().map(|(o, name, sql)| Object { key: ('r', o), name, sql }));
+            objects.extend(
+                sequences(pool, oid)
+                    .await?
+                    .into_iter()
+                    .map(|(o, name, sql)| Object {
+                        key: ('r', o),
+                        name,
+                        sql,
+                    }),
+            );
         }
         if req.wants(ObjectKind::Functions) {
             // Loaded without its owner, such a function would run as whoever loads it.
@@ -745,12 +818,21 @@ async fn write(pool: &PgPool, req: &ExportRequest, out: &mut Output) -> AppResul
             } else {
                 definer_routines(pool, oid).await?.into_iter().collect()
             };
-            objects.extend(functions(pool, oid).await?.into_iter().map(|(o, name, mut sql)| {
-                if let Some(signature) = definers.get(&o) {
-                    sql.push_str(&format!("\nALTER ROUTINE {signature} SECURITY INVOKER;"));
-                }
-                Object { key: ('p', o), name, sql }
-            }));
+            objects.extend(
+                functions(pool, oid)
+                    .await?
+                    .into_iter()
+                    .map(|(o, name, mut sql)| {
+                        if let Some(signature) = definers.get(&o) {
+                            sql.push_str(&format!("\nALTER ROUTINE {signature} SECURITY INVOKER;"));
+                        }
+                        Object {
+                            key: ('p', o),
+                            name,
+                            sql,
+                        }
+                    }),
+            );
         }
         let options = DdlOptions {
             fk_last: true,

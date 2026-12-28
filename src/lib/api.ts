@@ -68,12 +68,14 @@ export interface Opened {
   schema: Schema;
 }
 
-/** Bytes. `$hex` is left out when the value is too long to send. */
+/** Bytes. `$hex` is left out when the value is too long to send. A very large text value
+ * on a heavy table page comes the same way, marked `$text`. */
 export interface Binary {
   $binary: number;
   $hex?: string;
   /** Sent in place of `$hex`, to tell whether the bytes have changed. */
   $check?: string;
+  $text?: boolean;
 }
 
 /** An infinite number, which JSON cannot hold. */
@@ -187,6 +189,8 @@ export interface HistoryEntry {
   id: number;
   ts_ms: number;
   connection: string;
+  /** The data source it ran on; null for entries from before this was recorded. */
+  connection_id: string | null;
   database: string;
   sql: string;
   status: "ok" | "error";
@@ -527,10 +531,7 @@ export function errorCode(e: unknown): string | undefined {
 }
 
 /** Run a write on a data source, after asking first if it is marked Production. */
-const write = async <T>(id: string, what: string, call: () => Promise<T>): Promise<T> => {
-  await guard(id, what);
-  return call();
-};
+const write = async <T>(id: string, what: string, call: (confirmed: boolean) => Promise<T>): Promise<T> => call(await guard(id, what));
 
 /** What the production prompt says is about to happen. */
 const describeChanges = (table: string, changes: Change[]) => {
@@ -557,11 +558,11 @@ export const api = {
   cancelExport: (job: string) => invoke<void>("cancel_export", { job }),
   listCharsets: (id: string) => invoke<Charset[]>("list_charsets", { id }),
   previewNewSchema: (id: string, name: string, encoding: Encoding) => invoke<Planned[]>("preview_new_schema", { id, name, encoding }),
-  createSchema: (id: string, name: string, encoding: Encoding) => write(id, `create ${name}`, () => invoke<ApplyReport>("create_schema", { id, name, encoding })),
+  createSchema: (id: string, name: string, encoding: Encoding) => write(id, `create ${name}`, (confirmed) => invoke<ApplyReport>("create_schema", { id, name, encoding, confirmed })),
   previewDropSchema: (id: string, name: string, cascade: boolean) => invoke<Planned[]>("preview_drop_schema", { id, name, cascade }),
-  dropSchema: (id: string, name: string, cascade: boolean) => write(id, `drop ${name} and what is in it`, () => invoke<ApplyReport>("drop_schema", { id, name, cascade })),
+  dropSchema: (id: string, name: string, cascade: boolean) => write(id, `drop ${name} and what is in it`, (confirmed) => invoke<ApplyReport>("drop_schema", { id, name, cascade, confirmed })),
   previewNewView: (id: string, schema: string, view: NewView) => invoke<Planned[]>("preview_new_view", { id, schema, view }),
-  createView: (id: string, schema: string, view: NewView) => write(id, "create a view", () => invoke<ApplyReport>("create_view", { id, schema, view })),
+  createView: (id: string, schema: string, view: NewView) => write(id, "create a view", (confirmed) => invoke<ApplyReport>("create_view", { id, schema, view, confirmed })),
   listConnections: () => invoke<ConnectionConfig[]>("list_connections"),
   importScan: () => invoke<ImportFound[]>("import_scan"),
   importReadFile: (path: string) => invoke<ImportFound>("import_read_file", { path }),
@@ -580,8 +581,10 @@ export const api = {
   disconnect: (id: string) => invoke<void>("disconnect", { id }),
   getSchema: (id: string) => invoke<Schema>("get_schema", { id }),
   /** `knownTotal` skips counting the table again when only the page or sort changed. */
-  tablePage: (id: string, schema: string, table: string, sort: Sort | null, offset: number, limit: number, knownTotal?: number, filter?: string) =>
-    invoke<Page>("table_page", { id, schema, table, sort, offset, limit, knownTotal, filter: filter || null }),
+  tablePage: (id: string, schema: string, table: string, sort: Sort | null, offset: number, limit: number, knownTotal?: number, filter?: string, job: string = crypto.randomUUID()) =>
+    invoke<Page>("table_page", { id, schema, table, sort, offset, limit, knownTotal, filter: filter || null, job }),
+  /** Stop the table page `job` is loading. */
+  cancelPage: (job: string) => invoke<void>("cancel_page", { job }),
   /** Types the database defines itself (PostgreSQL enums, domains, extension types); empty for the others. */
   listColumnTypes: (id: string) => invoke<string[]>("list_column_types", { id }),
   tableDetail: (id: string, schema: string, table: string) => invoke<TableDetail>("table_detail", { id, schema, table }),
@@ -592,13 +595,13 @@ export const api = {
   previewChanges: (id: string, schema: string, table: string, changes: Change[]) =>
     invoke<Planned[]>("preview_changes", { id, schema, table, changes }),
   applyChanges: (id: string, schema: string, table: string, changes: Change[], oneTransaction: boolean, confirmDestructive: boolean) =>
-    write(id, describeChanges(table, changes), () => invoke<ApplyReport>("apply_changes", { id, schema, table, changes, oneTransaction, confirmDestructive })),
+    write(id, describeChanges(table, changes), (confirmed) => invoke<ApplyReport>("apply_changes", { id, schema, table, changes, oneTransaction, confirmDestructive, confirmed })),
   previewNewTable: (id: string, schema: string, table: NewTable) => invoke<Planned[]>("preview_new_table", { id, schema, table }),
   createTable: (id: string, schema: string, table: NewTable) =>
-    write(id, "create a table", () => invoke<ApplyReport>("create_table", { id, schema, table })),
+    write(id, "create a table", (confirmed) => invoke<ApplyReport>("create_table", { id, schema, table, confirmed })),
   previewEdits: (id: string, schema: string, table: string, edits: RowEdit[]) => invoke<Planned[]>("preview_edits", { id, schema, table, edits }),
   applyEdits: (id: string, schema: string, table: string, edits: RowEdit[], oneTransaction: boolean) =>
-    write(id, "write these row changes to the table", () => invoke<ApplyReport>("apply_edits", { id, schema, table, edits, oneTransaction })),
+    write(id, "write these row changes to the table", (confirmed) => invoke<ApplyReport>("apply_edits", { id, schema, table, edits, oneTransaction, confirmed })),
   editCurrentRows: (id: string, schema: string, table: string, edits: RowEdit[]) =>
     invoke<(CurrentRow | null)[]>("edit_current_rows", { id, schema, table, edits }),
   exportTable: (id: string, schema: string, table: string, options: ExportOptions, to: Destination) =>
@@ -612,27 +615,27 @@ export const api = {
   importSample: (id: string, schema: string, table: string, path: string, delimiter: string | null, mappings: ColumnMapping[], options: ImportOptions) =>
     invoke<ImportSample>("import_sample", { id, schema, table, path, delimiter, mappings, options }),
   importApply: (id: string, schema: string, table: string, path: string, delimiter: string | null, mappings: ColumnMapping[], options: ImportOptions, oneTransaction: boolean) =>
-    write(id, "import these rows into the table", () => invoke<ApplyReport>("import_apply", { id, schema, table, path, delimiter, mappings, options, oneTransaction })),
+    write(id, "import these rows into the table", (confirmed) => invoke<ApplyReport>("import_apply", { id, schema, table, path, delimiter, mappings, options, oneTransaction, confirmed })),
   compareTables: (left: CompareSide, right: CompareSide, key: string[], leftName: string, rightName: string) =>
     invoke<CompareResult>("compare_tables", { left, right, key, leftName, rightName }),
   redisScan: (id: string, db: number, pattern: string, kind: RedisKind | null, cursor: string) => invoke<RedisScan>("redis_scan", { id, db, pattern, kind, cursor }),
   redisKey: (id: string, db: number, key: string, offset: number) => invoke<RedisKeyDetail>("redis_key", { id, db, key, offset }),
-  redisEdit: (id: string, db: number, key: string, edit: RedisEdit) => write(id, "change this key", () => invoke<void>("redis_edit", { id, db, key, edit })),
-  redisRename: (id: string, db: number, key: string, newName: string) => write(id, "rename this key", () => invoke<void>("redis_rename", { id, db, key, newName })),
-  redisDelete: (id: string, db: number, key: string) => write(id, "delete this key", () => invoke<void>("redis_delete", { id, db, key })),
-  redisTtl: (id: string, db: number, key: string, seconds: number | null) => write(id, "change the expiry of this key", () => invoke<void>("redis_ttl", { id, db, key, seconds })),
+  redisEdit: (id: string, db: number, key: string, edit: RedisEdit) => write(id, "change this key", (confirmed) => invoke<void>("redis_edit", { id, db, key, edit, confirmed })),
+  redisRename: (id: string, db: number, key: string, newName: string) => write(id, "rename this key", (confirmed) => invoke<void>("redis_rename", { id, db, key, newName, confirmed })),
+  redisDelete: (id: string, db: number, key: string) => write(id, "delete this key", (confirmed) => invoke<void>("redis_delete", { id, db, key, confirmed })),
+  redisTtl: (id: string, db: number, key: string, seconds: number | null) => write(id, "change the expiry of this key", (confirmed) => invoke<void>("redis_ttl", { id, db, key, seconds, confirmed })),
   redisCommand: (id: string, db: number, line: string, confirmed: boolean) => invoke<RedisReply>("redis_command", { id, db, line, confirmed }),
   redisMemory: (id: string) => invoke<string | null>("redis_memory", { id }),
   mongoFind: (id: string, request: FindRequest) => invoke<FindResult>("mongo_find", { id, request }),
   /** Returns the new `_id` as Extended JSON. */
-  mongoInsert: (id: string, database: string, collection: string, document: string) => write(id, "insert this document", () => invoke<unknown>("mongo_insert", { id, database, collection, document })),
+  mongoInsert: (id: string, database: string, collection: string, document: string) => write(id, "insert this document", (confirmed) => invoke<unknown>("mongo_insert", { id, database, collection, document, confirmed })),
   /** `documentId` is the `_id` as Extended JSON text. */
   mongoReplace: (id: string, database: string, collection: string, documentId: string, document: string) =>
-    write(id, "replace this document", () => invoke<void>("mongo_replace", { id, database, collection, documentId, document })),
-  mongoDelete: (id: string, database: string, collection: string, documentId: string) => write(id, "delete this document", () => invoke<void>("mongo_delete", { id, database, collection, documentId })),
+    write(id, "replace this document", (confirmed) => invoke<void>("mongo_replace", { id, database, collection, documentId, document, confirmed })),
+  mongoDelete: (id: string, database: string, collection: string, documentId: string) => write(id, "delete this document", (confirmed) => invoke<void>("mongo_delete", { id, database, collection, documentId, confirmed })),
   mongoIndexes: (id: string, database: string, collection: string) => invoke<IndexInfo[]>("mongo_indexes", { id, database, collection }),
-  mongoCreateIndex: (id: string, request: IndexRequest) => write(id, "create this index", () => invoke<string>("mongo_create_index", { id, request })),
-  mongoDropIndex: (id: string, database: string, collection: string, name: string) => write(id, "drop this index", () => invoke<void>("mongo_drop_index", { id, database, collection, name })),
+  mongoCreateIndex: (id: string, request: IndexRequest) => write(id, "create this index", (confirmed) => invoke<string>("mongo_create_index", { id, request, confirmed })),
+  mongoDropIndex: (id: string, database: string, collection: string, name: string) => write(id, "drop this index", (confirmed) => invoke<void>("mongo_drop_index", { id, database, collection, name, confirmed })),
   mongoAggregate: (id: string, database: string, collection: string, pipeline: string) => invoke<AggregateResult>("mongo_aggregate", { id, database, collection, pipeline }),
   mongoExport: (id: string, request: DocumentQuery, format: DocumentFormat, encoding: ExportOptions["encoding"], to: Destination) =>
     invoke<ExportOutcome>("mongo_export", { id, request, format, encoding, to }),
@@ -645,6 +648,8 @@ export const api = {
   endSession: (id: string, console: string) => invoke<void>("end_session", { id, console }),
   consoleTxn: (id: string, console: string, action: "begin" | "commit" | "rollback", isolation: string) => invoke<void>("console_txn", { id, console, action, isolation }),
   historyList: (search: string | null, limit: number) => invoke<HistoryEntry[]>("history_list", { search, limit }),
+  /** The new name of a damaged history file replaced at startup, if one was. */
+  historySetAside: () => invoke<string | null>("history_set_aside"),
   historyClear: () => invoke<void>("history_clear"),
   historyKeep: (days: number) => invoke<void>("history_keep", { days }),
 };

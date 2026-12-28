@@ -33,3 +33,13 @@ describe("guard", () => {
     await guard("b", "x");
   });
 });
+
+describe("guard's answer", () => {
+  it("is true only when the person was asked and said yes, which the backend requires", async () => {
+    setProductionAsker(async () => true);
+    markProduction("answer-prod", true);
+    markProduction("answer-dev", false);
+    await expect(guard("answer-prod", "x")).resolves.toBe(true);
+    await expect(guard("answer-dev", "x")).resolves.toBe(false);
+  });
+});

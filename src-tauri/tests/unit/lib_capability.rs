@@ -6,8 +6,7 @@ use serde_json::Value;
 /// shell, fs, opener, http).
 #[test]
 fn the_window_gets_only_the_permissions_it_uses() {
-    let cap: Value =
-        serde_json::from_str(include_str!("../../capabilities/default.json")).unwrap();
+    let cap: Value = serde_json::from_str(include_str!("../../capabilities/default.json")).unwrap();
     let granted: Vec<&str> = cap["permissions"]
         .as_array()
         .unwrap()
@@ -18,6 +17,8 @@ fn the_window_gets_only_the_permissions_it_uses() {
         granted,
         [
             "core:default",
+            // Closing the window after asking about unsaved work.
+            "core:window:allow-destroy",
             "dialog:allow-open",
             "dialog:allow-save",
             "updater:allow-check",

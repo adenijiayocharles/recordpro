@@ -223,8 +223,7 @@ async fn live_edits_documents_and_indexes_and_aggregates() {
         .unwrap();
 
     // Replace keeps the type of a field the editor left alone.
-    let edited =
-        format!(r#"{{ "_id": {id_text}, "name": "a2", "n": {{ "$numberLong": "5" }} }}"#);
+    let edited = format!(r#"{{ "_id": {id_text}, "name": "a2", "n": {{ "$numberLong": "5" }} }}"#);
     mongo
         .replace("rp_edit", "things", &id_text, &edited)
         .await

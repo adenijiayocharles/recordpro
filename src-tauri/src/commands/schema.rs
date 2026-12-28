@@ -108,6 +108,7 @@ async fn plan_changes(
 
 /// Runs pending structure changes. The statements are written again here from
 /// the structured changes; no SQL text from the front end is executed.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn apply_changes(
     id: String,
@@ -116,9 +117,11 @@ pub async fn apply_changes(
     changes: Vec<Change>,
     one_transaction: bool,
     confirm_destructive: bool,
+    confirmed: bool,
     state: State<'_, AppState>,
 ) -> AppResult<ApplyReport> {
     let conn = state.conns.get(&id).await?;
+    conn.may_change(confirmed)?;
     if conn.config.advanced.read_only {
         return Err(AppError::Invalid("This data source is read-only".into()));
     }
@@ -135,11 +138,16 @@ pub async fn apply_changes(
 }
 
 /// The tables and views already in `schema`, after checking the schema exists.
-async fn tables_in(conn: &crate::connection::state::OpenConn, schema: &str) -> AppResult<Vec<String>> {
+async fn tables_in(
+    conn: &crate::connection::state::OpenConn,
+    schema: &str,
+) -> AppResult<Vec<String>> {
     let all = conn.db.schema().await?;
     match all.schemas.iter().find(|s| s.name == schema) {
         Some(s) => Ok(s.tables.iter().map(|t| t.name.clone()).collect()),
-        None => Err(AppError::Invalid(format!("There is no schema named {schema}"))),
+        None => Err(AppError::Invalid(format!(
+            "There is no schema named {schema}"
+        ))),
     }
 }
 
@@ -163,9 +171,11 @@ pub async fn create_table(
     id: String,
     schema: String,
     table: change::NewTable,
+    confirmed: bool,
     state: State<'_, AppState>,
 ) -> AppResult<ApplyReport> {
     let conn = state.conns.get(&id).await?;
+    conn.may_change(confirmed)?;
     if conn.config.advanced.read_only {
         return Err(AppError::Invalid("This data source is read-only".into()));
     }
@@ -193,9 +203,11 @@ pub async fn create_view(
     id: String,
     schema: String,
     view: change::NewView,
+    confirmed: bool,
     state: State<'_, AppState>,
 ) -> AppResult<ApplyReport> {
     let conn = state.conns.get(&id).await?;
+    conn.may_change(confirmed)?;
     if conn.config.advanced.read_only {
         return Err(AppError::Invalid("This data source is read-only".into()));
     }
@@ -209,17 +221,17 @@ async fn planned_schema(
     name: &str,
     encoding: &change::Encoding,
 ) -> AppResult<Vec<Planned>> {
-    let existing: Vec<String> = conn.db.schema().await?.schemas.into_iter().map(|s| s.name).collect();
+    let existing: Vec<String> = conn
+        .db
+        .schema()
+        .await?
+        .schemas
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
     let named = !conn.config.database.trim().is_empty();
     let known = conn.db.charsets().await?;
-    change::plan_create_schema(
-        conn.config.driver,
-        name,
-        &existing,
-        named,
-        encoding,
-        &known,
-    )
+    change::plan_create_schema(conn.config.driver, name, &existing, named, encoding, &known)
 }
 
 /// The character sets to choose from for a new MySQL database.
@@ -248,9 +260,11 @@ pub async fn create_schema(
     id: String,
     name: String,
     encoding: change::Encoding,
+    confirmed: bool,
     state: State<'_, AppState>,
 ) -> AppResult<ApplyReport> {
     let conn = state.conns.get(&id).await?;
+    conn.may_change(confirmed)?;
     if conn.config.advanced.read_only {
         return Err(AppError::Invalid("This data source is read-only".into()));
     }
@@ -292,9 +306,11 @@ pub async fn drop_schema(
     id: String,
     name: String,
     cascade: bool,
+    confirmed: bool,
     state: State<'_, AppState>,
 ) -> AppResult<ApplyReport> {
     let conn = state.conns.get(&id).await?;
+    conn.may_change(confirmed)?;
     if conn.config.advanced.read_only {
         return Err(AppError::Invalid("This data source is read-only".into()));
     }
@@ -324,9 +340,11 @@ pub async fn apply_edits(
     table: String,
     edits: Vec<RowEdit>,
     one_transaction: bool,
+    confirmed: bool,
     state: State<'_, AppState>,
 ) -> AppResult<ApplyReport> {
     let conn = state.conns.get(&id).await?;
+    conn.may_change(confirmed)?;
     if conn.config.advanced.read_only {
         return Err(AppError::Invalid("This data source is read-only".into()));
     }

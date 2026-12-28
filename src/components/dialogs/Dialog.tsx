@@ -1,4 +1,4 @@
-import { useId, type FormEvent, type ReactNode, type Ref } from "react";
+import { useId, useRef, type FormEvent, type ReactNode, type Ref } from "react";
 import { Icon, PATHS } from "@/components/common/Icon";
 import { useEscape } from "@/lib/hooks/useEscape";
 
@@ -30,7 +30,12 @@ interface Props {
 /** The frame every dialog shares: backdrop, panel, heading, close button, Escape and accessible name. */
 export function Dialog({ title, label, onClose, busy = false, escape, closeButton = true, className = "", as = "div", onSubmit, formRef, role = "dialog", children }: Props) {
   const titleId = useId();
-  useEscape(onClose, escape ?? !busy);
+  const overlay = useRef<HTMLDivElement>(null);
+  // The last modal in the page is the one on top.
+  useEscape(onClose, escape ?? !busy, () => {
+    const all = document.querySelectorAll('[aria-modal="true"]');
+    return all[all.length - 1]?.closest(".overlay") === overlay.current;
+  });
   const props = {
     className: ("dialog " + className).trim(),
     role,
@@ -49,7 +54,7 @@ export function Dialog({ title, label, onClose, busy = false, escape, closeButto
     </div>
   );
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
+    <div className="overlay" ref={overlay} onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
       {as === "form" ? (
         <form ref={formRef} {...props} onSubmit={onSubmit}>
           {head}
