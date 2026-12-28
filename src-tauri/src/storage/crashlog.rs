@@ -25,6 +25,12 @@ pub fn install(path: PathBuf, version: String) {
 }
 
 fn record(path: &Path, version: &str, place: &str) -> std::io::Result<()> {
+    append(path, version, &format!("crashed at {place}"))
+}
+
+/// Add a dated line to a log that only its owner can read, starting it again
+/// once it is full.
+pub(crate) fn append(path: &Path, version: &str, what: &str) -> std::io::Result<()> {
     let full = std::fs::metadata(path).is_ok_and(|m| m.len() >= MAX_BYTES);
     let mut options = std::fs::OpenOptions::new();
     options.create(true);
@@ -39,10 +45,7 @@ fn record(path: &Path, version: &str, place: &str) -> std::io::Result<()> {
     let at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    writeln!(
-        options.open(path)?,
-        "{at} RecordPro {version} crashed at {place}"
-    )
+    writeln!(options.open(path)?, "{at} RecordPro {version} {what}")
 }
 
 #[cfg(test)]

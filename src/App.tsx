@@ -30,6 +30,7 @@ import { useAppMenu } from "@/lib/hooks/useAppMenu";
 import { useGlobalErrors } from "@/lib/hooks/useGlobalErrors";
 import { useIconTooltips } from "@/lib/hooks/useIconTooltips";
 import { useNoBrowserMenu } from "@/lib/hooks/useNoBrowserMenu";
+import { useKeyboardMenu } from "@/lib/hooks/useKeyboardMenu";
 import { useShortcuts } from "@/lib/hooks/useShortcuts";
 
 const NewViewDialog = lazy(() => import("@/components/dialogs/NewViewDialog").then((m) => ({ default: m.NewViewDialog })));
@@ -97,7 +98,10 @@ export default function App() {
   useGlobalErrors(setNotice);
   useIconTooltips();
   useNoBrowserMenu();
+  useKeyboardMenu();
   useCloseGuard(hasUnsaved, guardAll);
+  // Restarting into an update ends the app without the window's close prompt, so it asks here.
+  const mayRestart = () => new Promise<boolean>((resolve) => guardAll(() => resolve(true), () => resolve(false)));
 
   const [connecting, setConnecting] = useState<Set<string>>(new Set());
   const [canRun, setCanRun] = useState(false);
@@ -331,13 +335,13 @@ export default function App() {
   const updateEl = dialogs.updateAsk && update.phase === "available" && (
     <ConfirmDialog
       title={`Install RecordPro ${update.version}?`}
-      message="RecordPro downloads the update and restarts. Open consoles with an uncommitted transaction and edits you have not saved are lost, so finish those first."
+      message="RecordPro downloads the update and restarts. If a console has an uncommitted transaction or a tab has unsaved edits when the download finishes, it asks before restarting."
       confirmLabel="Install and restart"
       confirmVariant="primary"
       onCancel={() => close("updateAsk")}
       onConfirm={() => {
         close("updateAsk");
-        void updater.install();
+        void updater.install(mayRestart);
       }}
     />
   );
@@ -598,6 +602,7 @@ export default function App() {
         tab={activeTab}
         status={status}
         onInstallUpdate={() => show("updateAsk", true)}
+        onRestartUpdate={() => void updater.restart(mayRestart)}
         onUpdateProblem={() => show("settings", { at: "updates" })}
       />
       {updateEl}

@@ -117,7 +117,8 @@ pub async fn test_connection(
         secrets::exposed(&ssh),
         &state.dir,
     )
-    .await?;
+    .await
+    .inspect_err(|e| state.log.connection_failed("test", config.driver, e))?;
     Ok(TestResult {
         version: outcome.version,
         millis: outcome.millis,
@@ -171,13 +172,32 @@ pub async fn test_tunnel(
 #[tauri::command]
 pub async fn connect(id: String, state: State<'_, AppState>) -> AppResult<Opened> {
     let config = state.store.get(&id)?;
+    connect_saved(&config, &state)
+        .await
+        .inspect_err(|e| state.log.connection_failed("connect", config.driver, e))
+}
+
+/// Note an error the window caught, by kind and place only.
+#[tauri::command]
+pub async fn log_screen_error(
+    source: String,
+    name: String,
+    place: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    state.log.screen_failed(&source, &name, &place);
+    Ok(())
+}
+
+async fn connect_saved(config: &ConnectionConfig, state: &AppState) -> AppResult<Opened> {
+    let id = config.id.clone();
     let (password, ssh) = {
         let store = state.secrets.clone();
         let account = id.clone();
         blocking(move || secrets::resolve(store.as_ref(), &account, &Secrets::default())).await?
     };
     let conn = state::open(
-        &config,
+        config,
         secrets::exposed(&password),
         secrets::exposed(&ssh),
         &state.dir,
@@ -249,6 +269,38 @@ pub async fn table_page(
             Some(&stop),
         )
         .await
+}
+
+/// Rows in a table, or matching `filter`, asked for apart from the page so that
+/// a big table's rows do not wait for it. It runs as a page does, with the same
+/// read-only protection for the filter, and `cancel_page` stops it.
+#[tauri::command]
+pub async fn table_count(
+    id: String,
+    schema: String,
+    table: String,
+    filter: Option<String>,
+    job: String,
+    state: State<'_, AppState>,
+) -> AppResult<i64> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let _running = state.exports.start(job, stop.clone());
+    let page = state
+        .conns
+        .get(&id)
+        .await?
+        .page_watched(
+            &schema,
+            &table,
+            None,
+            0,
+            1,
+            None,
+            filter.as_deref(),
+            Some(&stop),
+        )
+        .await?;
+    Ok(page.total)
 }
 
 /// Stop the table page `job` is loading.

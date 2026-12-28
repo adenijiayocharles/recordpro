@@ -60,7 +60,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   const [picked, setPicked] = useState<{ from: number; to: number } | null>(null);
   const {
     sort, setSort, pageIndex, setPageIndex, page, error, loading, filter, filterDraft, setFilterDraft, filterError, slow, stop,
-    orderDraft, setOrderDraft, orderError, applyFilter, run, cycleSort, reloads, reload, offset, total, shown, from, to, lastPage,
+    orderDraft, setOrderDraft, orderError, applyFilter, run, cycleSort, reloads, reload, offset, total, counting, shown, from, to, lastPage,
   } = useTablePage({ conn, schema, table, view, externalReload, onFilterApplied: () => setPicked(null) });
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
   // A followed foreign key asks this table to show one row: apply its condition once per request.
@@ -77,6 +77,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   const [saveError, setSaveError] = useState<string | null>(null);
   // Why the keys could not be read, shown instead of a loading message that would never end.
   const [pending, setPending] = useState<Change[]>([]);
+  const [discarding, setDiscarding] = useState<"rows" | "structure" | null>(null);
   const [dialog, setDialog] = useState<"column" | "index" | "review" | "review-rows" | null>(null);
   // Pending row edits, from the data grid.
   const [rowEdits, setRowEdits] = useState<RowEdit[]>([]);
@@ -345,7 +346,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       onStatus({ rows: ddl ? `${ddl.split("\n").length} lines · read-only` : undefined });
     } else {
       onStatus({
-        rows: page ? `${formatCount(shown)} of ${formatCount(total)} rows loaded` : undefined,
+        rows: page ? `${formatCount(shown)}${total === null ? "" : ` of ${formatCount(total)}`} rows loaded` : undefined,
         column: selected ? describeColumn(selected) : undefined,
       });
     }
@@ -368,7 +369,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
               <Icon d={PATHS.prev} size={14} />
             </button>
             <span className="pager-text" aria-live="polite">
-              {page ? (total === 0 ? "0 rows" : `${formatCount(from)}–${formatCount(to)} of ${formatCount(total)}`) : "…"}
+              {page ? (total === 0 ? "0 rows" : `${formatCount(from)}–${formatCount(to)}${total !== null ? ` of ${formatCount(total)}` : counting ? " of …" : ""}`) : "…"}
             </span>
             <button type="button" aria-label="Next page" disabled={pageIndex >= lastPage} onClick={() => setPageIndex((i) => i + 1)}>
               <Icon d={PATHS.next} size={14} />
@@ -387,7 +388,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
             <button type="button" className="icon-btn bordered" aria-label="Delete row" disabled={!canEditRows || pickedRows.length === 0} title={whyNotEditable ?? (pickedRows.length === 0 ? "Select rows by their numbers first (drag down the numbers to pick several), then delete them" : `Delete ${pickedRows.length === 1 ? "the selected row" : `${pickedRows.length} selected rows`}`)} onClick={() => deleteRows()}>
               <Icon d={PATHS.trash} size={15} />
             </button>
-            <button type="button" className="icon-btn bordered" aria-label="Undo all changes" disabled={rowEdits.length === 0} title={rowEdits.length === 0 ? "No changes to undo" : `Undo ${rowEdits.length} ${rowEdits.length === 1 ? "change" : "changes"}`} onClick={() => (setRowEdits([]), setPicked(null))}>
+            <button type="button" className="icon-btn bordered" aria-label="Undo all changes" disabled={rowEdits.length === 0} title={rowEdits.length === 0 ? "No changes to undo" : `Undo ${rowEdits.length} ${rowEdits.length === 1 ? "change" : "changes"}`} onClick={() => setDiscarding("rows")}>
               <Icon d={PATHS.undo} size={15} />
             </button>
             <button type="button" className="icon-btn bordered apply-btn" aria-label={`Review and apply${rowEdits.length > 0 ? ` ${rowEdits.length} changes` : ""}`} disabled={rowEdits.length === 0} title={rowEdits.length === 0 ? (whyNotEditable ?? "Double-click a cell to edit it") : `Review and apply ${rowEdits.length} ${rowEdits.length === 1 ? "change" : "changes"}`} onClick={() => setDialog("review-rows")}>
@@ -433,7 +434,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       </div>
 
       {view === "structure" ? (
-        <StructureView table={table.name} detail={detail} error={detailError} pending={pending} pendingSql={pendingSql} pendingProblem={pendingProblem} onDiscard={() => setPending([])} onAction={detail && detail.kind !== "view" && !conn.config.advanced.read_only ? onRowAction : null} canChangeType={conn.config.driver === "postgres"} />
+        <StructureView table={table.name} detail={detail} error={detailError} pending={pending} pendingSql={pendingSql} pendingProblem={pendingProblem} onDiscard={() => setDiscarding("structure")} onAction={detail && detail.kind !== "view" && !conn.config.advanced.read_only ? onRowAction : null} canChangeType={conn.config.driver === "postgres"} />
       ) : view === "ddl" ? (
         <>
           {saveError && (
@@ -457,6 +458,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
         orderError={orderError}
         orderApplied={orderDraft === formatOrderBy(sort)}
         total={total}
+        counting={counting}
         onRun={run}
         onClearFilter={() => applyFilter("")}
         onClearOrder={() => (setOrderDraft(""), setSort(null), setPageIndex(0))}
@@ -472,7 +474,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
         </div>
       ) : (
         <div className={"grid-wrap" + (loading ? " loading" : "")} aria-busy={loading} style={{ position: "relative" }}>
-          {page && page.total === 0 && (
+          {page && total === 0 && (
             <p className="results-empty overlay-note">
               {table.name} has no rows.
             </p>
@@ -530,6 +532,21 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
           currentType={detail.columns.find((c) => c.name === edit.column)?.data_type ?? ""}
           onCancel={() => setEdit(null)}
           onAdd={(c) => (queue(c), setEdit(null))}
+        />
+      )}
+      {discarding && (
+        <ConfirmDialog
+          title="Discard pending changes?"
+          message={discarding === "rows" ? "Every row change not yet applied will be lost." : "Every structure change not yet applied will be lost."}
+          confirmLabel="Discard changes"
+          onCancel={() => setDiscarding(null)}
+          onConfirm={() => {
+            if (discarding === "rows") {
+              setRowEdits([]);
+              setPicked(null);
+            } else setPending([]);
+            setDiscarding(null);
+          }}
         />
       )}
       {confirmingDelete && (

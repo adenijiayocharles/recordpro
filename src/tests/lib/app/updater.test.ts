@@ -143,3 +143,38 @@ describe("schedule", () => {
     stop();
   });
 });
+
+describe("installing over unsaved work", () => {
+  it("asks after the download, and does not restart on a no", async () => {
+    const order: string[] = [];
+    const { u, relaunch } = make(async () => found("0.2.0", async () => void order.push("downloaded")));
+    await u.checkNow();
+    await u.install(async () => {
+      order.push("asked");
+      return false;
+    });
+    expect(order).toEqual(["downloaded", "asked"]);
+    expect(relaunch).not.toHaveBeenCalled();
+    expect(u.getState()).toEqual({ phase: "ready", version: "0.2.0" });
+  });
+
+  it("restarts later once the answer is yes, and keeps waiting on a no", async () => {
+    const { u, relaunch } = make(async () => found("0.2.0"));
+    await u.checkNow();
+    await u.install(async () => false);
+    await u.restart(async () => false);
+    expect(u.getState().phase).toBe("ready");
+    await u.restart(async () => true);
+    expect(relaunch).toHaveBeenCalledOnce();
+  });
+
+  it("does not check again or install twice while waiting for the restart", async () => {
+    const check = vi.fn(async () => found("0.2.0"));
+    const { u } = make(check);
+    await u.checkNow();
+    await u.install(async () => false);
+    await u.checkNow();
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(u.getState().phase).toBe("ready");
+  });
+});

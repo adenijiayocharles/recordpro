@@ -1,0 +1,5 @@
+# The version CI and releases build with. Raise it on purpose, in its own change,
+# together with `toolchain:` in .github/workflows/.
+[toolchain]
+channel = "1.101.0"
+components = ["clippy", "rustfmt"]

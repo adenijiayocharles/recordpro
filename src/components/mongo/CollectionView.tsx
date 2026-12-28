@@ -37,6 +37,18 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
   const [running, setRunning] = useState(false);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const latest = useRef(0);
+  /** The query now running, by the name Stop ends it with. */
+  const job = useRef<string | null>(null);
+  /** End the query nobody is waiting for any more. */
+  const drop = useCallback(() => {
+    if (job.current) void api.cancelPage(job.current).catch(() => {});
+    job.current = null;
+  }, []);
+  const start = useCallback(() => {
+    drop();
+    return (job.current = crypto.randomUUID());
+  }, [drop]);
+  useEffect(() => drop, [drop]);
   /** The query on screen; paging repeats it, whatever the boxes now say. */
   const [applied, setApplied] = useState(DEFAULTS);
   /** `skip` of every page up to the one shown, for going back. */
@@ -62,7 +74,7 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
       setRunning(true);
       setError(null);
       try {
-        const found = await api.mongoFind(conn.id, { database, collection, ...query, limit, skip: pages[pages.length - 1] });
+        const found = await api.mongoFind(conn.id, { database, collection, ...query, limit, skip: pages[pages.length - 1] }, start());
         // A slower, older find must not replace a newer one.
         if (ticket !== latest.current) return null;
         setResult(found);
@@ -80,7 +92,7 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
         return null;
       }
     },
-    [conn.id, database, collection],
+    [conn.id, database, collection, start],
   );
 
   useEffect(() => {
@@ -106,7 +118,7 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
     setRunning(true);
     setError(null);
     try {
-      const out = await api.mongoAggregate(conn.id, database, collection, pipeline);
+      const out = await api.mongoAggregate(conn.id, database, collection, pipeline, start());
       if (ticket !== latest.current) return;
       setAgg(out);
       setOpen(new Set(out.documents.length ? [documentKey(out.documents[0], 0)] : []));
@@ -124,8 +136,13 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
     if (found && found.documents.length === 0 && starts.length > 1) await find(applied, starts.slice(0, -1));
   };
 
+  const stop = () => {
+    if (job.current) void api.cancelPage(job.current).catch((e) => setError(`Could not stop it: ${errorMessage(e)}`));
+  };
+
   const switchMode = (next: "find" | "aggregate") => {
     latest.current++; // an answer still on its way belongs to the other mode
+    drop();
     setRunning(false);
     setError(null);
     setMode(next);
@@ -206,6 +223,11 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
             <Button type="submit" variant="primary" disabled={running}>
               {running ? "Running…" : "Run"}
             </Button>
+            {running && (
+              <Button type="button" onClick={stop}>
+                Stop
+              </Button>
+            )}
             <Button type="button" onClick={() => setPipeline(NEW_PIPELINE)}>
               Reset
             </Button>
@@ -229,6 +251,11 @@ export function CollectionView({ conn, database, collection, active, onStatus }:
         <Button type="submit" variant="primary">
           {running ? "Finding…" : "Find"}
         </Button>
+        {running && mode === "find" && (
+          <Button type="button" onClick={stop}>
+            Stop
+          </Button>
+        )}
         <Button
           type="button"
           onClick={() => {

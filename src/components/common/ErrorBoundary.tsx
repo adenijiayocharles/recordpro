@@ -1,5 +1,6 @@
 import { Component, type ReactNode } from "react";
 import { Button } from "@/components/common/ui";
+import { logScreenError } from "@/lib/app/screenError";
 
 interface Props {
   children: ReactNode;
@@ -27,6 +28,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: unknown, info: { componentStack?: string | null }) {
     console.error(`RecordPro: ${this.props.what} failed to draw`, error, info.componentStack);
+    logScreenError("draw", error);
   }
 
   render() {

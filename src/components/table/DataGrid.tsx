@@ -3,6 +3,7 @@ import { CellEditor } from "@/components/table/CellEditor";
 import { JsonPanel } from "@/components/table/JsonPanel";
 import { CellModal } from "@/components/dialogs/CellModal";
 import { ContextMenu, type MenuItem } from "@/components/common/ContextMenu";
+import { asksForMenu, openMenuOn } from "@/lib/hooks/useKeyboardMenu";
 import { buildCellMenu, cellsText, planNewRows, planPaste, targetCells } from "@/components/table/cellMenu";
 import { useFlash } from "@/lib/hooks/useFlash";
 import { cellColor, cellText } from "@/lib/grid/cellDisplay";
@@ -276,6 +277,13 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
     if (e.target !== e.currentTarget || tableRows.length === 0 || headers.length === 0) return;
     const last = { row: tableRows.length - 1, col: headers.length - 1 };
     const at = active ?? { row: 0, col: 0 };
+    if (asksForMenu(e)) {
+      // The focus is on the grid, so the menu is asked of the active cell.
+      e.preventDefault();
+      const cell = document.getElementById(cellId(at.row, at.col));
+      if (cell) openMenuOn(cell);
+      return;
+    }
     let next: { row: number; col: number };
     switch (e.key) {
       case "ArrowDown": next = { ...at, row: Math.min(last.row, at.row + 1) }; break;

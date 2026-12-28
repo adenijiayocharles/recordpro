@@ -38,6 +38,15 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
     setPos({ x: Math.max(4, Math.min(x, window.innerWidth - r.width - 4)), y: Math.max(4, Math.min(y, window.innerHeight - r.height - 4)) });
   }, [x, y]);
 
+  // Where the focus was, to go back to: otherwise a keyboard user starts again from the top.
+  useLayoutEffect(() => {
+    const before = document.activeElement;
+    const menu = ref.current;
+    return () => {
+      if (menu?.contains(document.activeElement) && before instanceof HTMLElement && before.isConnected) before.focus();
+    };
+  }, []);
+
   useEffect(() => {
     ref.current?.focus();
     const away = (e: Event) => {

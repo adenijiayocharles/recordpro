@@ -5,17 +5,19 @@
 //! leave as canonical Extended JSON, so an ObjectId, a date or a 64-bit number
 //! keeps its type on the way through the front end.
 
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use mongodb::Client;
 use mongodb::bson::{Bson, Document, doc};
 use mongodb::options::{ClientOptions, Credential, ServerAddress, Tls, TlsOptions};
 use mongodb::results::CollectionType;
+use mongodb::{Client, ClientSession};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::connection::config::{ConnectionConfig, SslMode};
 use crate::connection::tunnel::expand_home;
+use crate::db::watch::{Watch, watched};
 use crate::db::{Schema, SchemaInfo, TableInfo, TableKind};
 use crate::error::{AppError, AppResult};
 
@@ -575,12 +577,68 @@ impl Mongo {
             .map_err(failed)
     }
 
-    /// Run a read-only pipeline. `$out` and `$merge` are refused.
+    /// `find`, ended on the server when `stop` is set.
+    pub async fn find_watched(
+        &self,
+        request: &FindRequest,
+        stop: &AtomicBool,
+    ) -> AppResult<FindResult> {
+        let mut session = self.client.start_session().await.map_err(failed)?;
+        let id = session.id().clone();
+        let watch = Watch {
+            limit: None,
+            stop: Some(stop),
+        };
+        watched(watch, self.find_in(request, &mut session), || self.end(&id)).await
+    }
+
+    /// `aggregate`, ended on the server when `stop` is set.
+    pub async fn aggregate_watched(
+        &self,
+        database: &str,
+        collection: &str,
+        pipeline: &str,
+        stop: &AtomicBool,
+    ) -> AppResult<AggregateResult> {
+        let mut session = self.client.start_session().await.map_err(failed)?;
+        let id = session.id().clone();
+        let watch = Watch {
+            limit: None,
+            stop: Some(stop),
+        };
+        let work = self.aggregate_in(database, collection, pipeline, &mut session);
+        watched(watch, work, || self.end(&id)).await
+    }
+
+    /// Stop whatever a session is running. An account may always end its own.
+    /// If this fails the query's own time limit still ends it.
+    async fn end(&self, session: &Document) {
+        let _ = self
+            .client
+            .database("admin")
+            .run_command(doc! { "killSessions": [session.clone()] })
+            .await;
+    }
+
+    #[cfg(test)]
     pub async fn aggregate(
         &self,
         database: &str,
         collection: &str,
         pipeline: &str,
+    ) -> AppResult<AggregateResult> {
+        let mut session = self.client.start_session().await.map_err(failed)?;
+        self.aggregate_in(database, collection, pipeline, &mut session)
+            .await
+    }
+
+    /// Run a read-only pipeline. `$out` and `$merge` are refused.
+    async fn aggregate_in(
+        &self,
+        database: &str,
+        collection: &str,
+        pipeline: &str,
+        session: &mut ClientSession,
     ) -> AppResult<AggregateResult> {
         let pipeline = parse_pipeline(pipeline)?;
         let started = std::time::Instant::now();
@@ -590,11 +648,12 @@ impl Mongo {
             .collection::<Document>(collection)
             .aggregate(pipeline)
             .max_time(self.query_timeout)
+            .session(&mut *session)
             .await
             .map_err(failed)?;
         let (mut documents, mut bytes) = (Vec::new(), 0);
         let (mut capped, mut truncated) = (false, false);
-        while cursor.advance().await.map_err(failed)? {
+        while cursor.advance(session).await.map_err(failed)? {
             if documents.len() as i64 >= MAX_LIMIT {
                 capped = true;
                 break;
@@ -652,7 +711,17 @@ impl Mongo {
         Ok(documents)
     }
 
+    #[cfg(test)]
     pub async fn find(&self, request: &FindRequest) -> AppResult<FindResult> {
+        let mut session = self.client.start_session().await.map_err(failed)?;
+        self.find_in(request, &mut session).await
+    }
+
+    async fn find_in(
+        &self,
+        request: &FindRequest,
+        session: &mut ClientSession,
+    ) -> AppResult<FindResult> {
         let filter = parse_document("Filter", &request.filter)?;
         let mut sort = parse_document("Sort", &request.sort)?;
         // Skipping through pages needs a fixed order, and natural order is not one.
@@ -675,11 +744,11 @@ impl Mongo {
         if !project.is_empty() {
             find = find.projection(project);
         }
-        let mut cursor = find.await.map_err(failed)?;
+        let mut cursor = find.session(&mut *session).await.map_err(failed)?;
         let mut documents = Vec::new();
         let mut bytes = 0;
         let mut truncated = false;
-        while cursor.advance().await.map_err(failed)? {
+        while cursor.advance(session).await.map_err(failed)? {
             bytes += cursor.current().as_bytes().len();
             if bytes > MAX_RESULT_BYTES && !documents.is_empty() {
                 truncated = true;
@@ -698,6 +767,7 @@ impl Mongo {
             collection
                 .count_documents(filter)
                 .max_time(count_limit)
+                .session(&mut *session)
                 .await
                 .ok()
         };

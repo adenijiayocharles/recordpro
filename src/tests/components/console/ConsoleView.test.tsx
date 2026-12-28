@@ -80,4 +80,13 @@ describe("the console", () => {
     expect(screen.queryByText(/Transaction open/)).toBeNull();
     saveSettings({ ...getSettings(), transaction: "auto" });
   });
+
+  it("says when Stop did not work", async () => {
+    api.runQuery.mockReturnValue(new Promise(() => {}));
+    api.cancelQuery.mockRejectedValueOnce({ code: "database", message: "server unreachable" });
+    open("select 1");
+    await act(async () => header!());
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Stop" })));
+    expect(screen.getByText(/Could not stop it: server unreachable/)).toBeTruthy();
+  });
 });

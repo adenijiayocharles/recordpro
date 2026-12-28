@@ -9,11 +9,12 @@ interface Props {
   status: Status;
   /** The user clicked "Update available". */
   onInstallUpdate: () => void;
+  onRestartUpdate: () => void;
   /** The user clicked "Update failed"; Settings shows the reason. */
   onUpdateProblem: () => void;
 }
 
-export function StatusBar({ conn, tab, status, onInstallUpdate, onUpdateProblem }: Props) {
+export function StatusBar({ conn, tab, status, onInstallUpdate, onRestartUpdate, onUpdateProblem }: Props) {
   const update = useUpdate();
   const scope = scopeOf(conn, tab);
   return (
@@ -39,6 +40,11 @@ export function StatusBar({ conn, tab, status, onInstallUpdate, onUpdateProblem 
           Downloading {update.version}
           {update.total ? ` · ${Math.min(100, Math.round((update.done / update.total) * 100))}%` : "…"}
         </span>
+      )}
+      {update.phase === "ready" && (
+        <button type="button" className="status-link" onClick={onRestartUpdate} title="The update is installed. Restart RecordPro to use it">
+          Restart to finish updating to {update.version}
+        </button>
       )}
       {update.phase === "installed" && (
         <span className="status-item" role="status">

@@ -18,6 +18,7 @@ use crate::storage::store::ConnectionStore;
 /// Everything the commands share.
 pub struct AppState {
     pub dir: PathBuf,
+    pub log: crate::storage::errorlog::ErrorLog,
     pub store: Arc<ConnectionStore>,
     pub secrets: Arc<dyn SecretStore>,
     pub history: History,

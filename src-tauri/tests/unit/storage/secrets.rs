@@ -259,3 +259,20 @@ fn a_save_that_fails_leaves_the_secrets_as_they_were() {
     let (password, _) = resolve(&store, "a", &Secrets::default()).unwrap();
     assert_eq!(password.unwrap().as_str(), "old");
 }
+
+/// The one test that uses the real Keychain, so it only runs when asked for:
+/// `cargo test keychain_round_trip -- --ignored`. It removes what it writes.
+#[test]
+#[ignore = "writes to the real macOS Keychain"]
+fn keychain_round_trip() {
+    let account = format!("test-{}", uuid::Uuid::new_v4());
+    let keychain = Keychain;
+    keychain.set(&account, "first").unwrap();
+    keychain.set(&account, "second").unwrap();
+    let read = keychain
+        .get(&account)
+        .map(|s| s.map(|s| exposed(&Some(s)).map(str::to_string)));
+    keychain.delete(&account).unwrap();
+    assert_eq!(read.unwrap(), Some(Some("second".to_string())));
+    assert!(keychain.get(&account).unwrap().is_none());
+}
