@@ -132,16 +132,20 @@ pub fn default_dirs() -> Vec<PathBuf> {
     {
         dirs.extend(windows_dirs(Path::new(&program_files)));
     }
-    for fixed in [
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        "/usr/local/mysql/bin",
-    ] {
-        dirs.push(fixed.into());
+    // Not on Windows, where "/usr/local/bin" is a folder on the current drive
+    // that any user of the PC may create and put a program in.
+    if cfg!(not(windows)) {
+        for fixed in [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/usr/local/mysql/bin",
+        ] {
+            dirs.push(fixed.into());
+        }
+        dirs.extend(bins("/opt/homebrew/opt"));
+        dirs.extend(bins("/usr/local/opt"));
+        dirs.extend(bins("/Applications/Postgres.app/Contents/Versions"));
     }
-    dirs.extend(bins("/opt/homebrew/opt"));
-    dirs.extend(bins("/usr/local/opt"));
-    dirs.extend(bins("/Applications/Postgres.app/Contents/Versions"));
     let mut seen = std::collections::HashSet::new();
     dirs.retain(|dir| seen.insert(dir.clone()));
     dirs
@@ -162,6 +166,6 @@ pub fn status(name: &str, tool: Option<Tool>, minimum: Option<u32>) -> ToolStatu
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "../../../../tests/unit/transfer/schema_export/tools/find.rs"]
 mod tests;

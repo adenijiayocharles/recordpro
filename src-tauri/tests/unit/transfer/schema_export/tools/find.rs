@@ -1,8 +1,10 @@
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::*;
 
+#[cfg(unix)]
 fn fake(dir: &Path, name: &str, version: &str) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let path = dir.join(name);
@@ -62,6 +64,7 @@ fn versions_are_read_from_each_tools_own_wording() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn the_settings_folder_wins_and_otherwise_the_newest() {
     let root = tempfile::tempdir().unwrap();
@@ -104,6 +107,7 @@ fn a_tool_older_than_the_server_is_not_used() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_beta_is_used_only_when_nothing_else_will_do() {
     let root = tempfile::tempdir().unwrap();
@@ -120,6 +124,7 @@ fn a_beta_is_used_only_when_nothing_else_will_do() {
     assert_eq!(find_for("pg_dump", None, &dirs, 19).unwrap().path, early);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_companion_tool_comes_from_the_same_folder() {
     let root = tempfile::tempdir().unwrap();
@@ -134,4 +139,13 @@ fn a_companion_tool_comes_from_the_same_folder() {
     };
     assert_eq!(beside(&dump, "pg_restore").unwrap().path, restore);
     assert!(beside(&dump, "psql").is_none());
+}
+
+#[test]
+fn only_folders_named_in_full_are_searched() {
+    let relative: Vec<PathBuf> = default_dirs()
+        .into_iter()
+        .filter(|dir| !dir.is_absolute())
+        .collect();
+    assert!(relative.is_empty(), "{relative:?}");
 }
