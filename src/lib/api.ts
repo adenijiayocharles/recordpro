@@ -626,7 +626,7 @@ export const api = {
   redisTtl: (id: string, db: number, key: string, seconds: number | null) => write(id, "change the expiry of this key", (confirmed) => invoke<void>("redis_ttl", { id, db, key, seconds, confirmed })),
   redisCommand: (id: string, db: number, line: string, confirmed: boolean) => invoke<RedisReply>("redis_command", { id, db, line, confirmed }),
   redisMemory: (id: string) => invoke<string | null>("redis_memory", { id }),
-  mongoFind: (id: string, request: FindRequest) => invoke<FindResult>("mongo_find", { id, request }),
+  mongoFind: (id: string, request: FindRequest, job: string) => invoke<FindResult>("mongo_find", { id, request, job }),
   /** Returns the new `_id` as Extended JSON. */
   mongoInsert: (id: string, database: string, collection: string, document: string) => write(id, "insert this document", (confirmed) => invoke<unknown>("mongo_insert", { id, database, collection, document, confirmed })),
   /** `documentId` is the `_id` as Extended JSON text. */
@@ -636,7 +636,7 @@ export const api = {
   mongoIndexes: (id: string, database: string, collection: string) => invoke<IndexInfo[]>("mongo_indexes", { id, database, collection }),
   mongoCreateIndex: (id: string, request: IndexRequest) => write(id, "create this index", (confirmed) => invoke<string>("mongo_create_index", { id, request, confirmed })),
   mongoDropIndex: (id: string, database: string, collection: string, name: string) => write(id, "drop this index", (confirmed) => invoke<void>("mongo_drop_index", { id, database, collection, name, confirmed })),
-  mongoAggregate: (id: string, database: string, collection: string, pipeline: string) => invoke<AggregateResult>("mongo_aggregate", { id, database, collection, pipeline }),
+  mongoAggregate: (id: string, database: string, collection: string, pipeline: string, job: string) => invoke<AggregateResult>("mongo_aggregate", { id, database, collection, pipeline, job }),
   mongoExport: (id: string, request: DocumentQuery, format: DocumentFormat, encoding: ExportOptions["encoding"], to: Destination) =>
     invoke<ExportOutcome>("mongo_export", { id, request, format, encoding, to }),
   /** `console` pins one connection to that console, so BEGIN and SET last between runs. */

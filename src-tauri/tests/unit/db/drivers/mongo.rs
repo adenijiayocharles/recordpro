@@ -326,3 +326,59 @@ async fn live_edits_documents_and_indexes_and_aggregates() {
     assert_eq!(mongo.find(&found("")).await.unwrap().documents.len(), 1);
     mongo.client.database("rp_edit").drop().await.unwrap();
 }
+
+/// Each document makes the server sleep, so this query runs for 20 s unless it is stopped.
+#[tokio::test]
+async fn live_a_stopped_query_is_ended_on_the_server() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    let Some(mut config) = live_config() else {
+        return;
+    };
+    config.database = "rp_stop".into();
+    let password = std::env::var("RECORDPRO_TEST_MONGO_PASSWORD").ok();
+    let mongo = connect(&config, password.as_deref(), None).await.unwrap();
+    let db = mongo.client.database("rp_stop");
+    db.drop().await.unwrap();
+    db.collection::<Document>("slow")
+        .insert_many((0..200).map(|n| doc! { "n": n }))
+        .await
+        .unwrap();
+    let slow = r#"{"$where": "sleep(100) || true"}"#;
+    let request: FindRequest = serde_json::from_value(serde_json::json!({
+        "database": "rp_stop", "collection": "slow", "filter": slow,
+        "sort": "", "project": "", "limit": 1000, "skip": 0,
+    }))
+    .unwrap();
+    let pipeline = r#"[{"$set": {"x": {"$function": {"body": "function() { sleep(100); return 1; }", "args": [], "lang": "js"}}}}]"#;
+
+    for aggregate in [false, true] {
+        let stop = AtomicBool::new(false);
+        let started = Instant::now();
+        let press = async {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            stop.store(true, Ordering::SeqCst);
+        };
+        let error = if aggregate {
+            let work = mongo.aggregate_watched("rp_stop", "slow", pipeline, &stop);
+            tokio::join!(work, press).0.err()
+        } else {
+            tokio::join!(mongo.find_watched(&request, &stop), press)
+                .0
+                .err()
+        };
+        assert_eq!(error.map(|e| e.to_string()), Some("Stopped".to_string()));
+        assert!(started.elapsed() < Duration::from_secs(5), "{aggregate}");
+
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let running = mongo
+            .client
+            .database("admin")
+            .run_command(doc! { "currentOp": 1, "ns": "rp_stop.slow" })
+            .await
+            .unwrap();
+        assert!(running.get_array("inprog").unwrap().is_empty(), "{running}");
+    }
+    db.drop().await.unwrap();
+}
