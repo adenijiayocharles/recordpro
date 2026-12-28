@@ -167,7 +167,7 @@ export function useTablePage({ conn, schema, table, view, externalReload, onFilt
     reload: () => setReloads((n) => n + 1),
     slow: slow && loading,
     stop: () => {
-      if (running.current) api.cancelPage(running.current).catch(() => {});
+      if (running.current) api.cancelPage(running.current).catch((e) => setError(`Could not stop it: ${errorMessage(e)}`));
     },
     offset,
     total,
