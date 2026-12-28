@@ -8,7 +8,7 @@ const detail = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/api", async (original) => ({
   ...(await original<typeof import("@/lib/api")>()),
-  api: { tableDetail: vi.fn(() => Promise.resolve(detail)), previewChanges: vi.fn(() => Promise.resolve([])), tablePage: vi.fn(() => Promise.resolve({ rows: [], total: 0 })), cancelPage: vi.fn(() => Promise.resolve()) },
+  api: { tableDetail: vi.fn(() => Promise.resolve(detail)), previewChanges: vi.fn(() => Promise.resolve([])), tablePage: vi.fn(() => Promise.resolve({ rows: [], total: 0 })), tableCount: vi.fn(() => Promise.resolve(0)), cancelPage: vi.fn(() => Promise.resolve()) },
 }));
 import { TableView } from "@/components/table/TableView";
 

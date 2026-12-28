@@ -60,7 +60,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   const [picked, setPicked] = useState<{ from: number; to: number } | null>(null);
   const {
     sort, setSort, pageIndex, setPageIndex, page, error, loading, filter, filterDraft, setFilterDraft, filterError, slow, stop,
-    orderDraft, setOrderDraft, orderError, applyFilter, run, cycleSort, reloads, reload, offset, total, shown, from, to, lastPage,
+    orderDraft, setOrderDraft, orderError, applyFilter, run, cycleSort, reloads, reload, offset, total, counting, shown, from, to, lastPage,
   } = useTablePage({ conn, schema, table, view, externalReload, onFilterApplied: () => setPicked(null) });
   const [selected, setSelected] = useState<ColumnInfo | null>(null);
   // A followed foreign key asks this table to show one row: apply its condition once per request.
@@ -346,7 +346,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       onStatus({ rows: ddl ? `${ddl.split("\n").length} lines · read-only` : undefined });
     } else {
       onStatus({
-        rows: page ? `${formatCount(shown)} of ${formatCount(total)} rows loaded` : undefined,
+        rows: page ? `${formatCount(shown)}${total === null ? "" : ` of ${formatCount(total)}`} rows loaded` : undefined,
         column: selected ? describeColumn(selected) : undefined,
       });
     }
@@ -369,7 +369,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
               <Icon d={PATHS.prev} size={14} />
             </button>
             <span className="pager-text" aria-live="polite">
-              {page ? (total === 0 ? "0 rows" : `${formatCount(from)}–${formatCount(to)} of ${formatCount(total)}`) : "…"}
+              {page ? (total === 0 ? "0 rows" : `${formatCount(from)}–${formatCount(to)}${total !== null ? ` of ${formatCount(total)}` : counting ? " of …" : ""}`) : "…"}
             </span>
             <button type="button" aria-label="Next page" disabled={pageIndex >= lastPage} onClick={() => setPageIndex((i) => i + 1)}>
               <Icon d={PATHS.next} size={14} />
@@ -458,6 +458,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
         orderError={orderError}
         orderApplied={orderDraft === formatOrderBy(sort)}
         total={total}
+        counting={counting}
         onRun={run}
         onClearFilter={() => applyFilter("")}
         onClearOrder={() => (setOrderDraft(""), setSort(null), setPageIndex(0))}
@@ -473,7 +474,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
         </div>
       ) : (
         <div className={"grid-wrap" + (loading ? " loading" : "")} aria-busy={loading} style={{ position: "relative" }}>
-          {page && page.total === 0 && (
+          {page && total === 0 && (
             <p className="results-empty overlay-note">
               {table.name} has no rows.
             </p>

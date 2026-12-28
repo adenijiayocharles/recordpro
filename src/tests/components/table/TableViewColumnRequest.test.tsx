@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ tableDetail: vi.fn(), previewChanges: vi.fn(), tablePage: vi.fn() }));
+const mocks = vi.hoisted(() => ({ tableDetail: vi.fn(), previewChanges: vi.fn(), tablePage: vi.fn(), tableCount: vi.fn(() => Promise.resolve(0)) }));
 vi.mock("@/lib/api", async () => {
   const actual = await vi.importActual<typeof import("@/lib/api")>("@/lib/api");
   return { ...actual, api: mocks };

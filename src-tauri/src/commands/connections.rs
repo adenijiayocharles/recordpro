@@ -271,6 +271,38 @@ pub async fn table_page(
         .await
 }
 
+/// Rows in a table, or matching `filter`, asked for apart from the page so that
+/// a big table's rows do not wait for it. It runs as a page does, with the same
+/// read-only protection for the filter, and `cancel_page` stops it.
+#[tauri::command]
+pub async fn table_count(
+    id: String,
+    schema: String,
+    table: String,
+    filter: Option<String>,
+    job: String,
+    state: State<'_, AppState>,
+) -> AppResult<i64> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let _running = state.exports.start(job, stop.clone());
+    let page = state
+        .conns
+        .get(&id)
+        .await?
+        .page_watched(
+            &schema,
+            &table,
+            None,
+            0,
+            1,
+            None,
+            filter.as_deref(),
+            Some(&stop),
+        )
+        .await?;
+    Ok(page.total)
+}
+
 /// Stop the table page `job` is loading.
 #[tauri::command]
 pub async fn cancel_page(job: String, state: State<'_, AppState>) -> AppResult<()> {

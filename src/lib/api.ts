@@ -585,6 +585,8 @@ export const api = {
   tablePage: (id: string, schema: string, table: string, sort: Sort | null, offset: number, limit: number, knownTotal?: number, filter?: string, job: string = crypto.randomUUID()) =>
     invoke<Page>("table_page", { id, schema, table, sort, offset, limit, knownTotal, filter: filter || null, job }),
   /** Stop the table page `job` is loading. */
+  /** Rows in a table, or matching `filter`. Ended by `cancelPage(job)`. */
+  tableCount: (id: string, schema: string, table: string, filter: string, job: string) => invoke<number>("table_count", { id, schema, table, filter, job }),
   cancelPage: (job: string) => invoke<void>("cancel_page", { job }),
   /** Types the database defines itself (PostgreSQL enums, domains, extension types); empty for the others. */
   listColumnTypes: (id: string) => invoke<string[]>("list_column_types", { id }),

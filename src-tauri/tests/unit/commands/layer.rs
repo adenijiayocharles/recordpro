@@ -214,3 +214,23 @@ async fn a_failed_connection_is_logged_by_kind_without_its_details() {
         assert!(!log.contains(private), "{log}");
     }
 }
+
+#[tokio::test]
+async fn a_count_is_asked_apart_from_the_page_and_follows_the_filter() {
+    let h = Harness::new().await;
+    let id = h.open(AdvancedConfig::default()).await;
+    let count = |filter: Option<&str>| {
+        table_count(
+            id.clone(),
+            "main".into(),
+            "customers".into(),
+            filter.map(String::from),
+            "job".into(),
+            h.state(),
+        )
+    };
+    let all = count(None).await.unwrap();
+    assert!(all > 1);
+    assert_eq!(count(Some("id = 1")).await.unwrap(), 1);
+    assert!(count(Some("nonsense =")).await.is_err());
+}
