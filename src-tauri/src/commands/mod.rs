@@ -49,3 +49,7 @@ pub(crate) async fn blocking<T: Send + 'static>(
 #[cfg(test)]
 #[path = "../../tests/unit/commands/commands.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/commands/layer.rs"]
+mod layer_tests;
