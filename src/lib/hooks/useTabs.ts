@@ -141,7 +141,7 @@ export function useTabs(onActiveChanged: () => void) {
 
   /** Whether closing everything would lose something. */
   const hasUnsaved = () => openTxns.current.size > 0 || unsaved.current.size > 0;
-  const guardAll = (run: () => void) => guard(latest.current.tabs.map((t) => t.key), run);
+  const guardAll = (run: () => void, cancel?: () => void) => guard(latest.current.tabs.map((t) => t.key), run, cancel);
 
   const confirmClose = () => {
     if (!pendingClose) return;

@@ -315,10 +315,11 @@ export function SettingsDialog({ onClose, onInstall, section: first }: { onClose
                       {update.phase === "available" && `Version ${update.version} is available.`}
                       {update.phase === "downloading" && `Downloading ${update.version}…`}
                       {update.phase === "installed" && `Version ${update.version} is installed. Restarting…`}
+                      {update.phase === "ready" && `Version ${update.version} is installed. Use Restart in the status bar when your work is saved.`}
                       {update.phase === "error" && `Could not update: ${update.message}`}
                     </span>
                     <span className="set-update-actions">
-                      <Button onClick={() => void updater.checkNow()} disabled={update.phase === "checking" || update.phase === "downloading" || update.phase === "installed"}>
+                      <Button onClick={() => void updater.checkNow()} disabled={update.phase === "checking" || update.phase === "downloading" || update.phase === "installed" || update.phase === "ready"}>
                         Check for updates
                       </Button>
                       {update.phase === "available" && (
