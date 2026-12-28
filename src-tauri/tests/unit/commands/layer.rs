@@ -27,6 +27,7 @@ impl Harness {
         let secrets = Arc::new(MemoryStore::default());
         let app = test::mock_app();
         app.manage(AppState {
+            log: crate::storage::errorlog::ErrorLog::new(dir.join("errors.log"), "0".into()),
             store: Arc::new(ConnectionStore::new(dir.join("connections.json"))),
             secrets: secrets.clone(),
             history: History::open_memory().await.unwrap(),
@@ -195,4 +196,21 @@ async fn a_read_only_source_has_nothing_to_commit() {
     )
     .await;
     assert!(refused.unwrap_err().to_string().contains("read-only"));
+}
+
+#[tokio::test]
+async fn a_failed_connection_is_logged_by_kind_without_its_details() {
+    let h = Harness::new().await;
+    let mut config = server("127.0.0.1");
+    config.port = 1;
+    config.user = "someone".into();
+    let saved = save_connection(config, typed("hunter2-secret"), h.state())
+        .await
+        .unwrap();
+    assert!(connect(saved.id, h.state()).await.is_err());
+    let log = std::fs::read_to_string(h.dir.join("errors.log")).unwrap_or_default();
+    assert!(log.contains("connect postgres failed: "), "{log:?}");
+    for private in ["127.0.0.1", "someone", "hunter2", "shop"] {
+        assert!(!log.contains(private), "{log}");
+    }
 }

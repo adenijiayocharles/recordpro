@@ -42,6 +42,10 @@ pub fn run() {
                 storage::history::History::open_or_replace(&dir.join("history.sqlite")),
             )?;
             app.manage(connection::state::AppState {
+                log: storage::errorlog::ErrorLog::new(
+                    dir.join("errors.log"),
+                    app.package_info().version.to_string(),
+                ),
                 store: Arc::new(storage::store::ConnectionStore::new(
                     dir.join("connections.json"),
                 )),
@@ -56,6 +60,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::connections::list_connections,
+            commands::connections::log_screen_error,
             commands::connections::secret_status,
             commands::connections::save_connection,
             commands::connections::add_sqlite_file,
