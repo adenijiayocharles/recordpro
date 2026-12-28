@@ -1,0 +1,4 @@
+# The live database tests share their scratch schemas and databases, so two at
+# once break each other. `--test-threads` on the command line still overrides this.
+[env]
+RUST_TEST_THREADS = "1"
