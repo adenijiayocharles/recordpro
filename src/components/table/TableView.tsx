@@ -77,6 +77,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
   const [saveError, setSaveError] = useState<string | null>(null);
   // Why the keys could not be read, shown instead of a loading message that would never end.
   const [pending, setPending] = useState<Change[]>([]);
+  const [discarding, setDiscarding] = useState<"rows" | "structure" | null>(null);
   const [dialog, setDialog] = useState<"column" | "index" | "review" | "review-rows" | null>(null);
   // Pending row edits, from the data grid.
   const [rowEdits, setRowEdits] = useState<RowEdit[]>([]);
@@ -387,7 +388,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
             <button type="button" className="icon-btn bordered" aria-label="Delete row" disabled={!canEditRows || pickedRows.length === 0} title={whyNotEditable ?? (pickedRows.length === 0 ? "Select rows by their numbers first (drag down the numbers to pick several), then delete them" : `Delete ${pickedRows.length === 1 ? "the selected row" : `${pickedRows.length} selected rows`}`)} onClick={() => deleteRows()}>
               <Icon d={PATHS.trash} size={15} />
             </button>
-            <button type="button" className="icon-btn bordered" aria-label="Undo all changes" disabled={rowEdits.length === 0} title={rowEdits.length === 0 ? "No changes to undo" : `Undo ${rowEdits.length} ${rowEdits.length === 1 ? "change" : "changes"}`} onClick={() => (setRowEdits([]), setPicked(null))}>
+            <button type="button" className="icon-btn bordered" aria-label="Undo all changes" disabled={rowEdits.length === 0} title={rowEdits.length === 0 ? "No changes to undo" : `Undo ${rowEdits.length} ${rowEdits.length === 1 ? "change" : "changes"}`} onClick={() => setDiscarding("rows")}>
               <Icon d={PATHS.undo} size={15} />
             </button>
             <button type="button" className="icon-btn bordered apply-btn" aria-label={`Review and apply${rowEdits.length > 0 ? ` ${rowEdits.length} changes` : ""}`} disabled={rowEdits.length === 0} title={rowEdits.length === 0 ? (whyNotEditable ?? "Double-click a cell to edit it") : `Review and apply ${rowEdits.length} ${rowEdits.length === 1 ? "change" : "changes"}`} onClick={() => setDialog("review-rows")}>
@@ -433,7 +434,7 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
       </div>
 
       {view === "structure" ? (
-        <StructureView table={table.name} detail={detail} error={detailError} pending={pending} pendingSql={pendingSql} pendingProblem={pendingProblem} onDiscard={() => setPending([])} onAction={detail && detail.kind !== "view" && !conn.config.advanced.read_only ? onRowAction : null} canChangeType={conn.config.driver === "postgres"} />
+        <StructureView table={table.name} detail={detail} error={detailError} pending={pending} pendingSql={pendingSql} pendingProblem={pendingProblem} onDiscard={() => setDiscarding("structure")} onAction={detail && detail.kind !== "view" && !conn.config.advanced.read_only ? onRowAction : null} canChangeType={conn.config.driver === "postgres"} />
       ) : view === "ddl" ? (
         <>
           {saveError && (
@@ -530,6 +531,21 @@ export function TableView({ conn, schema, table, active, onStatus, view, onView,
           currentType={detail.columns.find((c) => c.name === edit.column)?.data_type ?? ""}
           onCancel={() => setEdit(null)}
           onAdd={(c) => (queue(c), setEdit(null))}
+        />
+      )}
+      {discarding && (
+        <ConfirmDialog
+          title="Discard pending changes?"
+          message={discarding === "rows" ? "Every row change not yet applied will be lost." : "Every structure change not yet applied will be lost."}
+          confirmLabel="Discard changes"
+          onCancel={() => setDiscarding(null)}
+          onConfirm={() => {
+            if (discarding === "rows") {
+              setRowEdits([]);
+              setPicked(null);
+            } else setPending([]);
+            setDiscarding(null);
+          }}
         />
       )}
       {confirmingDelete && (
