@@ -17,6 +17,7 @@ const press = (name: string) => act(async () => void fireEvent.click(screen.getB
 
 beforeEach(() => {
   api.mongoFind.mockResolvedValue(found);
+  api.mongoDelete.mockResolvedValue(undefined);
 });
 afterEach(() => {
   cleanup();
