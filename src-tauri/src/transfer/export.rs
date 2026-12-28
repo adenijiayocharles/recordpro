@@ -403,10 +403,11 @@ pub fn check_data_path(path: &Path, allowed: &[&str]) -> AppResult<()> {
     let in_library =
         crate::platform::home_dir().is_some_and(|h| path.starts_with(h.join("Library")));
     // Without case: neither macOS nor Windows tells `AppData` from `appdata`.
-    let app_data = path.components().any(|c| {
-        matches!(c, Component::Normal(n)
-            if n.eq_ignore_ascii_case("com.recordpro.app") || n.eq_ignore_ascii_case("AppData"))
-    });
+    let named = |name: &str| {
+        path.components()
+            .any(|c| matches!(c, Component::Normal(n) if n.eq_ignore_ascii_case(name)))
+    };
+    let app_data = named("com.recordpro.app") || (named("AppData") && !in_temp_folder(path));
     if in_library || app_data {
         return Err(AppError::Invalid(
             "Choose a folder such as Documents or Downloads, not the Library or the app's own data"
@@ -427,6 +428,19 @@ pub fn check_data_path(path: &Path, allowed: &[&str]) -> AppResult<()> {
         )));
     }
     Ok(())
+}
+
+/// Whether the path stays inside the temporary folder, which on Windows is
+/// under `AppData`. A `..` could lead back out, so it never counts.
+fn in_temp_folder(path: &Path) -> bool {
+    let temp = std::env::temp_dir();
+    let climbs = path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir));
+    // Also by its real name: a checked path has had links and short names resolved.
+    !climbs
+        && (path.starts_with(&temp)
+            || std::fs::canonicalize(&temp).is_ok_and(|real| path.starts_with(real)))
 }
 
 /// A file written in pieces, so a large export never sits in memory. The

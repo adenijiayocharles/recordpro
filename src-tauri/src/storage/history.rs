@@ -135,6 +135,24 @@ fn remove_set_aside(path: &Path, before: i64) -> std::io::Result<()> {
     Ok(())
 }
 
+/// SQLite lets go of a file it failed to open a moment later, and Windows
+/// refuses to rename it until then, so that refusal is tried again for a while.
+fn rename_released(from: &Path, to: &Path) -> std::io::Result<()> {
+    const SHARING_VIOLATION: i32 = 32;
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e)
+                if cfg!(windows) && e.raw_os_error() == Some(SHARING_VIOLATION) && tries < 40 =>
+            {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
+}
+
 /// Rename a damaged file, and the journals SQLite keeps beside it, which must
 /// not be applied to a new one. Returns the file's new name.
 fn set_aside(path: &Path) -> std::io::Result<String> {
@@ -142,7 +160,7 @@ fn set_aside(path: &Path) -> std::io::Result<String> {
     // One copy is enough to look into what went wrong.
     remove_set_aside(path, i64::MAX)?;
     let aside = format!("{name}.damaged-{}", now_ms());
-    std::fs::rename(path, path.with_file_name(&aside))?;
+    rename_released(path, &path.with_file_name(&aside))?;
     for journal in ["-wal", "-shm", "-journal"] {
         let from = path.with_file_name(format!("{name}{journal}"));
         if from.exists() {
@@ -224,7 +242,12 @@ impl History {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         }
-        Self::init(pool, Some(path.into())).await
+        let opened = Self::init(pool.clone(), Some(path.into())).await;
+        // Windows cannot rename a file that is still open, as `open_or_replace` must.
+        if opened.is_err() {
+            pool.close().await;
+        }
+        opened
     }
 
     /// `open`, but a damaged file is renamed and a new one started, so that it

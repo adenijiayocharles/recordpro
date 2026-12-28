@@ -526,7 +526,7 @@ fn files_are_found_in_the_usual_places_and_missing_ones_are_ignored() {
         "Library/DBeaverData/workspace6/General/.dbeaver/data-sources.json",
         "{}",
     );
-    let found = well_known(h);
+    let found = well_known_on(h, false);
     let of = |tool: Tool| -> Vec<&std::path::PathBuf> {
         found
             .iter()
