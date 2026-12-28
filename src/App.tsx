@@ -30,6 +30,7 @@ import { useAppMenu } from "@/lib/hooks/useAppMenu";
 import { useGlobalErrors } from "@/lib/hooks/useGlobalErrors";
 import { useIconTooltips } from "@/lib/hooks/useIconTooltips";
 import { useNoBrowserMenu } from "@/lib/hooks/useNoBrowserMenu";
+import { useKeyboardMenu } from "@/lib/hooks/useKeyboardMenu";
 import { useShortcuts } from "@/lib/hooks/useShortcuts";
 
 const NewViewDialog = lazy(() => import("@/components/dialogs/NewViewDialog").then((m) => ({ default: m.NewViewDialog })));
@@ -97,6 +98,7 @@ export default function App() {
   useGlobalErrors(setNotice);
   useIconTooltips();
   useNoBrowserMenu();
+  useKeyboardMenu();
   useCloseGuard(hasUnsaved, guardAll);
 
   const [connecting, setConnecting] = useState<Set<string>>(new Set());

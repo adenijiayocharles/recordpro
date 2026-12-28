@@ -34,3 +34,13 @@ describe("a cell that is open while the rows change", () => {
     expect(screen.getByLabelText("JSON")).toBeTruthy();
   });
 });
+
+describe("the menu from the keyboard", () => {
+  it("opens for the active cell on Shift+F10", () => {
+    render(grid([['{"row":"A"}']]));
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[0], { button: 0 });
+    fireEvent.click(screen.getAllByRole("gridcell")[0]);
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "F10", shiftKey: true });
+    expect(screen.getByText("View as JSON")).toBeTruthy();
+  });
+});
