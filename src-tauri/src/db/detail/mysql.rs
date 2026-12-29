@@ -3,8 +3,8 @@ use sqlx::{AssertSqlSafe, Row};
 
 use super::plan;
 use super::{
-    CheckConstraint, ColumnDetail, DdlOptions, ForeignKey, Grant, IndexDetail, Plan, TableDetail,
-    TableStats, grant_statements, is_plain_grantee,
+    CheckConstraint, ColumnDetail, DdlOptions, ForeignKey, Grant, IndexDetail, Plan, ServerGroup,
+    ServerObject, TableDetail, TableStats, grant_statements, is_plain_grantee,
 };
 use crate::db::TableKind;
 use crate::db::change::Charset;
@@ -394,6 +394,51 @@ pub async fn explain(pool: &MySqlPool, sql: &str, analyze: bool) -> AppResult<Pl
 #[cfg(test)]
 #[path = "../../../tests/unit/db/detail/mysql.rs"]
 mod tests;
+
+/// Name and detail of each kind of server object, all from
+/// `information_schema`, which shows a user only what they may see and holds no
+/// password.
+const SERVER_OBJECTS: &[(&str, &str)] = &[
+    (
+        "character sets",
+        "SELECT CHARACTER_SET_NAME, DEFAULT_COLLATE_NAME FROM information_schema.CHARACTER_SETS ORDER BY 1",
+    ),
+    (
+        "collations",
+        "SELECT COLLATION_NAME, CHARACTER_SET_NAME FROM information_schema.COLLATIONS ORDER BY 1",
+    ),
+    (
+        "engines",
+        "SELECT ENGINE, SUPPORT FROM information_schema.ENGINES ORDER BY 1",
+    ),
+    (
+        "plugins",
+        "SELECT PLUGIN_NAME, PLUGIN_STATUS FROM information_schema.PLUGINS ORDER BY 1",
+    ),
+    (
+        "users",
+        "SELECT DISTINCT GRANTEE, NULL FROM information_schema.USER_PRIVILEGES ORDER BY 1",
+    ),
+];
+
+pub async fn server_objects(pool: &MySqlPool) -> Vec<ServerGroup> {
+    let mut groups = Vec::new();
+    for &(label, sql) in SERVER_OBJECTS {
+        let read = async {
+            let rows = sqlx::query(sql).fetch_all(pool).await?;
+            rows.iter()
+                .map(|r| {
+                    Ok(ServerObject {
+                        name: req(r, 0)?,
+                        detail: text(r, 1)?,
+                    })
+                })
+                .collect()
+        };
+        groups.push(ServerGroup::new(label, read.await));
+    }
+    groups
+}
 
 /// Every character set the server has, with its collations. MariaDB lists some
 /// collations that belong to no one set; those are left out.

@@ -35,10 +35,12 @@ describe("a schema with thousands of tables", () => {
     expect([first.getAttribute("aria-posinset"), first.getAttribute("aria-setsize")]).toEqual(["1", "3000"]);
   });
 
-  it("reaches the last table with End, and comes back with Home", async () => {
+  it("reaches the bottom with End, and comes back with Home", async () => {
     show();
     (screen.getByText("big").closest("button") as HTMLButtonElement).focus();
     await press("End");
+    expect(document.activeElement!.textContent).toContain("server objects");
+    await press("ArrowUp");
     expect(document.activeElement!.textContent).toContain("t2999");
     await press("ArrowUp");
     expect(document.activeElement!.textContent).toContain("t2998");

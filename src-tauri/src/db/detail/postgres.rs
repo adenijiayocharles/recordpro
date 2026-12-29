@@ -4,8 +4,8 @@ use sqlx::{AssertSqlSafe, Row};
 
 use super::plan;
 use super::{
-    CheckConstraint, ColumnDetail, DdlOptions, ForeignKey, Grant, IndexDetail, Plan, TableDetail,
-    TableStats, grant_statements,
+    CheckConstraint, ColumnDetail, DdlOptions, ForeignKey, Grant, IndexDetail, Plan, ServerGroup,
+    ServerObject, TableDetail, TableStats, grant_statements,
 };
 use crate::db::TableKind;
 use crate::db::detail::ObjectType;
@@ -30,6 +30,85 @@ pub async fn custom_types(pool: &PgPool) -> AppResult<Vec<String>> {
     rows.iter()
         .map(|r| Ok(r.try_get::<String, _>(0)?))
         .collect()
+}
+
+/// Name and detail of each kind of server object. Everything is written out as
+/// `pg_catalog`'s own, because these run on the app pool (see CLAUDE.md), and
+/// no option or password column is selected.
+const SERVER_OBJECTS: &[(&str, &str)] = &[
+    (
+        "access methods",
+        "SELECT amname::text, amtype::text FROM pg_catalog.pg_am ORDER BY 1",
+    ),
+    (
+        "casts",
+        "SELECT pg_catalog.concat(pg_catalog.format_type(castsource, NULL), ' → ', pg_catalog.format_type(casttarget, NULL)), \
+         castcontext::text FROM pg_catalog.pg_cast ORDER BY 1",
+    ),
+    (
+        "event triggers",
+        "SELECT evtname::text, evtevent::text FROM pg_catalog.pg_event_trigger ORDER BY 1",
+    ),
+    (
+        "extensions",
+        "SELECT extname::text, extversion::text FROM pg_catalog.pg_extension ORDER BY 1",
+    ),
+    (
+        "foreign data wrappers",
+        "SELECT fdwname::text, NULL::text FROM pg_catalog.pg_foreign_data_wrapper ORDER BY 1",
+    ),
+    (
+        "foreign servers",
+        "SELECT s.srvname::text, w.fdwname::text FROM pg_catalog.pg_foreign_server s \
+         JOIN pg_catalog.pg_foreign_data_wrapper w ON w.oid OPERATOR(pg_catalog.=) s.srvfdw ORDER BY 1",
+    ),
+    (
+        "languages",
+        "SELECT lanname::text, NULL::text FROM pg_catalog.pg_language ORDER BY 1",
+    ),
+    (
+        "roles",
+        "SELECT rolname::text, pg_catalog.concat_ws(', ', \
+         CASE WHEN rolsuper THEN 'superuser' END, CASE WHEN rolcanlogin THEN 'login' END) \
+         FROM pg_catalog.pg_roles ORDER BY 1",
+    ),
+    (
+        "tablespaces",
+        "SELECT spcname::text, NULL::text FROM pg_catalog.pg_tablespace ORDER BY 1",
+    ),
+];
+
+/// The catalog's one-letter codes in words.
+fn server_detail(label: &str, raw: String) -> Option<String> {
+    let text = match (label, raw.as_str()) {
+        ("access methods", "i") => "index",
+        ("access methods", "t") => "table",
+        ("casts", "i") => "implicit",
+        ("casts", "a") => "assignment",
+        ("casts", "e") => "explicit",
+        _ => &raw,
+    };
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+pub async fn server_objects(pool: &PgPool) -> Vec<ServerGroup> {
+    let mut groups = Vec::new();
+    for &(label, sql) in SERVER_OBJECTS {
+        let read = async {
+            let rows = sqlx::query(sql).fetch_all(pool).await?;
+            rows.iter()
+                .map(|r| {
+                    let raw = r.try_get::<Option<String>, _>(1)?;
+                    Ok(ServerObject {
+                        name: r.try_get(0)?,
+                        detail: raw.and_then(|d| server_detail(label, d)),
+                    })
+                })
+                .collect()
+        };
+        groups.push(ServerGroup::new(label, read.await));
+    }
+    groups
 }
 
 /// Words that must stay quoted when used as names.

@@ -8,6 +8,22 @@ pub async fn list_column_types(id: String, state: State<'_, AppState>) -> AppRes
     state.conns.get(&id).await?.db.custom_types().await
 }
 
+/// The tables of one of MySQL's own databases, asked for when it is opened.
+#[tauri::command]
+pub async fn system_schema(
+    id: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> AppResult<SchemaInfo> {
+    state.conns.get(&id).await?.db.system_schema(&name).await
+}
+
+/// Roles, extensions and the like, asked for when the Explorer folder is opened.
+#[tauri::command]
+pub async fn server_objects(id: String, state: State<'_, AppState>) -> AppResult<Vec<ServerGroup>> {
+    state.conns.get(&id).await?.db.server_objects().await
+}
+
 #[tauri::command]
 pub async fn table_detail(
     id: String,

@@ -506,6 +506,7 @@ pub fn plan(
     changes: &[Change],
     refs: &RefColumns,
 ) -> AppResult<Vec<Planned>> {
+    check_not_system(driver, schema)?;
     let mut refs = refs.clone();
     refs.insert(
         ref_key(driver, Some(schema), schema, table),

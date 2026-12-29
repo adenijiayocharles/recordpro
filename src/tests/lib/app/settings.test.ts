@@ -12,7 +12,7 @@ describe("sanitize", () => {
     expect(s).toMatchObject({ editorSize: 16, indentWith: "tabs", nullText: "", accent: "#9ece6a" });
   });
   it("keeps a known app font and drops others", () => {
-    expect(sanitize({ appFont: "Georgia" })).toMatchObject({ appFont: "Georgia" });
+    expect(sanitize({ appFont: "Gelasio" })).toMatchObject({ appFont: "Gelasio" });
     expect(sanitize({ appFont: "Comic Sans" })).toMatchObject({ appFont: "System" });
   });
   it("keeps a database tools folder only as short, trimmed text", () => {
