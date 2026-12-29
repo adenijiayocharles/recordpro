@@ -964,7 +964,9 @@ async fn generated_columns_and_myisam_on_mysql() {
 
 #[tokio::test]
 async fn a_source_whose_tunnel_died_says_so() {
-    let child = tokio::process::Command::new("true").spawn().unwrap();
+    let child = tokio::process::Command::from(crate::platform::quick())
+        .spawn()
+        .unwrap();
     let conns = Connections::default();
     let mut conn = memory_conn("t").await;
     conn._tunnel = Some(crate::connection::tunnel::Tunnel::over(child, 1));
@@ -1165,12 +1167,11 @@ async fn a_row_changed_elsewhere_is_not_overwritten_on_mysql() {
 
 #[tokio::test]
 async fn a_dead_tunnel_closes_the_pool_so_nothing_reconnects() {
-    let child = tokio::process::Command::new("sleep")
-        .arg("30")
+    let child = tokio::process::Command::from(crate::platform::sleeper())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let pid = child.id().unwrap().to_string();
+    let pid = child.id().unwrap();
     let tunnel = crate::connection::tunnel::Tunnel::over(child, 1);
     let db = memory_conn("t").await.db.clone();
     close_when_tunnel_dies(&tunnel, db.clone());
@@ -1179,10 +1180,7 @@ async fn a_dead_tunnel_closes_the_pool_so_nothing_reconnects() {
     };
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!pool.is_closed());
-    std::process::Command::new("kill")
-        .arg(&pid)
-        .status()
-        .unwrap();
+    crate::platform::kill(pid).status().unwrap();
     for _ in 0..40 {
         if pool.is_closed() {
             return;

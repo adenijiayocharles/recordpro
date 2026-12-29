@@ -4,6 +4,7 @@ mod connection;
 mod db;
 mod error;
 mod menu;
+mod platform;
 mod storage;
 mod transfer;
 
@@ -21,6 +22,12 @@ fn data_dir(release_dir: std::path::PathBuf) -> std::path::PathBuf {
     let mut name = release_dir.file_name().unwrap_or_default().to_os_string();
     name.push(".dev");
     release_dir.with_file_name(name)
+}
+
+/// On Windows `ssh` runs the app itself to ask for a tunnel's password. Answers
+/// and returns true when this run is for that; see `connection::tunnel`.
+pub fn answer_askpass() -> bool {
+    connection::tunnel::answer_askpass()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -61,6 +68,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::connections::list_connections,
             commands::connections::log_screen_error,
+            commands::connections::stop_leftovers,
             commands::connections::secret_status,
             commands::connections::save_connection,
             commands::connections::add_sqlite_file,

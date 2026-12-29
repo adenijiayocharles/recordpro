@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Dialog } from "@/components/dialogs/Dialog";
 import { Button } from "@/components/common/ui";
+import { keys } from "@/lib/app/platform";
 
 interface Props {
   column: string;
@@ -55,7 +56,7 @@ export function CellModal({ column, type, value, onSave, onClose }: Props) {
           Cancel
         </Button>
         <Button type="submit" variant="primary" disabled={value !== null && text === value}>
-          Save (⌘↵)
+          Save ({keys("Mod-Enter")})
         </Button>
       </div>
     </Dialog>

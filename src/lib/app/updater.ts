@@ -2,6 +2,8 @@ import { useSyncExternalStore } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { check as checkPlugin } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { api } from "@/lib/api";
+import { isWindows } from "@/lib/app/platform";
 
 /** What the update screens show. The download state carries progress so a bar can be drawn. */
 export type UpdateState =
@@ -20,6 +22,8 @@ export interface Found {
   version: string;
   notes: string | null;
   install: (progress: (done: number, total: number | null) => void) => Promise<void>;
+  /** Where installing closes the app (Windows), `install` only downloads and this installs. */
+  finish?: () => Promise<void>;
 }
 
 interface Deps {
@@ -80,6 +84,7 @@ export function createUpdater(deps: Deps) {
     if (!(await mayRestart())) return;
     set({ phase: "installed", version });
     try {
+      await pending?.finish?.();
       await deps.relaunch();
       // A restart ends this process, so getting here means it did not happen.
       await new Promise((r) => setTimeout(r, deps.restartWait ?? 4000));
@@ -125,20 +130,28 @@ export const updater = createUpdater({
   check: async () => {
     const u = await checkPlugin();
     if (!u) return null;
+    const download = async (run: typeof u.download, progress: (done: number, total: number | null) => void) => {
+      if (import.meta.env.DEV) throw new Error(DEV_REFUSAL);
+      let done = 0;
+      let total: number | null = null;
+      await run.call(u, (e) => {
+        if (e.event === "Started") total = e.data.contentLength ?? null;
+        else if (e.event === "Progress") {
+          done += e.data.chunkLength;
+          progress(done, total);
+        }
+      });
+    };
+    const found = { version: u.version, notes: u.body ?? null };
+    // On Windows the installer ends the app, so it must wait until losing what is open is agreed.
+    if (!isWindows()) return { ...found, install: (progress) => download(u.downloadAndInstall, progress) };
     return {
-      version: u.version,
-      notes: u.body ?? null,
-      install: async (progress) => {
-        if (import.meta.env.DEV) throw new Error(DEV_REFUSAL);
-        let done = 0;
-        let total: number | null = null;
-        await u.downloadAndInstall((e) => {
-          if (e.event === "Started") total = e.data.contentLength ?? null;
-          else if (e.event === "Progress") {
-            done += e.data.chunkLength;
-            progress(done, total);
-          }
-        });
+      ...found,
+      install: (progress) => download(u.download, progress),
+      finish: async () => {
+        // The installer's exit skips the app's own, so tunnels and dumps are stopped first.
+        await api.stopLeftovers();
+        await u.install();
       },
     };
   },

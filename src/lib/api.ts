@@ -575,6 +575,7 @@ export const api = {
   previewNewView: (id: string, schema: string, view: NewView) => invoke<Planned[]>("preview_new_view", { id, schema, view }),
   createView: (id: string, schema: string, view: NewView) => write(id, "create a view", (confirmed) => invoke<ApplyReport>("create_view", { id, schema, view, confirmed })),
   listConnections: () => invoke<ConnectionConfig[]>("list_connections"),
+  stopLeftovers: () => invoke<void>("stop_leftovers"),
   logScreenError: (source: string, name: string, place: string) => invoke<void>("log_screen_error", { source, name, place }),
   importScan: () => invoke<ImportFound[]>("import_scan"),
   importReadFile: (path: string) => invoke<ImportFound>("import_read_file", { path }),

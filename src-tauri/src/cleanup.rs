@@ -6,7 +6,6 @@
 //! quit runs nothing.
 
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -65,9 +64,7 @@ impl Registry {
         for (_, left) in listed.iter() {
             if let Left::Process(pid) = left {
                 // The app is closing: there is nowhere to report a failure to.
-                let _ = Command::new("kill")
-                    .args(["-KILL", &pid.to_string()])
-                    .status();
+                let _ = crate::platform::kill(*pid).status();
             }
         }
         for (_, left) in listed.iter() {

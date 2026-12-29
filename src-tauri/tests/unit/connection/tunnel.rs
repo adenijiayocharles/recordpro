@@ -127,6 +127,19 @@ fn failure_text_is_the_last_real_line() {
 }
 
 #[test]
+fn netstat_names_who_listens_on_a_loopback_port() {
+    // The state is translated on a non-English Windows; the empty peer is not.
+    let text = "\r\nActive Connections\r\n\r\n  Proto  Local Address  Foreign Address  State  PID\r\n\
+        \x20 TCP    127.0.0.1:5432     0.0.0.0:0          ABHOEREN      42\r\n\
+        \x20 TCP    127.0.0.1:5432     127.0.0.1:50000    ESTABLISHED   7\r\n\
+        \x20 TCP    127.0.0.1:50000    127.0.0.1:5432     ESTABLISHED   9\r\n\
+        \x20 TCP    127.0.0.1:54321    0.0.0.0:0          LISTENING     11\r\n";
+    assert_eq!(netstat_listeners(text, 5432), vec![42]);
+    assert!(netstat_listeners(text, 1).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
 fn askpass_script_prints_the_environment_secret() {
     let dir = tempfile::tempdir().unwrap();
     let path = ensure_askpass(dir.path()).unwrap();
@@ -205,18 +218,14 @@ async fn live_tunnel_forwards_to_the_remote_side() {
 
 #[tokio::test]
 async fn a_tunnel_whose_ssh_has_exited_is_not_open() {
-    let child = Command::new("sleep")
-        .arg("30")
+    let child = Command::from(crate::platform::sleeper())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let pid = child.id().unwrap().to_string();
+    let pid = child.id().unwrap();
     let tunnel = Tunnel::over(child, 1);
     assert!(tunnel.is_open());
-    std::process::Command::new("kill")
-        .arg(&pid)
-        .status()
-        .unwrap();
+    crate::platform::kill(pid).status().unwrap();
     for _ in 0..50 {
         if !tunnel.is_open() {
             return;
@@ -230,7 +239,7 @@ async fn a_tunnel_whose_ssh_has_exited_is_not_open() {
 async fn the_port_of_a_dead_tunnel_is_not_left_for_another_program() {
     use tokio::io::AsyncReadExt;
     let port = free_local_port().unwrap();
-    let child = Command::new("true").spawn().unwrap();
+    let child = Command::from(crate::platform::quick()).spawn().unwrap();
     let tunnel = Tunnel::over(child, port);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!tunnel.is_open());
@@ -256,7 +265,10 @@ async fn the_port_of_a_dead_tunnel_is_not_left_for_another_program() {
 async fn a_port_already_taken_is_claimed_as_soon_as_it_is_free() {
     let squatter = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = squatter.local_addr().unwrap().port();
-    let tunnel = Tunnel::over(Command::new("true").spawn().unwrap(), port);
+    let tunnel = Tunnel::over(
+        Command::from(crate::platform::quick()).spawn().unwrap(),
+        port,
+    );
     tokio::time::sleep(Duration::from_millis(300)).await;
     drop(squatter);
     tokio::time::sleep(Duration::from_millis(500)).await;

@@ -1,6 +1,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { Icon, PATHS } from "@/components/common/Icon";
 import { Button, TextInput } from "@/components/common/ui";
+import { secretStore } from "@/lib/app/platform";
 
 export type Test = { state: "idle" } | { state: "running" } | { state: "ok"; text: string } | { state: "fail"; text: string };
 
@@ -59,7 +60,7 @@ export function SecretField({ id, label, secret, onEdit }: { id: string; label: 
         autoComplete="off"
         value={value}
         disabled={removed}
-        placeholder={stored && !removed ? "Saved in the macOS Keychain" : ""}
+        placeholder={stored && !removed ? `Saved in the ${secretStore()}` : ""}
         onChange={(e) => {
           setValue(e.target.value);
           onEdit();
@@ -79,7 +80,7 @@ export function SecretField({ id, label, secret, onEdit }: { id: string; label: 
             Remove the saved value
           </label>
         ) : (
-          "Stored in the macOS Keychain, never in a file."
+          `Stored in the ${secretStore()}, never in a file.`
         )}
       </span>
     </div>

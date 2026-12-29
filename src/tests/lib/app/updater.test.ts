@@ -178,3 +178,28 @@ describe("installing over unsaved work", () => {
     expect(u.getState().phase).toBe("ready");
   });
 });
+
+describe("an installer that closes the app", () => {
+  it("runs only after the person agrees to restart", async () => {
+    const finish = vi.fn(async () => {});
+    const { u, relaunch } = make(async () => ({ ...found("0.2.0"), finish }));
+    await u.checkNow();
+    await u.install(async () => false);
+    expect(u.getState()).toEqual({ phase: "ready", version: "0.2.0" });
+    expect(finish).not.toHaveBeenCalled();
+    await u.restart(async () => true);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(relaunch).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a failure to install and does not restart", async () => {
+    const finish = vi.fn(async () => {
+      throw new Error("blocked");
+    });
+    const { u, relaunch } = make(async () => ({ ...found("0.2.0"), finish }));
+    await u.checkNow();
+    await u.install(async () => true);
+    expect(u.getState()).toEqual({ phase: "error", message: "blocked" });
+    expect(relaunch).not.toHaveBeenCalled();
+  });
+});

@@ -14,6 +14,7 @@ import { Icon, PATHS } from "@/components/common/Icon";
 import { useSettings } from "@/lib/app/settings";
 import { KINDS, MIN_COLUMN_WIDTH, columnWidth, kindOf, type Kind } from "@/lib/grid/columnKind";
 import type { Cell, ColumnInfo, Driver, Sort, ColumnDetail } from "@/lib/api";
+import { isWindows } from "@/lib/app/platform";
 
 const ROW_HEIGHTS = { compact: 24, normal: 29, tall: 36 } as const;
 const NUM_WIDTH = 64;
@@ -615,7 +616,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                       }}
                       onDoubleClick={st.doubleClickEdit && edit && state !== "deleted" ? () => startEdit(v.index, colIndex) : undefined}
                       onContextMenu={(e) => openMenu(e, v.index, colIndex)}
-                      title={value === null ? "NULL" : value === undefined ? "Uses the column's default" : plainText(value) + (follow?.has(cell.column.id) ? "\n⌘-click to open the referenced row" : "")}
+                      title={value === null ? "NULL" : value === undefined ? "Uses the column's default" : plainText(value) + (follow?.has(cell.column.id) ? `\n${isWindows() ? "Ctrl" : "⌘"}-click to open the referenced row` : "")}
                     >
                       {follow?.has(cell.column.id) && value !== null && value !== undefined && (
                         <button

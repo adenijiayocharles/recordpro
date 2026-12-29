@@ -6,6 +6,7 @@ import { PASSWORD_MASK, buildConnectionUrl } from "@/lib/app/connectionUrl";
 import { copyText } from "@/lib/app/clipboard";
 import { useFlash } from "@/lib/hooks/useFlash";
 import { SecretField, browseFile, num, type SecretState } from "@/components/dialogs/connect/fields";
+import { secretStore } from "@/lib/app/platform";
 
 /** What a URL for each database looks like, shown in the empty box. */
 const URL_EXAMPLE: Partial<Record<ConnectionConfig["driver"], string>> = {
@@ -142,7 +143,7 @@ export function GeneralTab({ cfg, patch, patchAdv, nameRef, onNameTyped, changeF
                     else if (draft !== null && !urlProblem) setDraft(null);
                   }}
                 />
-                <Button type="button" disabled={!typed} title={typed ? undefined : "The password is hidden: it is saved in the Keychain, or not set"} onClick={() => setReveal((r) => !r)}>
+                <Button type="button" disabled={!typed} title={typed ? undefined : `The password is hidden: it is saved in the ${secretStore()}, or not set`} onClick={() => setReveal((r) => !r)}>
                   {reveal ? "Hide password" : "Show password"}
                 </Button>
                 <Button type="button" onClick={() => void copyText(draft ?? formUrl).then((ok) => flashCopied(ok))}>
