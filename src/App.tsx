@@ -1,3 +1,5 @@
+import { sourceColor } from "@/lib/app/sourceColor";
+import { keepSystemTables, withSchema } from "@/lib/db/systemSchemas";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ImportConnectionsDialog } from "@/components/dialogs/ImportConnectionsDialog";
@@ -243,7 +245,7 @@ export default function App() {
   const refresh = async (conn: Conn, then?: () => void) => {
     try {
       const schema = await api.getSchema(conn.id);
-      setConns((cs) => cs.map((c) => (c.id === conn.id ? { ...c, schema, version: schema.version } : c)));
+      setConns((cs) => cs.map((c) => (c.id === conn.id ? { ...c, schema: keepSystemTables(c.config.driver, c.schema, schema), version: schema.version } : c)));
     } catch (e) {
       setNotice(`Could not refresh ${conn.config.name}: ${errorMessage(e)}`);
     }
@@ -551,6 +553,7 @@ export default function App() {
           onConnect={(c) => void connectConfig(c)}
           onDisconnect={disconnect}
           onRefresh={refresh}
+          onSchemaLoaded={(id, placeholder, read) => setConns((cs) => cs.map((c) => (c.id === id ? { ...c, schema: withSchema(c.schema, placeholder, read) } : c)))}
           onEdit={(c) => show("connect", { editing: c })}
           onRemove={(c) => show("remove", c)}
           onAdd={() => show("connect", { editing: null })}
@@ -564,7 +567,7 @@ export default function App() {
               </button>
             </div>
           )}
-          <TabStrip tabs={tabs} activeKey={activeKey} onSelect={setActiveKey} onClose={closeTabs} />
+          <TabStrip tabs={tabs} activeKey={activeKey} onSelect={setActiveKey} onClose={closeTabs} colorOf={(t) => ("connId" in t ? sourceColor(conns.find((c) => c.id === t.connId)?.config) : undefined)} />
           <TabPages
             tabs={tabs}
             activeKey={activeKey}

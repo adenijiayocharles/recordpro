@@ -1,3 +1,4 @@
+import { isSystemSchema } from "@/lib/db/systemSchemas";
 import type { ConnectionConfig } from "@/lib/api";
 import type { Conn } from "@/lib/types";
 
@@ -101,6 +102,8 @@ export function buildIndex(conns: Conn[], saved: ConnectionConfig[], sqlOpen: bo
   for (const c of conns) {
     const nonSql = c.config.driver === "mongodb" || c.config.driver === "redis";
     for (const s of c.schema.schemas) {
+      // The server's own tables would drown the user's.
+      if (isSystemSchema(c.config.driver, s.name)) continue;
       const place = (c.config.driver === "sqlite" ? "" : `${s.name} · `) + sourceName(c.config);
       for (const t of s.tables) {
         items.push({

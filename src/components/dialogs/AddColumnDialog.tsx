@@ -1,3 +1,4 @@
+import { isSystemSchema } from "@/lib/db/systemSchemas";
 import { useEffect, useMemo, useState } from "react";
 import { Dialog } from "@/components/dialogs/Dialog";
 import { api, errorMessage, type AddColumn, type Change, type ColumnKey, type ColumnPosition } from "@/lib/api";
@@ -36,8 +37,8 @@ export function AddColumnDialog({ conn, schema, table, existingColumns, pending,
   const key: ColumnKey = choice === "check" || choice === "fk" ? "none" : choice;
   const [checkExpr, setCheckExpr] = useState("");
   const tables = useMemo(
-    () => conn.schema.schemas.flatMap((s) => s.tables.filter((t) => t.kind === "table").map((t) => ({ schema: s.name, name: t.name, columns: t.columns.map((c) => c.name) }))),
-    [conn.schema],
+    () => conn.schema.schemas.filter((s) => !isSystemSchema(conn.config.driver, s.name)).flatMap((s) => s.tables.filter((t) => t.kind === "table").map((t) => ({ schema: s.name, name: t.name, columns: t.columns.map((c) => c.name) }))),
+    [conn.schema, conn.config.driver],
   );
   const [target, setTarget] = useState(""); // "schema.table"
   const [targetCol, setTargetCol] = useState("");

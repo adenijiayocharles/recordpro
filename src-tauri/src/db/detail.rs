@@ -8,7 +8,7 @@ pub mod sqlite;
 use serde::{Deserialize, Serialize};
 
 use super::words::{self, Token};
-use super::{Db, TableKind};
+use super::{Db, SchemaInfo, TableKind};
 use crate::connection::config::Driver;
 use crate::error::{AppError, AppResult};
 
@@ -61,6 +61,37 @@ pub struct TableStats {
     pub owner: Option<String>,
     pub last_analyzed: Option<String>,
     pub comment: Option<String>,
+}
+
+/// Something the server has that belongs to no table, such as a role or an
+/// extension.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ServerObject {
+    pub name: String,
+    pub detail: Option<String>,
+}
+
+/// One kind of server object. A user may be allowed to read some kinds and not
+/// others, so each carries its own error.
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerGroup {
+    pub label: String,
+    pub objects: Vec<ServerObject>,
+    pub error: Option<String>,
+}
+
+impl ServerGroup {
+    fn new(label: &str, read: AppResult<Vec<ServerObject>>) -> Self {
+        let (objects, error) = match read {
+            Ok(objects) => (objects, None),
+            Err(e) => (Vec::new(), Some(e.to_string())),
+        };
+        ServerGroup {
+            label: label.into(),
+            objects,
+            error,
+        }
+    }
 }
 
 /// The kinds of PostgreSQL relation that are dropped with their own statement.
@@ -306,6 +337,26 @@ impl Db {
             Db::Sqlite(p) => sqlite::table_ddl(p, schema, table, options).await,
             Db::Postgres(p) => postgres::table_ddl(p, schema, table, options).await,
             Db::MySql(p) => mysql::table_ddl(p, schema, table, options).await,
+            Db::Mongo(_) | Db::Redis(_) => Err(crate::db::not_sql()),
+        }
+    }
+
+    /// One of MySQL's own databases, which the schema only names.
+    pub async fn system_schema(&self, name: &str) -> AppResult<SchemaInfo> {
+        match self {
+            Db::MySql(p) => crate::db::drivers::mysql::system_schema(p, name).await,
+            _ => Err(AppError::Invalid(
+                "Only MySQL lists databases this way".into(),
+            )),
+        }
+    }
+
+    /// The server's own objects, by kind. SQLite has no server.
+    pub async fn server_objects(&self) -> AppResult<Vec<ServerGroup>> {
+        match self {
+            Db::Postgres(p) => Ok(postgres::server_objects(p).await),
+            Db::MySql(p) => Ok(mysql::server_objects(p).await),
+            Db::Sqlite(_) => Err(AppError::Invalid("SQLite has no server objects".into())),
             Db::Mongo(_) | Db::Redis(_) => Err(crate::db::not_sql()),
         }
     }

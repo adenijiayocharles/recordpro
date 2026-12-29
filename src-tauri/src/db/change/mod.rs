@@ -164,6 +164,14 @@ pub(super) fn invalid<T>(msg: impl Into<String>) -> AppResult<T> {
     Err(AppError::Invalid(msg.into()))
 }
 
+/// MySQL's own databases are shown, but nothing in them is ever changed.
+pub(super) fn check_not_system(driver: Driver, schema: &str) -> AppResult<()> {
+    if driver == Driver::Mysql && crate::db::drivers::mysql::is_system(schema) {
+        return invalid("This is one of the server's own databases");
+    }
+    Ok(())
+}
+
 pub(super) fn check_name(what: &str, name: &str) -> AppResult<()> {
     if name.trim().is_empty() {
         return invalid(format!("{what} cannot be empty"));

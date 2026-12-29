@@ -40,7 +40,20 @@ describe("ConnectDialog", () => {
 
     await userEvent.click(screen.getByRole("tab", { name: "Advanced" }));
     expect(screen.getByText("Query timeout (seconds)")).toBeTruthy();
-    expect(screen.getByText(/Production: ask before anything/)).toBeTruthy();
+    expect(screen.queryByText(/Production: ask before anything/)).toBeNull();
+  });
+
+  it("saves the colour and the production mark picked on the General tab", async () => {
+    const onSave = vi.fn(saveStub);
+    const editing = { ...blankConfig("postgres"), id: "pg9", name: "prod", host: "localhost" };
+    render(<ConnectDialog editing={editing} connected={false} onClose={noop} onSave={onSave} />);
+    expect((screen.getByRole("radio", { name: "No colour" }) as HTMLInputElement).checked).toBe(true);
+    await userEvent.click(screen.getByRole("radio", { name: "Red" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: /Production: ask before anything/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^(Save|OK|Connect)/ }));
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    const saved = (onSave.mock.calls[0] as unknown[])[0] as { advanced: { color: string; production: boolean } };
+    expect([saved.advanced.color, saved.advanced.production]).toEqual(["red", true]);
   });
 
   it("says a saved password lives in the Keychain without showing it, and offers to remove it", async () => {

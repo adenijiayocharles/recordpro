@@ -67,6 +67,7 @@ pub fn plan_create_view(
     if matches!(driver, Driver::Mongodb | Driver::Redis) {
         return Err(crate::db::not_sql());
     }
+    check_not_system(driver, schema)?;
     check_name("View name", &v.name)?;
     check_length(driver, &v.name)?;
     if existing.iter().any(|e| same(driver, e, &v.name)) {
@@ -184,6 +185,7 @@ pub fn plan_drop_schema(
     database_named: bool,
     cascade: bool,
 ) -> AppResult<Vec<Planned>> {
+    check_not_system(driver, name)?;
     let (label, tail) = match driver {
         Driver::Postgres if cascade => ("DROP SCHEMA", " CASCADE"),
         Driver::Postgres => ("DROP SCHEMA", ""),
@@ -218,6 +220,7 @@ pub fn plan_create_table(
     if matches!(driver, Driver::Mongodb | Driver::Redis) {
         return Err(crate::db::not_sql());
     }
+    check_not_system(driver, schema)?;
     check_name("Table name", &t.name)?;
     if existing.iter().any(|e| same(driver, e, &t.name)) {
         return invalid(format!("There is already a table named {}", t.name));

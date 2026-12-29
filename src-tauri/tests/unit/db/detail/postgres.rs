@@ -599,6 +599,11 @@ async fn live_catalog_queries_call_nothing_planted_in_public() {
     step!("version", driver::version(&pool).await);
     step!("schema", driver::schema(&pool).await);
     step!("custom types", custom_types(&pool).await);
+    let broken = server_objects(&pool)
+        .await
+        .into_iter()
+        .find_map(|g| g.error);
+    step!("server objects", broken.map_or(Ok(()), Err));
     step!("relations", relations(&pool, "rp_t").await);
     for t in ["a", "b", "loose", "parted", "v", "m"] {
         step!(format!("detail {t}"), table_detail(&pool, "rp_t", t).await);
@@ -630,4 +635,53 @@ async fn live_catalog_queries_call_nothing_planted_in_public() {
     fired.dedup();
     assert!(failed.is_empty(), "failed: {failed:#?}");
     assert!(fired.is_empty(), "called: {fired:#?}");
+}
+
+fn group<'a>(
+    groups: &'a [crate::db::detail::ServerGroup],
+    label: &str,
+) -> &'a crate::db::detail::ServerGroup {
+    groups
+        .iter()
+        .find(|g| g.label == label)
+        .unwrap_or_else(|| panic!("no group {label}"))
+}
+
+#[tokio::test]
+async fn live_server_objects_are_listed_by_group() {
+    let Some(pool) = live().await else { return };
+    let groups = server_objects(&pool).await;
+    assert_eq!(
+        groups.iter().map(|g| g.label.as_str()).collect::<Vec<_>>(),
+        [
+            "access methods",
+            "casts",
+            "event triggers",
+            "extensions",
+            "foreign data wrappers",
+            "foreign servers",
+            "languages",
+            "roles",
+            "tablespaces",
+        ]
+    );
+    for g in &groups {
+        assert_eq!(g.error, None, "{}", g.label);
+    }
+    let detail = |label: &str, name: &str| {
+        let o = group(&groups, label)
+            .objects
+            .iter()
+            .find(|o| o.name == name);
+        o.unwrap_or_else(|| panic!("no {name} in {label}"))
+            .detail
+            .clone()
+    };
+    assert_eq!(detail("access methods", "btree").as_deref(), Some("index"));
+    assert_eq!(detail("access methods", "heap").as_deref(), Some("table"));
+    assert!(detail("extensions", "plpgsql").is_some());
+    detail("casts", "bigint → integer");
+    detail("languages", "plpgsql");
+    detail("tablespaces", "pg_default");
+    assert!(detail("roles", "postgres").unwrap().contains("superuser"));
 }
