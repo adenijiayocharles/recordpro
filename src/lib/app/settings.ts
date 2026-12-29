@@ -1,17 +1,6 @@
 import { useSyncExternalStore } from "react";
+import { APP_FONTS, EDITOR_FONTS, hasFont, type AppFont, type EditorFont } from "@/lib/app/fonts";
 import { ACTIONS, normalize, validBinding, type ActionId } from "@/lib/app/keymap";
-
-/** The interface fonts offered: System (SF Pro) is the default, Inter ships with the app, the rest are on every Mac. */
-export const APP_FONTS = {
-  Inter: '"Inter Variable", Inter, system-ui, sans-serif',
-  System: 'system-ui, -apple-system, "SF Pro Text", sans-serif',
-  "Helvetica Neue": '"Helvetica Neue", Helvetica, Arial, sans-serif',
-  "Avenir Next": '"Avenir Next", Avenir, system-ui, sans-serif',
-  Georgia: 'Georgia, "Times New Roman", serif',
-  Menlo: 'Menlo, ui-monospace, monospace',
-} as const;
-export type AppFont = keyof typeof APP_FONTS;
-const APP_FONT_NAMES = Object.keys(APP_FONTS) as AppFont[];
 
 /** Preferences that change how the app looks and behaves. Nothing secret lives here. */
 export interface Settings {
@@ -19,7 +8,7 @@ export interface Settings {
   density: "compact" | "comfortable" | "roomy";
   accent: string;
   appFont: AppFont;
-  editorFont: "JetBrains Mono" | "SF Mono" | "Menlo";
+  editorFont: EditorFont;
   editorSize: number;
   editorLine: number;
   // Editor
@@ -149,8 +138,8 @@ const RULES: { [K in Exclude<keyof Settings, "keys">]: readonly Settings[K][] | 
   theme: ["dark", "black", "light", "system"],
   density: ["compact", "comfortable", "roomy"],
   accent: ACCENTS,
-  appFont: APP_FONT_NAMES,
-  editorFont: ["JetBrains Mono", "SF Mono", "Menlo"],
+  appFont: Object.keys(APP_FONTS) as AppFont[],
+  editorFont: Object.keys(EDITOR_FONTS) as EditorFont[],
   editorSize: range(10, 24),
   editorLine: range(14, 40),
   indentWith: ["spaces", "tabs"],
@@ -213,6 +202,9 @@ export function sanitize(raw: unknown): Settings {
       out[key] = typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : d;
     }
   }
+  // Apple's fonts cannot ship with the app, so elsewhere they would be silently replaced.
+  if (!hasFont(out.appFont as string)) out.appFont = DEFAULTS.appFont;
+  if (!hasFont(out.editorFont as string)) out.editorFont = DEFAULTS.editorFont;
   // Shortcuts: keep a valid one for a known action, and drop any two that clash so one key never does two things.
   const keys: Settings["keys"] = {};
   const given = (r.keys && typeof r.keys === "object" ? r.keys : {}) as Record<string, unknown>;
@@ -247,7 +239,7 @@ export function applyToPage(s: Settings) {
   const root = document.documentElement.style;
   root.setProperty("--accent", s.accent);
   root.setProperty("--font-ui", APP_FONTS[s.appFont]);
-  root.setProperty("--editor-font", `"${s.editorFont}", ui-monospace, monospace`);
+  root.setProperty("--editor-font", EDITOR_FONTS[s.editorFont]);
   root.setProperty("--editor-size", `${s.editorSize}px`);
   root.setProperty("--editor-line", `${s.editorLine}px`);
   root.setProperty("--tree-row", `${{ compact: 24, comfortable: 28, roomy: 34 }[s.density]}px`);
