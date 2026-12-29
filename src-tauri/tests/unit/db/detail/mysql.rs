@@ -296,3 +296,35 @@ async fn live_ddl_grants() {
         sqlx::raw_sql(sql).execute(&pool).await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn live_server_objects_are_listed_by_group() {
+    let Some(pool) = live().await else { return };
+    let groups = server_objects(&pool).await;
+    assert_eq!(
+        groups.iter().map(|g| g.label.as_str()).collect::<Vec<_>>(),
+        [
+            "character sets",
+            "collations",
+            "engines",
+            "plugins",
+            "users"
+        ]
+    );
+    for g in &groups {
+        assert_eq!(g.error, None, "{}", g.label);
+        assert!(!g.objects.is_empty(), "{}", g.label);
+    }
+    let has = |label: &str, name: &str| {
+        groups
+            .iter()
+            .find(|g| g.label == label)
+            .unwrap()
+            .objects
+            .iter()
+            .any(|o| o.name == name)
+    };
+    assert!(has("engines", "InnoDB"));
+    assert!(has("character sets", "utf8mb4"));
+    assert!(groups[4].objects.iter().any(|o| o.name.contains("root")));
+}

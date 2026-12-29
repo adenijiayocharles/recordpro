@@ -79,6 +79,8 @@ pub fn run() {
             commands::connections::cancel_page,
             commands::schema::table_detail,
             commands::schema::list_column_types,
+            commands::schema::server_objects,
+            commands::schema::system_schema,
             commands::schema::table_ddl,
             commands::schema::schema_relations,
             commands::schema::explain_query,

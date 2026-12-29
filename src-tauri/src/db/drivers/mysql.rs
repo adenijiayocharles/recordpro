@@ -149,13 +149,21 @@ pub async fn version(pool: &MySqlPool) -> AppResult<String> {
         .try_get(0)?)
 }
 
-/// In MySQL a "schema" is a database. With one selected only that one is
-/// shown; with none selected every database except the system ones is.
-const SCOPE: &str = "((DATABASE() IS NOT NULL AND {col} = DATABASE()) \
-                      OR (DATABASE() IS NULL AND {col} NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema')))";
+/// The server's own databases. The window keeps the same list.
+const SYSTEM: [&str; 4] = ["information_schema", "mysql", "performance_schema", "sys"];
 
+pub fn is_system(name: &str) -> bool {
+    SYSTEM.iter().any(|s| s.eq_ignore_ascii_case(name))
+}
+
+/// In MySQL a "schema" is a database. With one selected only that one is
+/// read; with none selected every database except the server's own is.
 fn scoped(col: &str) -> String {
-    SCOPE.replace("{col}", col)
+    format!(
+        "((DATABASE() IS NOT NULL AND {col} = DATABASE()) \
+         OR (DATABASE() IS NULL AND {col} NOT IN ('{}')))",
+        SYSTEM.join("', '")
+    )
 }
 
 pub async fn schema(pool: &MySqlPool) -> AppResult<Schema> {
@@ -164,6 +172,63 @@ pub async fn schema(pool: &MySqlPool) -> AppResult<Schema> {
         .await?
         .try_get(0)?;
 
+    let mut schemas = read_schemas(pool, &scoped).await?;
+    // Databases with no tables appear too: the one in use, or every one when none is.
+    let empty: Vec<String> = match &database {
+        Some(db) => vec![db.clone()],
+        None => names(pool, &scoped("SCHEMA_NAME")).await?,
+    };
+    // The server's own are only named here, and read when one is opened.
+    let own = format!("SCHEMA_NAME IN ('{}')", SYSTEM.join("', '"));
+    for name in empty.into_iter().chain(names(pool, &own).await?) {
+        if !schemas.iter().any(|s| s.name == name) {
+            schemas.push(SchemaInfo {
+                name,
+                tables: vec![],
+            });
+        }
+    }
+    // The server's own go last, so the first one listed is the user's.
+    schemas.sort_by(|a, b| (is_system(&a.name), &a.name).cmp(&(is_system(&b.name), &b.name)));
+    Ok(Schema {
+        version: version(pool).await?,
+        database: database.unwrap_or_default(),
+        schemas,
+    })
+}
+
+/// One of the server's own databases, which `schema` only names.
+pub async fn system_schema(pool: &MySqlPool, name: &str) -> AppResult<SchemaInfo> {
+    // The name in the query is the one from our own list.
+    let Some(own) = SYSTEM.iter().find(|s| s.eq_ignore_ascii_case(name)) else {
+        return Err(AppError::Invalid(format!(
+            "{name} is not one of the server's own databases"
+        )));
+    };
+    let read = read_schemas(pool, &|col: &str| format!("{col} = '{own}'")).await?;
+    Ok(read.into_iter().next().unwrap_or(SchemaInfo {
+        name: (*own).into(),
+        tables: vec![],
+    }))
+}
+
+async fn names(pool: &MySqlPool, condition: &str) -> AppResult<Vec<String>> {
+    Ok(sqlx::query(AssertSqlSafe(format!(
+        "SELECT CAST(SCHEMA_NAME AS CHAR) FROM information_schema.SCHEMATA WHERE {condition}"
+    )))
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(|r| r.try_get(0))
+    .collect::<Result<_, _>>()?)
+}
+
+/// The tables and columns of the databases `scoped` picks, given the column
+/// that holds the database's name.
+async fn read_schemas(
+    pool: &MySqlPool,
+    scoped: &(dyn Fn(&str) -> String + Sync),
+) -> AppResult<Vec<SchemaInfo>> {
     let table_rows = sqlx::query(AssertSqlSafe(format!(
         "SELECT CAST(TABLE_SCHEMA AS CHAR), CAST(TABLE_NAME AS CHAR), CAST(TABLE_TYPE AS CHAR) \
          FROM information_schema.TABLES WHERE {} ORDER BY 1, 2",
@@ -218,28 +283,6 @@ pub async fn schema(pool: &MySqlPool) -> AppResult<Schema> {
             documents: None,
         });
     }
-    // Databases with no tables appear too: the one in use, or every one when none is.
-    let empty: Vec<String> = match &database {
-        Some(db) => vec![db.clone()],
-        None => sqlx::query(AssertSqlSafe(format!(
-            "SELECT CAST(SCHEMA_NAME AS CHAR) FROM information_schema.SCHEMATA WHERE {}",
-            scoped("SCHEMA_NAME")
-        )))
-        .fetch_all(pool)
-        .await?
-        .iter()
-        .map(|r| r.try_get(0))
-        .collect::<Result<_, _>>()?,
-    };
-    for name in empty {
-        if !schemas.iter().any(|s| s.name == name) {
-            schemas.push(SchemaInfo {
-                name,
-                tables: vec![],
-            });
-        }
-    }
-    schemas.sort_by(|a, b| a.name.cmp(&b.name));
     let mut places = std::collections::HashMap::new();
     for (s, schema) in schemas.iter().enumerate() {
         for (t, table) in schema.tables.iter().enumerate() {
@@ -260,11 +303,7 @@ pub async fn schema(pool: &MySqlPool) -> AppResult<Schema> {
             schemas[s].tables[t].columns.push(column);
         }
     }
-    Ok(Schema {
-        version: version(pool).await?,
-        database: database.unwrap_or_default(),
-        schemas,
-    })
+    Ok(schemas)
 }
 
 async fn table_columns(pool: &MySqlPool, schema: &str, table: &str) -> AppResult<Vec<ColumnInfo>> {

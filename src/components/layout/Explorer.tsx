@@ -4,12 +4,14 @@ import { ContextMenu, type MenuItem } from "@/components/common/ContextMenu";
 import { DriverIcon } from "@/components/common/driverIcons";
 import { Icon, PATHS } from "@/components/common/Icon";
 import { KINDS, kindOf } from "@/lib/grid/columnKind";
-import type { ColumnInfo, ConnectionConfig, SchemaInfo, TableInfo } from "@/lib/api";
+import { api, type ColumnInfo, type ConnectionConfig, type SchemaInfo, type ServerGroup, type TableInfo } from "@/lib/api";
 import { qualifiedName, quoteIdent, selectDistinct, selectTop } from "@/lib/db/sql";
 import { DRIVER_LABEL, connDetail, type ColumnActionName, type Conn, type TableViewMode } from "@/lib/types";
 import { TextInput } from "@/components/common/ui";
 import { useSettings } from "@/lib/app/settings";
 import { siblingPlaces } from "@/lib/app/tree";
+import { SYSTEM_SCHEMA_HINT, isSystemSchema, originOf } from "@/lib/db/systemSchemas";
+import { useOnDemand } from "@/lib/hooks/useOnDemand";
 import { copyText } from "@/lib/app/clipboard";
 import { tableActionItems, type TableActionName } from "@/components/layout/tableActionItems";
 import { columnActionItems } from "@/components/layout/columnActionItems";
@@ -33,6 +35,8 @@ export interface ExplorerActions {
   onConnect: (config: ConnectionConfig) => void;
   onDisconnect: (conn: Conn) => void;
   onRefresh: (conn: Conn) => void;
+  /** A system database has been read; `placeholder` is the empty entry it replaces. */
+  onSchemaLoaded: (connId: string, placeholder: SchemaInfo, read: SchemaInfo) => void;
   onEdit: (config: ConnectionConfig) => void;
   onRemove: (config: ConnectionConfig) => void;
   onAdd: () => void;
@@ -51,7 +55,9 @@ type Target =
   | { kind: "schema"; conn: Conn; schema: SchemaInfo }
   | { kind: "folder"; conn: Conn; schema: SchemaInfo; folder: "tables" | "views" }
   | { kind: "table"; conn: Conn; schema: SchemaInfo; table: TableInfo }
-  | { kind: "column"; conn: Conn; schema: SchemaInfo; table: TableInfo; column: ColumnInfo };
+  | { kind: "column"; conn: Conn; schema: SchemaInfo; table: TableInfo; column: ColumnInfo }
+  | { kind: "serverFolder"; conn: Conn }
+  | { kind: "serverObject"; conn: Conn; name: string };
 
 /** Matches `--tree-row` for each density, and `.col-row` in styles.css. */
 const ROW_HEIGHTS = { compact: 24, comfortable: 28, roomy: 34 } as const;
@@ -78,6 +84,14 @@ function Chevron({ open }: { open: boolean }) {
 
 const copy = (text: string) => void copyText(text);
 
+/** Why nothing may be made or changed in this schema, when it is the server's own. */
+const systemHint = (conn: Conn, schema: string) => (isSystemSchema(conn.config.driver, schema) ? SYSTEM_SCHEMA_HINT : undefined);
+const offWhen = (why: string | undefined) => (why ? { disabled: true, hint: why } : {});
+
+/** SQLite has no server, and MongoDB and Redis have their own views. */
+const hasServerObjects = (conn: Conn) => conn.config.driver === "postgres" || conn.config.driver === "mysql";
+const serverKey = (conn: Conn) => `${conn.id}:server`;
+
 /** Show a schema level for server databases only: a SQLite file has just "main". */
 const hasSchemaLevel = (conn: Conn) => conn.config.driver !== "sqlite";
 
@@ -96,6 +110,25 @@ export function Explorer(props: Props) {
   const toggle = (key: string, fallback: boolean) =>
     setOverrides((m) => new Map(m).set(key, !(m.get(key) ?? fallback)));
 
+  const server = useOnDemand<ServerGroup[]>();
+  const system = useOnDemand<true>();
+  const serverState = (conn: Conn) => server.get(conn.id, originOf(conn.schema));
+  /** MySQL's own databases are only named at connect; this reads one. */
+  const readSystem = (conn: Conn, s: SchemaInfo) => {
+    if (s.tables.length > 0 || !isSystemSchema(conn.config.driver, s.name)) return;
+    system.ensure(`${conn.id}/${s.name}`, originOf(conn.schema), async () => {
+      props.onSchemaLoaded(conn.id, s, await api.systemSchema(conn.id, s.name));
+      return true;
+    });
+  };
+  // Asking only for what is open keeps connecting as fast as it was.
+  useEffect(() => {
+    for (const conn of conns) {
+      if (hasServerObjects(conn) && (overrides.get(serverKey(conn)) ?? false)) server.ensure(conn.id, originOf(conn.schema), () => api.serverObjects(conn.id));
+      for (const s of conn.schema.schemas) if (overrides.get(`${conn.id}/${s.name}`)) readSystem(conn, s);
+    }
+  });
+
   const collapse = useCallback((conn: Conn, schema?: string) => {
     setOverrides((m) => {
       const next = new Map(m);
@@ -107,7 +140,10 @@ export function Explorer(props: Props) {
         next.set(`${conn.id}/${s.name}/views`, false);
         for (const t of s.tables) next.set(`${conn.id}/${s.name}/${t.name}`, false);
       }
-      if (schema === undefined) next.set(prefix, true); // stay on the connection itself
+      if (schema === undefined) {
+        next.set(serverKey(conn), false);
+        next.set(prefix, true); // stay on the connection itself
+      }
       return next;
     });
   }, []);
@@ -135,6 +171,7 @@ export function Explorer(props: Props) {
     if (t.kind === "schema") return [refresh(t.conn), { label: "Copy name", onSelect: () => copy(t.schema.name) }, { label: "Collapse all", onSelect: () => collapse(t.conn, t.schema.name) }];
     if (t.kind === "folder") return [refresh(t.conn)];
     if (t.kind === "column") return [];
+    if (t.kind !== "source") return [];
     const { config, conn } = t;
     return [
       conn ? refresh(conn) : { label: "Connect", onSelect: () => props.onConnect(config) },
@@ -150,6 +187,10 @@ export function Explorer(props: Props) {
     const driver = t.kind === "source" ? t.config.driver : t.conn.config.driver;
     if (driver === "mongodb" || driver === "redis") return mongoMenu(t);
     switch (t.kind) {
+      case "serverFolder":
+        return [{ label: "Refresh", onSelect: () => props.onRefresh(t.conn) }];
+      case "serverObject":
+        return [{ label: "Copy name", onSelect: () => copy(t.name) }];
       case "source": {
         const { config, conn } = t;
         return [
@@ -178,10 +219,10 @@ export function Explorer(props: Props) {
           { label: "Copy name", onSelect: () => copy(t.schema.name) },
           { label: "Collapse all", onSelect: () => collapse(t.conn, t.schema.name) },
           { separator: true },
-          { label: "New table…", onSelect: () => props.onNewTable(t.conn, t.schema.name) },
+          { label: "New table…", ...offWhen(systemHint(t.conn, t.schema.name)), onSelect: () => props.onNewTable(t.conn, t.schema.name) },
           newView(t.conn, t.schema.name),
           { label: "Schema diagram", onSelect: () => props.onOpenDiagram(t.conn, t.schema.name) },
-          { label: "Export…", onSelect: () => props.onExportSchema(t.conn, t.schema.name) },
+          { label: "Export…", ...offWhen(systemHint(t.conn, t.schema.name)), onSelect: () => props.onExportSchema(t.conn, t.schema.name) },
           // A SQLite database is its file, so there is nothing to drop there.
           ...(t.conn.config.driver === "sqlite" ? [] : [{ separator: true as const }, dropSchema(t.conn, t.schema)]),
         ];
@@ -191,7 +232,7 @@ export function Explorer(props: Props) {
           { label: "Collapse all", onSelect: () => collapse(t.conn, t.schema.name) },
           { separator: true },
           t.folder === "tables"
-            ? { label: "New table…", onSelect: () => props.onNewTable(t.conn, t.schema.name) }
+            ? { label: "New table…", ...offWhen(systemHint(t.conn, t.schema.name)), onSelect: () => props.onNewTable(t.conn, t.schema.name) }
             : newView(t.conn, t.schema.name),
         ];
       case "table": {
@@ -207,11 +248,14 @@ export function Explorer(props: Props) {
           { label: "DDL", onSelect: () => props.onOpenTable(t.conn, t.schema.name, t.table.name, "ddl") },
           { label: "Schema diagram", onSelect: () => props.onOpenDiagram(t.conn, t.schema.name, t.table.name) },
           { label: "Export…", onSelect: () => props.onExport(t.conn, t.schema.name, t.table.name) },
-          { label: "Import data…", onSelect: () => props.onImport(t.conn, t.schema.name, t.table.name) },
+          { label: "Import data…", ...offWhen(systemHint(t.conn, t.schema.name)), onSelect: () => props.onImport(t.conn, t.schema.name, t.table.name) },
           { label: "Compare…", onSelect: () => props.onCompare(t.conn, t.schema.name, t.table.name) },
           { separator: true },
-          ...tableActionItems(t.table.kind === "view", t.conn.config.advanced.read_only, (action) =>
-            props.onTableAction(t.conn, t.schema.name, t.table, action),
+          ...tableActionItems(
+            t.table.kind === "view",
+            t.conn.config.advanced.read_only,
+            (action) => props.onTableAction(t.conn, t.schema.name, t.table, action),
+            systemHint(t.conn, t.schema.name),
           ),
         ];
       }
@@ -224,7 +268,7 @@ export function Explorer(props: Props) {
           { label: "Copy name", onSelect: () => copy(t.column.name) },
           { label: "Copy qualified name", onSelect: () => copy(q) },
           ...(t.table.kind === "view" ? [] : [{ separator: true as const }]),
-          ...columnActionItems(t.table.kind === "view", t.conn.config.advanced.read_only, (action) => props.onColumnAction(t.conn, t.schema.name, t.table.name, t.column.name, action)),
+          ...columnActionItems(t.table.kind === "view", t.conn.config.advanced.read_only, (action) => props.onColumnAction(t.conn, t.schema.name, t.table.name, t.column.name, action), systemHint(t.conn, t.schema.name)),
         ];
       }
     }
@@ -232,7 +276,7 @@ export function Explorer(props: Props) {
 
   const newView = (conn: Conn, schema: string): MenuItem => ({
     label: "New view…",
-    ...(conn.config.advanced.read_only ? { disabled: true, hint: "This data source is read-only" } : {}),
+    ...offWhen(systemHint(conn, schema) ?? (conn.config.advanced.read_only ? "This data source is read-only" : undefined)),
     onSelect: () => props.onNewView(conn, schema),
   });
 
@@ -251,17 +295,19 @@ export function Explorer(props: Props) {
 
   const dropSchema = (conn: Conn, schema: SchemaInfo): MenuItem => {
     const mysql = conn.config.driver === "mysql";
-    const why = conn.config.advanced.read_only
+    const why = systemHint(conn, schema.name) ?? (conn.config.advanced.read_only
       ? "This data source is read-only"
       : mysql && conn.config.database
         ? "This source names this database, so it would stop working"
-        : undefined;
+        : undefined);
     return { label: mysql ? "Drop database…" : "Drop schema…", danger: true, disabled: !!why, hint: why, onSelect: () => props.onDropSchema(conn, schema) };
   };
 
   const onMenu = (e: React.MouseEvent, target: Target) => {
     e.preventDefault();
     e.stopPropagation();
+    // The diagram and the like need the tables, opened or not.
+    if (target.kind === "schema") readSystem(target.conn, target.schema);
     setMenu({ x: e.clientX, y: e.clientY, target });
   };
 
@@ -358,6 +404,90 @@ export function Explorer(props: Props) {
     }
   };
 
+  /** A line saying something about a folder, such as that it is loading. */
+  const pushNote = (key: string, level: number, text: string) =>
+    items.push({
+      key,
+      level,
+      height: rowHeight,
+      nested: true,
+      render: (aria) => (
+        <div {...aria} tabIndex={-1} className="row object-row note" title={text}>
+          <span className="ellipsis">{text}</span>
+        </div>
+      ),
+    });
+
+  const objectMatches = (conn: Conn) => !!serverState(conn)?.data?.some((g) => g.objects.some((o) => o.name.toLowerCase().includes(needle)));
+
+  const pushServerObjects = (conn: Conn) => {
+    if (filtering && !objectMatches(conn)) return;
+    const key = serverKey(conn);
+    const folderOpen = filtering || isOpen(key, false);
+    items.push({
+      key: `server:${key}`,
+      level: 2,
+      height: rowHeight,
+      open: folderOpen,
+      render: (aria) => (
+        <button
+          {...aria}
+          type="button"
+          className="row folder schema-row"
+          onClick={() => {
+            server.forgetFailure(conn.id);
+            toggle(key, false);
+          }}
+          onContextMenu={(e) => onMenu(e, { kind: "serverFolder", conn })}
+        >
+          <Chevron open={folderOpen} />
+          <Icon d={PATHS.folder} size={13} color="var(--text-3)" />
+          <span className="ellipsis">server objects</span>
+        </button>
+      ),
+    });
+    if (!folderOpen) return;
+    const state = serverState(conn);
+    if (!state?.data) return pushNote(`note:${key}`, 3, state?.error ?? "loading…");
+    for (const g of state.data) {
+      const objects = g.objects.filter((o) => !filtering || o.name.toLowerCase().includes(needle));
+      if (filtering && objects.length === 0) continue;
+      const gKey = `${key}/${g.label}`;
+      const gOpen = filtering || isOpen(gKey, false);
+      items.push({
+        key: `serverGroup:${gKey}`,
+        level: 3,
+        height: rowHeight,
+        open: gOpen,
+        nested: true,
+        render: (aria) => (
+          <button {...aria} type="button" className="row folder" onClick={() => toggle(gKey, false)}>
+            <Chevron open={gOpen} />
+            <span>{g.label}</span>
+            <span className="count">{g.error ? "!" : objects.length}</span>
+          </button>
+        ),
+      });
+      if (!gOpen) continue;
+      if (g.error) pushNote(`note:${gKey}`, 4, g.error);
+      objects.forEach((o, i) =>
+        items.push({
+          // Two casts or accounts can print the same, so the place is part of the key.
+          key: `object:${gKey}/${i}/${o.name}`,
+          level: 4,
+          height: rowHeight,
+          nested: true,
+          render: (aria) => (
+            <div {...aria} tabIndex={-1} className="row object-row" title={o.name} onContextMenu={(e) => onMenu(e, { kind: "serverObject", conn, name: o.name })}>
+              <span className="ellipsis">{o.name}</span>
+              {o.detail && <span className="count">{o.detail}</span>}
+            </div>
+          ),
+        }),
+      );
+    }
+  };
+
   for (const { config, conn } of rows) {
     const busy = connecting.has(config.id);
     const connOpen = !!conn && (filtering || isOpen(conn.id, true));
@@ -395,10 +525,11 @@ export function Explorer(props: Props) {
       for (const s of conn.schema.schemas) pushTables(conn, s, 2, false);
       continue;
     }
+    const own = conn.schema.schemas.filter((s) => !isSystemSchema(config.driver, s.name)).length;
     for (const s of conn.schema.schemas) {
       if (filtering && !s.tables.some((t) => t.name.toLowerCase().includes(needle))) continue;
       const sKey = `${conn.id}/${s.name}`;
-      const def = conn.schema.schemas.length === 1 || s.name === conn.schema.database || s.name === "public";
+      const def = (own === 1 && !isSystemSchema(config.driver, s.name)) || s.name === conn.schema.database || s.name === "public";
       const sOpen = filtering || isOpen(sKey, def);
       items.push({
         key: `schema:${sKey}`,
@@ -406,16 +537,29 @@ export function Explorer(props: Props) {
         height: rowHeight,
         open: sOpen,
         render: (aria) => (
-          <button {...aria} type="button" className="row folder schema-row" onClick={() => toggle(sKey, def)} onContextMenu={(e) => onMenu(e, { kind: "schema", conn, schema: s })}>
+          <button
+            {...aria}
+            type="button"
+            className="row folder schema-row"
+            onClick={() => {
+              system.forgetFailure(sKey);
+              toggle(sKey, def);
+            }}
+            onContextMenu={(e) => onMenu(e, { kind: "schema", conn, schema: s })}
+          >
             <Chevron open={sOpen} />
             <Icon d={PATHS.layers} size={13} color="var(--text-3)" />
             <span className="ellipsis">{s.name}</span>
-            <span className="count">{s.tables.length}</span>
+            {!(s.tables.length === 0 && isSystemSchema(config.driver, s.name)) && <span className="count">{s.tables.length}</span>}
           </button>
         ),
       });
-      if (sOpen) pushTables(conn, s, 3, true);
+      if (!sOpen) continue;
+      const reading = s.tables.length === 0 && isSystemSchema(config.driver, s.name) ? system.get(sKey, originOf(conn.schema)) : undefined;
+      if (reading && !reading.data) pushNote(`note:${sKey}`, 3, reading.error ?? "loading…");
+      else pushTables(conn, s, 3, true);
     }
+    if (hasServerObjects(conn)) pushServerObjects(conn);
   }
   const places = siblingPlaces(items.map((i) => i.level));
 
@@ -476,7 +620,7 @@ export function Explorer(props: Props) {
     virtualizer.scrollToIndex(to);
   };
 
-  const anyMatch = conns.some((c) => c.schema.schemas.some((s) => s.tables.some((t) => t.name.toLowerCase().includes(needle))));
+  const anyMatch = conns.some((c) => objectMatches(c) || c.schema.schemas.some((s) => s.tables.some((t) => t.name.toLowerCase().includes(needle))));
 
   return (
     <nav className="explorer" aria-label="Database explorer">

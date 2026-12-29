@@ -101,7 +101,14 @@ async fn live_schema_lists_tables_views_and_keys() {
     let Some(pool) = live().await else { return };
     let s = schema(&pool).await.unwrap();
     assert_eq!(s.database, "rp_test");
-    assert_eq!(s.schemas.len(), 1);
+    // The source's database first, then the server's own.
+    assert_ne!(s.schemas[0].name, "mysql");
+    let names: Vec<&str> = s.schemas[1..].iter().map(|x| x.name.as_str()).collect();
+    for own in ["information_schema", "mysql", "performance_schema", "sys"] {
+        assert!(names.contains(&own), "{own} is missing from {names:?}");
+    }
+    // Only their names: reading their tables is left until one is opened.
+    assert!(s.schemas[1..].iter().all(|x| x.tables.is_empty()));
     let tables = &s.schemas[0].tables;
     let parent = tables.iter().find(|t| t.name == "parent").unwrap();
     assert!(parent.columns[0].primary_key && parent.columns[0].not_null);
@@ -411,4 +418,23 @@ async fn live_check_finds_syntax_errors_without_running_anything() {
     // A hostile statement cannot end the hex literal early; the name is reusable.
     assert!(check(&pool, "SELECT 'a'' b'").await.is_none());
     assert!(check(&pool, "SELECT * FROM no_such_table").await.is_none());
+}
+
+#[tokio::test]
+async fn live_a_system_database_is_read_when_asked_for() {
+    let Some(pool) = live().await else { return };
+    let own = system_schema(&pool, "mysql").await.unwrap();
+    assert_eq!(own.name, "mysql");
+    let user = own
+        .tables
+        .iter()
+        .find(|t| t.name == "user")
+        .expect("mysql.user");
+    assert!(
+        user.columns
+            .iter()
+            .any(|c| c.name == "Host" && c.primary_key)
+    );
+    // Only the server's own can be asked for this way.
+    assert!(system_schema(&pool, "rp_test").await.is_err());
 }
