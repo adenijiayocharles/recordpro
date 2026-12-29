@@ -1647,7 +1647,12 @@ button.seg:hover:not(.active) {
   border-right: 1px solid var(--line);
   min-height: 0;
 }
+/* The same space on all four sides, and a line before the first entry. */
+.history-list .filter {
+  margin: 8px;
+}
 .history-list ul {
+  border-top: 1px solid var(--row-line);
   flex: 1;
   margin: 0;
   padding: 0;
