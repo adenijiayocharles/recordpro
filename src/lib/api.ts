@@ -138,6 +138,8 @@ export interface ConnectionConfig {
     read_only: boolean;
     /** Ask before any statement or command that changes data or structure. */
     production: boolean;
+    /** The colour that marks this source in the window; blank for none. */
+    color: string;
     reconnect: boolean;
     keep_alive: boolean;
     on_connect: string;
@@ -805,6 +807,7 @@ export function blankConfig(driver: Driver): ConnectionConfig {
       time_zone: null,
       read_only: getSettings().newReadOnly,
       production: false,
+      color: "",
       reconnect: true,
       keep_alive: false,
       on_connect: "",

@@ -1,3 +1,4 @@
+import { sourceColor, tint } from "@/lib/app/sourceColor";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { ContextMenu, type MenuItem } from "@/components/common/ContextMenu";
@@ -497,7 +498,7 @@ export function Explorer(props: Props) {
       height: rowHeight,
       open: conn ? connOpen : undefined,
       render: (aria) => (
-        <div {...aria} className="row conn-row" onContextMenu={(e) => onMenu(e, { kind: "source", config, conn })}>
+        <div {...aria} className={"row conn-row" + tint(sourceColor(config)).className} style={tint(sourceColor(config)).style} onContextMenu={(e) => onMenu(e, { kind: "source", config, conn })}>
           <button
             type="button"
             className="row-main"
@@ -510,6 +511,11 @@ export function Explorer(props: Props) {
               <DriverIcon driver={config.driver} size={18} />
             </span>
             <span className={"conn-name" + (conn ? "" : " off")}>{config.name}</span>
+            {config.advanced.production && (
+              <span className="prod-badge" title="Marked as production: changes ask first">
+                PROD
+              </span>
+            )}
             <span className="count">{busy ? "connecting…" : conn ? conn.version : "not connected"}</span>
           </button>
           {conn && (

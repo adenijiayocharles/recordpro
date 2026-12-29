@@ -1,3 +1,4 @@
+import { sourceColor } from "@/lib/app/sourceColor";
 import { keepSystemTables, withSchema } from "@/lib/db/systemSchemas";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -565,7 +566,7 @@ export default function App() {
               </button>
             </div>
           )}
-          <TabStrip tabs={tabs} activeKey={activeKey} onSelect={setActiveKey} onClose={closeTabs} />
+          <TabStrip tabs={tabs} activeKey={activeKey} onSelect={setActiveKey} onClose={closeTabs} colorOf={(t) => ("connId" in t ? sourceColor(conns.find((c) => c.id === t.connId)?.config) : undefined)} />
           <TabPages
             tabs={tabs}
             activeKey={activeKey}
