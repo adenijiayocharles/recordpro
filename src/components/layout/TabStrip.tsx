@@ -25,7 +25,7 @@ interface Props {
   colorOf?: (tab: Tab) => string | undefined;
 }
 
-/** The row of open tabs, with a right-click menu to close one, the others, or those to either side. */
+/** The row of open tabs, with a right-click menu to close one, the others, all, or those to either side. */
 export function TabStrip({ tabs, activeKey, onSelect, onClose, colorOf }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number; key: string } | null>(null);
 
@@ -35,6 +35,7 @@ export function TabStrip({ tabs, activeKey, onSelect, onClose, colorOf }: Props)
     return [
       { label: "Close", onSelect: () => onClose([key]) },
       { label: "Close other tabs", disabled: others.length === 0, hint: none(others.length), onSelect: () => onClose(others, key) },
+      { label: "Close all tabs", onSelect: () => onClose(tabs.map((t) => t.key)) },
       { separator: true },
       { label: "Close tabs to the left", disabled: left.length === 0, hint: none(left.length), onSelect: () => onClose(left, key) },
       { label: "Close tabs to the right", disabled: right.length === 0, hint: none(right.length), onSelect: () => onClose(right, key) },

@@ -32,3 +32,13 @@ describe("a tab from a coloured data source", () => {
     expect(tab("a").classList).not.toContain("tinted");
   });
 });
+
+describe("a tab's right-click menu", () => {
+  it("closes every tab at once", () => {
+    const onClose = vi.fn();
+    render(<TabStrip tabs={tabs} activeKey="a" onSelect={() => {}} onClose={onClose} />);
+    fireEvent.contextMenu(screen.getByRole("tab", { name: "b" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Close all tabs" }));
+    expect(onClose).toHaveBeenCalledWith(["a", "b", "c"]);
+  });
+});
