@@ -95,7 +95,12 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
     setTest({ state: "idle" });
   };
   const patchAdv = (change: Partial<ConnectionConfig["advanced"]>) => {
-    setCfg((c) => ({ ...c, advanced: { ...c.advanced, ...change } }));
+    setCfg((c) => {
+      const advanced = { ...c.advanced, ...change };
+      // A production source is never queried without asking.
+      if (advanced.production && advanced.ai_access === "allow") advanced.ai_access = "ask";
+      return { ...c, advanced };
+    });
     setTest({ state: "idle" });
   };
 

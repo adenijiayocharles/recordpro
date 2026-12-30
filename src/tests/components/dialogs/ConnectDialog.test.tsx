@@ -167,3 +167,38 @@ describe("ConnectDialog", () => {
     expect(screen.queryByText(/Connected ·/)).toBeNull();
   });
 });
+
+describe("AI access", () => {
+  const select = () => screen.queryByLabelText("AI access") as HTMLSelectElement | null;
+  const allow = () => screen.getByRole("option", { name: "Allow" }) as HTMLOptionElement;
+  const show = (change: object = {}, driver: "postgres" | "mongodb" | "redis" | "sqlite" = "postgres") => {
+    const base = blankConfig(driver);
+    const editing = { ...base, id: "c1", name: "shop", host: "localhost", advanced: { ...base.advanced, ...change } };
+    render(<ConnectDialog editing={editing} connected={false} onClose={noop} onSave={saveStub} />);
+  };
+
+  it("is off until picked, with all three choices", () => {
+    show({}, "sqlite");
+    expect(select()?.value).toBe("off");
+    expect(allow().disabled).toBe(false);
+  });
+
+  it("does not offer Allow on a production source", () => {
+    show({ production: true });
+    expect(allow().disabled).toBe(true);
+  });
+
+  it("moves Allow to Ask when Production is ticked", async () => {
+    show({ ai_access: "allow" });
+    await userEvent.click(screen.getByRole("checkbox", { name: /Production: ask before anything/ }));
+    expect(select()?.value).toBe("ask");
+  });
+
+  it("is absent for MongoDB and Redis", () => {
+    for (const driver of ["mongodb", "redis"] as const) {
+      show({}, driver);
+      expect(select()).toBeNull();
+      cleanup();
+    }
+  });
+});

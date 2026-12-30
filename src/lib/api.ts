@@ -149,6 +149,8 @@ export interface ConnectionConfig {
     auth_source: string;
     /** Keep what is run on this data source in the query history. */
     record_history: boolean;
+    /** What an AI assistant may do with this source. */
+    ai_access: "off" | "ask" | "allow";
   };
 }
 
@@ -815,6 +817,7 @@ export function blankConfig(driver: Driver): ConnectionConfig {
       allow_insecure: false,
       auth_source: "",
       record_history: true,
+      ai_access: "off",
     },
   };
 }

@@ -82,6 +82,20 @@ export function GeneralTab({ cfg, patch, patchAdv, nameRef, onNameTyped, changeF
           Production: ask before anything that changes data{mongo || redis ? "" : " or structure"}
         </label>
 
+        {!mongo && !redis && (
+          <div className="field">
+            <label htmlFor="ai-access">AI access</label>
+            <select id="ai-access" value={cfg.advanced.ai_access} onChange={(e) => patchAdv({ ai_access: e.target.value as ConnectionConfig["advanced"]["ai_access"] })}>
+              <option value="off">Off</option>
+              <option value="ask">Ask</option>
+              <option value="allow" disabled={cfg.advanced.production}>
+                Allow
+              </option>
+            </select>
+            <span className="field-note">Lets AI assistants read this source. Rows they read go to their provider.</span>
+          </div>
+        )}
+
         {cfg.driver === "sqlite" ? (
           <div className="field">
             <label htmlFor="sqlite-path">File</label>
