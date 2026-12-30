@@ -100,13 +100,18 @@ impl Token {
 /// `double` say whether a backslash escapes inside `'…'` and `"…"`.
 fn tokens(sql: &str, single: bool, double: bool) -> AppResult<Vec<Token>> {
     let unclosed = || refused("A quote or comment is not closed");
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    // MySQL takes every character past ASCII, spaces among them, as part of a name.
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$' || !c.is_ascii();
     let mut out = Vec::new();
     let mut at = 0;
     while let Some(c) = sql[at..].chars().next() {
         let rest = &sql[at..];
         let line_comment = c == '#'
-            || (rest.starts_with("--") && rest[2..].chars().next().is_none_or(|c| c <= ' '));
+            || (rest.starts_with("--")
+                && rest[2..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| c <= ' ' || c == '\u{7f}'));
         if line_comment {
             at += rest.find('\n').unwrap_or(rest.len());
         } else if let Some(comment) = rest.strip_prefix("/*") {
@@ -147,7 +152,8 @@ fn tokens(sql: &str, single: bool, double: bool) -> AppResult<Vec<Token>> {
             });
             at += length;
         } else {
-            if !c.is_whitespace() {
+            // A vertical tab is a space to the server too.
+            if !(c.is_ascii_whitespace() || c == '\u{b}') {
                 out.push(Token {
                     kind: Kind::Symbol(c),
                     text: c.to_string(),
@@ -377,6 +383,45 @@ const STARTERS: &[&str] = &[
     "WITH",
 ];
 
+/// Whether `statement` is a handler declaration with all its conditions read, so
+/// that what comes next is what handles them.
+fn handles(statement: &[Token]) -> bool {
+    let [declare, action, handler, on, conditions @ ..] = statement else {
+        return false;
+    };
+    if !(declare.is("DECLARE")
+        && action.one_of(&["CONTINUE", "EXIT", "UNDO"])
+        && handler.is("HANDLER")
+        && on.is("FOR"))
+    {
+        return false;
+    }
+    let mut left = conditions.iter();
+    loop {
+        let read = match left.next() {
+            Some(t) if t.is("SQLSTATE") => {
+                let mut code = left.next();
+                if code.is_some_and(|t| t.is("VALUE")) {
+                    code = left.next();
+                }
+                code.is_some_and(|t| t.kind == Kind::Quoted)
+            }
+            Some(t) if t.is("NOT") => left.next().is_some_and(|t| t.is("FOUND")),
+            // A number, `SQLWARNING`, `SQLEXCEPTION` or a condition's name.
+            Some(t) => matches!(t.kind, Kind::Word | Kind::Quoted) && !t.one_of(STARTERS),
+            None => false,
+        };
+        if !read {
+            return false;
+        }
+        match left.next() {
+            None => return true,
+            Some(t) if t.kind == Kind::Symbol(',') => {}
+            Some(_) => return false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Open {
     Block,
@@ -414,8 +459,7 @@ fn body(tokens: &[Token]) -> AppResult<()> {
             start = i + 1;
         } else if token.is("BEGIN") {
             // A handler's block follows what it handles.
-            let handled = tokens[start..i].iter().any(|t| t.is("HANDLER"))
-                && matches!(before.kind, Kind::Word | Kind::Quoted);
+            let handled = handles(&tokens[start..i]);
             let placed = first
                 || handled
                 || before.one_of(&["THEN", "ELSE", "DO", "LOOP", "REPEAT", "BEGIN"])

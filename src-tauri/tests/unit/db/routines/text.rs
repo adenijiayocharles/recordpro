@@ -145,3 +145,22 @@ fn accepts_handlers_labels_and_characteristics() {
         "CREATE FUNCTION f(a varchar(10)) RETURNS varchar(10) CHARSET utf8mb4 COLLATE utf8mb4_bin\n    NOT DETERMINISTIC NO SQL\nBEGIN RETURN a; END",
     );
 }
+
+#[test]
+fn only_a_real_handler_declaration_opens_a_block_after_it() {
+    for sql in [
+        "CREATE PROCEDURE p() BEGIN SELECT handler begin END; END; DROP TABLE t; END",
+        "CREATE PROCEDURE p() BEGIN SELECT `a` AS handler, x begin END; END; DROP TABLE t; END",
+        "CREATE PROCEDURE p() BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION SELECT begin END; END; DROP TABLE t; END",
+        "CREATE PROCEDURE p() BEGIN DECLARE EXIT HANDLER FOR begin END; END; DROP TABLE t; END",
+        "CREATE PROCEDURE p() BEGIN END --\u{7f}x\n; DROP TABLE t",
+        "CREATE PROCEDURE p() BEGIN SELECT 1 AS a\u{a0}begin; END; DROP TABLE t; SELECT 1 AS a\u{a0}end",
+    ] {
+        assert!(check_routine(sql, "").is_err(), "{sql}");
+    }
+    header(
+        "CREATE PROCEDURE p() BEGIN \
+         DECLARE EXIT HANDLER FOR 1062, SQLSTATE VALUE '23000', `my cond`, SQLWARNING BEGIN END; \
+         DECLARE UNDO HANDLER FOR NOT FOUND BEGIN SELECT 1; END; END",
+    );
+}
