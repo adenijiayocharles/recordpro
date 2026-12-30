@@ -87,6 +87,7 @@ export function HistoryView({ conns, saved, active, onOpen }: Props) {
                 <span className="history-meta">
                   <span className={"dot small " + (e.status === "ok" ? "dot-ok" : "dot-bad")} />
                   {e.connection} · {when(e.ts_ms)}
+                  {e.client && ` · via ${e.client}`}
                 </span>
               </button>
             </li>

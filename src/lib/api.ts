@@ -203,6 +203,8 @@ export interface HistoryEntry {
   duration_ms: number;
   rows: number | null;
   message: string | null;
+  /** The AI assistant that ran it; null when you did. */
+  client: string | null;
 }
 
 /** Commands reject with a plain string. */

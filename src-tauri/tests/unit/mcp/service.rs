@@ -1,0 +1,270 @@
+use super::*;
+use crate::connection::config::Driver;
+use crate::storage::secrets::MemoryStore;
+use serde_json::json;
+use std::sync::Mutex;
+
+struct Fake {
+    answer: Decision,
+    asked: Mutex<Vec<ApprovalRequest>>,
+}
+
+impl Approver for Fake {
+    fn approve<'a>(&'a self, request: ApprovalRequest) -> BoxFuture<'a, Decision> {
+        self.asked.lock().unwrap().push(request);
+        Box::pin(async move { self.answer })
+    }
+}
+
+struct Fixture {
+    service: Service,
+    store: ConnectionStore,
+    approver: Arc<Fake>,
+    dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    async fn new(answer: Decision) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let approver = Arc::new(Fake {
+            answer,
+            asked: Mutex::default(),
+        });
+        let history = History::open(&dir.path().join("history.sqlite"))
+            .await
+            .unwrap();
+        let service = Service::new(
+            dir.path().into(),
+            Arc::new(MemoryStore::default()),
+            history,
+            approver.clone(),
+        );
+        let store = ConnectionStore::new(dir.path().join("connections.json"));
+        Self {
+            service,
+            store,
+            approver,
+            dir,
+        }
+    }
+
+    /// A SQLite source holding the table `t`, with `rows` rows.
+    async fn source(&self, id: &str, access: AiAccess, rows: usize) -> ConnectionConfig {
+        let file = self.dir.path().join(format!("{id}-{rows}.sqlite"));
+        let pool = crate::db::drivers::sqlite::open_file(
+            &{
+                std::fs::File::create(&file).unwrap();
+                file.clone()
+            },
+            false,
+            std::time::Duration::from_secs(5),
+            false,
+        )
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE t (x INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for _ in 0..rows {
+            sqlx::query("INSERT INTO t VALUES (1)")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        pool.close().await;
+        let mut config = ConnectionConfig::sqlite(id.into(), id.into(), file.display().to_string());
+        config.advanced.ai_access = access;
+        self.store.upsert(config.clone()).unwrap();
+        config
+    }
+
+    async fn call(&self, call: Call) -> Result<Value, Refusal> {
+        self.service.handle("session", "claude-code", call).await
+    }
+
+    async fn query(&self, source: &str, sql: &str) -> Result<Value, Refusal> {
+        self.call(Call::RunQuery {
+            source: source.into(),
+            sql: sql.into(),
+        })
+        .await
+    }
+
+    async fn history(&self) -> Vec<crate::storage::history::HistoryEntry> {
+        self.service.history.list(None, 10).await.unwrap()
+    }
+}
+
+const COUNT: &str = "SELECT count(*) FROM t";
+
+#[tokio::test]
+async fn off_sources_are_not_listed_and_cannot_be_called() {
+    let f = Fixture::new(Decision::Run).await;
+    f.source("hidden", AiAccess::Off, 1).await;
+    f.source("shop", AiAccess::Allow, 1).await;
+    let listed = f.call(Call::ListSources).await.unwrap();
+    assert_eq!(
+        listed,
+        json!({ "sources": [{ "id": "shop", "name": "shop", "driver": "sqlite", "database": "shop-1.sqlite" }] })
+    );
+    let off = f.query("hidden", COUNT).await.unwrap_err();
+    assert_eq!(off, f.query("no-such", COUNT).await.unwrap_err());
+}
+
+#[tokio::test]
+async fn allow_runs_without_asking() {
+    let f = Fixture::new(Decision::Refuse).await;
+    f.source("shop", AiAccess::Allow, 2).await;
+    assert_eq!(f.query("shop", COUNT).await.unwrap()["rows"], json!([[2]]));
+    assert!(f.approver.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn ask_reads_schema_but_needs_approval_to_query() {
+    let f = Fixture::new(Decision::Unavailable).await;
+    f.source("shop", AiAccess::Ask, 1).await;
+    let tables = f
+        .call(Call::ListTables {
+            source: "shop".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        tables,
+        json!({ "schemas": [{ "name": "main", "tables": [{ "name": "t", "kind": "table" }] }] })
+    );
+    let detail = f
+        .call(Call::DescribeTable {
+            source: "shop".into(),
+            schema: "main".into(),
+            table: "t".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail["columns"][0]["name"], "x");
+    assert_eq!(
+        f.query("shop", COUNT).await.unwrap_err().0,
+        "Open RecordPro to approve this"
+    );
+    let explain = f
+        .call(Call::ExplainQuery {
+            source: "shop".into(),
+            sql: COUNT.into(),
+        })
+        .await;
+    assert_eq!(explain.unwrap_err().0, "Open RecordPro to approve this");
+}
+
+#[tokio::test]
+async fn a_refused_query_does_not_run_and_a_write_is_never_asked_about() {
+    let f = Fixture::new(Decision::Refuse).await;
+    f.source("shop", AiAccess::Ask, 1).await;
+    assert!(f.query("shop", COUNT).await.is_err());
+    assert!(f.query("shop", "DELETE FROM t").await.is_err());
+    let asked = f.approver.asked.lock().unwrap();
+    assert_eq!(asked.len(), 1);
+    let one = &asked[0];
+    assert_eq!(
+        (
+            one.client.as_str(),
+            one.source_id.as_str(),
+            one.sql.as_str(),
+            one.production
+        ),
+        ("claude-code", "shop", COUNT, false)
+    );
+    drop(asked);
+    assert!(f.history().await.is_empty());
+}
+
+#[tokio::test]
+async fn an_approved_query_runs() {
+    let f = Fixture::new(Decision::Run).await;
+    f.source("shop", AiAccess::Ask, 3).await;
+    assert_eq!(f.query("shop", COUNT).await.unwrap()["rows"], json!([[3]]));
+}
+
+#[tokio::test]
+async fn changing_the_source_takes_effect_on_the_next_call() {
+    let f = Fixture::new(Decision::Run).await;
+    f.source("shop", AiAccess::Allow, 1).await;
+    assert_eq!(f.query("shop", COUNT).await.unwrap()["rows"], json!([[1]]));
+    // Another file behind the same source.
+    f.source("shop", AiAccess::Allow, 4).await;
+    assert_eq!(f.query("shop", COUNT).await.unwrap()["rows"], json!([[4]]));
+    f.source("shop", AiAccess::Off, 4).await.id.clear();
+    assert!(f.query("shop", COUNT).await.is_err());
+}
+
+#[tokio::test]
+async fn stop_all_refuses_everything() {
+    let f = Fixture::new(Decision::Run).await;
+    f.source("shop", AiAccess::Allow, 1).await;
+    std::fs::write(f.dir.path().join(STOP_FILE), "").unwrap();
+    assert!(f.call(Call::ListSources).await.is_err());
+    assert!(f.query("shop", COUNT).await.is_err());
+}
+
+#[tokio::test]
+async fn replies_never_hold_connection_details() {
+    let f = Fixture::new(Decision::Run).await;
+    let mut down = ConnectionConfig::sqlite("down".into(), "down".into(), String::new());
+    down.driver = Driver::Postgres;
+    down.file = None;
+    down.host = "127.0.0.1".into();
+    down.port = 1;
+    down.user = "secret_bob".into();
+    down.database = "shop".into();
+    down.advanced.ai_access = AiAccess::Allow;
+    down.advanced.connect_timeout_secs = 1;
+    f.store.upsert(down).unwrap();
+    let listed = f.call(Call::ListSources).await.unwrap().to_string();
+    assert!(!listed.contains("secret_bob") && !listed.contains("127.0.0.1"));
+    assert_eq!(
+        f.query("down", "SELECT 1").await.unwrap_err().0,
+        "Could not connect to down. Open it in RecordPro to see why."
+    );
+}
+
+#[test]
+fn redact_removes_the_login_and_the_machines() {
+    let mut c = ConnectionConfig::sqlite("1".into(), "a".into(), String::new());
+    c.driver = Driver::Mysql;
+    c.host = "db.internal".into();
+    c.user = "bob".into();
+    c.ssh.host = "bastion.example".into();
+    c.ssh.user = "ops".into();
+    let said = redact(
+        "SELECT command denied to user 'bob'@'10.0.0.9' for table 't' (db.internal via ops@bastion.example)",
+        &c,
+    );
+    for secret in ["bob", "10.0.0.9", "db.internal", "bastion.example", "ops"] {
+        assert!(!said.contains(secret), "{secret} in {said}");
+    }
+    assert!(said.contains("for table 't'"), "{said}");
+    // Only whole words: a user called `a` does not blank every a.
+    c.user = "a".into();
+    assert!(redact("a table", &c).ends_with(" table"));
+}
+
+#[tokio::test]
+async fn queries_are_recorded_with_the_assistant_name() {
+    let f = Fixture::new(Decision::Run).await;
+    f.source("shop", AiAccess::Allow, 1).await;
+    f.query("shop", COUNT).await.unwrap();
+    let logged = f.history().await;
+    assert_eq!(
+        (
+            logged[0].sql.as_str(),
+            logged[0].client.as_deref(),
+            logged[0].status.as_str()
+        ),
+        (COUNT, Some("claude-code"), "ok")
+    );
+    let mut quiet = f.source("quiet", AiAccess::Allow, 1).await;
+    quiet.advanced.record_history = false;
+    f.store.upsert(quiet).unwrap();
+    f.query("quiet", COUNT).await.unwrap();
+    assert_eq!(f.history().await.len(), 1);
+}

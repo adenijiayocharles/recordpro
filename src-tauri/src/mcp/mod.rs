@@ -1,6 +1,8 @@
 //! What an AI assistant connected through `--mcp` may do.
 
+pub mod paths;
 pub mod query;
+pub mod service;
 
 /// Why a request was not carried out, as the assistant is told it.
 #[derive(Debug, Clone, PartialEq)]

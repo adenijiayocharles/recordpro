@@ -25,7 +25,7 @@ pub struct Answer {
 }
 
 /// Refuse what is not one plain read, before anything reaches the database.
-fn check(sql: &str) -> Result<(), Refusal> {
+pub(super) fn check(sql: &str) -> Result<(), Refusal> {
     if sql.trim().is_empty() {
         return Err(Refusal::new("There is nothing to run"));
     }
