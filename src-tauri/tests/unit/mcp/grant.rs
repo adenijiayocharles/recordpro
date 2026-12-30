@@ -19,7 +19,7 @@ fn a_grant_holds_only_for_the_settings_it_was_made_with() {
     store.set(&db_account("s"), "pw").unwrap();
     let c = server();
     assert!(load(&store, &c).is_none(), "nothing granted yet");
-    update(&store, &c).unwrap();
+    update(&store, None, &c).unwrap();
     assert_eq!(load(&store, &c).unwrap().password.unwrap().as_str(), "pw");
 
     let changes: [fn(&mut ConnectionConfig); 9] = [
@@ -50,25 +50,32 @@ fn a_grant_holds_only_for_the_settings_it_was_made_with() {
 fn turning_access_off_or_removing_the_source_takes_the_grant_away() {
     let store = MemoryStore::default();
     let mut c = server();
-    update(&store, &c).unwrap();
+    update(&store, None, &c).unwrap();
     c.advanced.ai_access = AiAccess::Off;
-    update(&store, &c).unwrap();
+    update(&store, None, &c).unwrap();
     assert!(store.get(&ai_account("s")).unwrap().is_none());
 
     c.advanced.ai_access = AiAccess::Allow;
-    update(&store, &c).unwrap();
+    update(&store, None, &c).unwrap();
     remove_all(&store, "s").unwrap();
     assert!(store.get(&ai_account("s")).unwrap().is_none());
 }
 
-struct NoDelete(MemoryStore);
+/// A keychain that refuses to delete, and with `locked` to read as well.
+struct NoDelete {
+    inner: MemoryStore,
+    locked: std::sync::atomic::AtomicBool,
+}
 
 impl SecretStore for NoDelete {
     fn get(&self, account: &str) -> AppResult<Option<Secret>> {
-        self.0.get(account)
+        if self.locked.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(AppError::Invalid("no keychain".into()));
+        }
+        self.inner.get(account)
     }
     fn set(&self, account: &str, value: &str) -> AppResult<()> {
-        self.0.set(account, value)
+        self.inner.set(account, value)
     }
     fn delete(&self, _: &str) -> AppResult<()> {
         Err(AppError::Invalid("no keychain".into()))
@@ -76,8 +83,25 @@ impl SecretStore for NoDelete {
 }
 
 #[test]
-fn a_source_without_ai_access_saves_when_the_keychain_cannot_be_reached() {
-    let mut c = server();
-    c.advanced.ai_access = AiAccess::Off;
-    update(&NoDelete(MemoryStore::default()), &c).unwrap();
+fn a_grant_that_cannot_be_removed_is_reported() {
+    let store = NoDelete {
+        inner: MemoryStore::default(),
+        locked: false.into(),
+    };
+    let on = server();
+    let mut off = on.clone();
+    off.advanced.ai_access = AiAccess::Off;
+    update(&store, None, &on).unwrap();
+
+    assert!(update(&store, Some(&on), &off).is_err());
+    // Saving again does not hide it.
+    assert!(update(&store, Some(&off), &off).is_err());
+    // Nor does a keychain that cannot be read, when access was on.
+    store
+        .locked
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(update(&store, Some(&on), &off).is_err());
+    // A source that did not have it still saves.
+    update(&store, Some(&off), &off).unwrap();
+    update(&store, None, &off).unwrap();
 }

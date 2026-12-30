@@ -64,7 +64,7 @@ pub async fn save_connection(
         secrets::save_with(store.as_ref(), &id, &secrets, || {
             connections.upsert(new.clone())
         })?;
-        crate::mcp::grant::update(store.as_ref(), &new)
+        crate::mcp::grant::update(store.as_ref(), saved.as_ref(), &new)
     })
     .await?;
     Ok(config)
