@@ -116,13 +116,18 @@ jobs:
   build:
     needs: version
     if: needs.version.outputs.skip != 'true'
-    runs-on: macos-15
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: write
     strategy:
+      # One failure stops the release: latest.json must not leave a platform out.
       fail-fast: true
       matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+        include:
+          - { os: macos-15, target: aarch64-apple-darwin, bundles: "app,dmg" }
+          - { os: macos-15, target: x86_64-apple-darwin, bundles: "app,dmg" }
+          # The Windows installer has no code-signing certificate yet.
+          - { os: windows-2025, target: x86_64-pc-windows-msvc, bundles: nsis }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -143,6 +148,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # Stamp the computed version into the build only; the file is not committed.
       - name: Set the app version
+        shell: bash
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
@@ -151,6 +157,7 @@ jobs:
       # An empty signing variable still counts as set and makes the build try to
       # sign, so these are exported only when the secrets exist.
       - name: Enable signing and notarization
+        if: runner.os == 'macOS'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -178,7 +185,7 @@ jobs:
           releaseName: RecordPro v${{ needs.version.outputs.version }}
           releaseCommitish: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
           releaseDraft: true
-          args: --target ${{ matrix.target }}
+          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
 
   publish:
     needs: [version, build]
