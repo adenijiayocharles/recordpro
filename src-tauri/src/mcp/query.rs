@@ -10,7 +10,7 @@ use super::Refusal;
 use crate::connection::config::Driver;
 use crate::connection::state::{Connections, OpenConn};
 use crate::db::detail::{is_single_statement, read_only_violation};
-use crate::db::{QueryRun, binary};
+use crate::db::{QueryResult, QueryRun, binary};
 
 pub const MAX_ROWS: usize = 100;
 pub const MAX_BYTES: usize = 256 * 1024;
@@ -42,13 +42,6 @@ fn time_limit(conn: &OpenConn) -> Duration {
     Duration::from_secs(conn.config.advanced.query_timeout_secs.max(1))
 }
 
-fn too_slow(limit: Duration) -> Refusal {
-    Refusal::new(format!(
-        "The query was stopped after the {} s time limit",
-        limit.as_secs()
-    ))
-}
-
 /// Run one read on a connection of its own, named `job` so that it can be
 /// stopped with `Connections::cancel`. A SQLite source must have been opened
 /// read-only; PostgreSQL and MySQL run it in a read-only transaction.
@@ -59,6 +52,24 @@ pub async fn run_read_only(
     sql: &str,
 ) -> Result<Answer, Refusal> {
     check(sql)?;
+    let result = run_alone(conns, id, job, sql, MAX_ROWS).await?;
+    Ok(fit(Answer {
+        columns: result.columns.into_iter().map(|c| c.name).collect(),
+        rows: result.rows,
+        truncated: result.truncated,
+        elapsed_ms: result.elapsed_ms,
+    }))
+}
+
+/// Run a statement that has passed `check`. Its connection is closed afterwards
+/// and never goes back to a pool, so nothing it left behind is met again.
+async fn run_alone(
+    conns: &Connections,
+    id: &str,
+    job: &str,
+    statement: &str,
+    max_rows: usize,
+) -> Result<QueryResult, Refusal> {
     let conn = conns.get(id).await?;
     let limit = time_limit(&conn);
     let begin = match conn.config.driver {
@@ -75,30 +86,33 @@ pub async fn run_read_only(
         {
             return err;
         }
-        let run = s.run_from(sql, 0, MAX_ROWS).await;
+        let run = s.run_from(statement, 0, max_rows).await;
         // Cut short, the connection is closed with the rest unread, which
         // also ends the transaction.
-        let cut_short = matches!(&run, QueryRun::Ok { result } if result.truncated);
-        if begin.is_some() && !cut_short {
+        if begin.is_some() && !cut_short(&run) {
             let _ = s.run_from("ROLLBACK", 0, 1).await;
         }
         run
     };
     let run = tokio::time::timeout(limit, work).await;
-    if run.is_err() {
-        // Dropping our side does not stop the statement on the server.
+    // Dropping our side does not stop the statement on the server, whether it
+    // ran out of time or still had rows to send.
+    if run.as_ref().map_or(true, cut_short) {
         let _ = conns.cancel(id, job).await;
     }
     conns.end_session(id, job).await;
-    match run.map_err(|_| too_slow(limit))? {
-        QueryRun::Error { error } => Err(Refusal::new(error.message)),
-        QueryRun::Ok { result } => Ok(fit(Answer {
-            columns: result.columns.into_iter().map(|c| c.name).collect(),
-            rows: result.rows,
-            truncated: result.truncated,
-            elapsed_ms: result.elapsed_ms,
-        })),
+    match run {
+        Err(_) => Err(Refusal::new(format!(
+            "The query was stopped after the {} s time limit",
+            limit.as_secs()
+        ))),
+        Ok(QueryRun::Error { error }) => Err(Refusal::new(error.message)),
+        Ok(QueryRun::Ok { result }) => Ok(result),
     }
+}
+
+fn cut_short(run: &QueryRun) -> bool {
+    matches!(run, QueryRun::Ok { result } if result.truncated)
 }
 
 /// Keep an answer within `MAX_BYTES`: the largest values go first, then rows.
@@ -119,21 +133,30 @@ fn fit(mut answer: Answer) -> Answer {
 
 /// The database's plan for one read, which is not run.
 pub async fn explain(conns: &Connections, id: &str, sql: &str) -> Result<String, Refusal> {
+    const MAX_LINES: usize = 1000;
     check(sql)?;
-    let conn = conns.get(id).await?;
-    let limit = time_limit(&conn);
-    let plan = tokio::time::timeout(limit, conn.db.explain(sql, false))
-        .await
-        .map_err(|_| too_slow(limit))??;
-    let mut raw = plan.raw;
-    if raw.len() > MAX_BYTES {
+    let prefix = match conns.get(id).await?.config.driver {
+        Driver::Postgres => "EXPLAIN",
+        Driver::Mysql => "EXPLAIN FORMAT=TREE",
+        _ => "EXPLAIN QUERY PLAN",
+    };
+    let job = uuid::Uuid::new_v4().to_string();
+    let result = run_alone(conns, id, &job, &format!("{prefix} {sql}"), MAX_LINES).await?;
+    // The text of the plan is the last column: the only one, except for SQLite.
+    let mut plan = result
+        .rows
+        .iter()
+        .filter_map(|r| r.last().and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if plan.len() > MAX_BYTES {
         let mut end = MAX_BYTES;
-        while !raw.is_char_boundary(end) {
+        while !plan.is_char_boundary(end) {
             end -= 1;
         }
-        raw.truncate(end);
+        plan.truncate(end);
     }
-    Ok(raw)
+    Ok(plan)
 }
 
 #[cfg(test)]

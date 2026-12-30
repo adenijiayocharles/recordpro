@@ -119,6 +119,24 @@ async fn owner(conns: &Connections, statements: &[&str]) {
     }
 }
 
+/// Nothing holding `marker` is still running, or left inside a transaction.
+async fn nothing_left(conns: &Connections, marker: &str) {
+    // Spelt in two halves, so that this query does not find itself.
+    let (a, b) = marker.split_at(4);
+    let sql = format!(
+        "SELECT count(*) FROM pg_stat_activity WHERE state <> 'idle' AND query LIKE '%' || '{a}' || '{b}' || '%'"
+    );
+    let mut left = json!(null);
+    for _ in 0..20 {
+        left = count(conns, &sql).await;
+        if left == json!("0") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(left, json!("0"), "{marker} is still running");
+}
+
 /// Stopped at the limit, and not left running on the server.
 async fn stops_a_slow_query(conns: &Connections, sleep: &str, still_running: &str) {
     let started = Instant::now();
@@ -163,6 +181,32 @@ async fn live_postgres_cannot_write_and_stops_a_slow_query() {
         "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND query LIKE 'SELECT pg_sleep(1000%'",
     )
     .await;
+    // Rows come back before the statement ends, and it must not go on running.
+    let cut = run_read_only(
+        &conns,
+        "s",
+        "j",
+        "SELECT repeat('x', 1000), CASE WHEN i > 150 THEN pg_sleep(1001) END FROM generate_series(1, 200) i",
+    )
+    .await
+    .unwrap();
+    assert!(cut.truncated);
+    nothing_left(&conns, "pg_sleep(1001)").await;
+
+    // Planning can run code too, and is held to the same limit.
+    owner(
+        &conns,
+        &["CREATE FUNCTION rp_ai.slow() RETURNS int LANGUAGE plpgsql IMMUTABLE AS 'BEGIN PERFORM pg_sleep(1002); RETURN 1; END'"],
+    )
+    .await;
+    let started = Instant::now();
+    assert!(explain(&conns, "s", "SELECT rp_ai.slow()").await.is_err());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    nothing_left(&conns, "rp_ai.slow()").await;
+    let plan = explain(&conns, "s", "SELECT * FROM rp_ai.log")
+        .await
+        .unwrap();
+    assert!(plan.contains("Seq Scan"), "{plan}");
     owner(&conns, &["DROP SCHEMA rp_ai CASCADE"]).await;
 }
 

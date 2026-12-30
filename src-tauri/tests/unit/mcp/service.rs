@@ -268,3 +268,49 @@ async fn queries_are_recorded_with_the_assistant_name() {
     f.query("quiet", COUNT).await.unwrap();
     assert_eq!(f.history().await.len(), 1);
 }
+
+/// Says yes, after pointing the source somewhere else.
+struct Swaps {
+    store: ConnectionStore,
+    then: ConnectionConfig,
+}
+
+impl Approver for Swaps {
+    fn approve<'a>(&'a self, _: ApprovalRequest) -> BoxFuture<'a, Decision> {
+        self.store.upsert(self.then.clone()).unwrap();
+        Box::pin(async { Decision::Run })
+    }
+}
+
+#[tokio::test]
+async fn an_approval_is_only_good_for_the_source_it_was_given_for() {
+    let mut f = Fixture::new(Decision::Run).await;
+    let shown = f.source("shop", AiAccess::Ask, 1).await;
+    let mut other = f.source("shop", AiAccess::Ask, 4).await;
+    other.name = "something else".into();
+    f.store.upsert(shown).unwrap();
+    f.service.approver = Arc::new(Swaps {
+        store: ConnectionStore::new(f.dir.path().join("connections.json")),
+        then: other,
+    });
+    let answer = f.query("shop", COUNT).await;
+    assert_eq!(
+        answer.unwrap_err().0,
+        "The data source changed while this waited. Try again."
+    );
+}
+
+#[tokio::test]
+async fn a_table_description_names_no_owner() {
+    let f = Fixture::new(Decision::Run).await;
+    f.source("shop", AiAccess::Allow, 1).await;
+    let detail = f
+        .call(Call::DescribeTable {
+            source: "shop".into(),
+            schema: "main".into(),
+            table: "t".into(),
+        })
+        .await
+        .unwrap();
+    assert!(detail["stats"].get("owner").is_none(), "{detail}");
+}

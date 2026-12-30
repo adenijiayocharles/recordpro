@@ -144,7 +144,13 @@ impl Service {
                     .table_detail(&schema, &table)
                     .await
                     .map_err(|e| said(&e.to_string(), &config))?;
-                serde_json::to_value(detail).map_err(|e| Refusal::new(e.to_string()))
+                let mut told =
+                    serde_json::to_value(detail).map_err(|e| Refusal::new(e.to_string()))?;
+                // The owner is a user name.
+                if let Some(stats) = told.get_mut("stats").and_then(Value::as_object_mut) {
+                    stats.shift_remove("owner");
+                }
+                Ok(told)
             }
             Call::RunQuery { source, sql } => {
                 self.query(session, &client, &source, &sql, false).await
@@ -278,7 +284,15 @@ impl Service {
             // Waiting takes a while, and the user may have stopped it all.
             self.not_stopped()?;
         }
+        // The yes was for the source as it was then.
+        let allowed = config;
         let config = self.connected(id).await?;
+        if config != allowed {
+            return Err(Refusal::new(
+                "The data source changed while this waited. Try again.",
+            ));
+        }
+        self.not_stopped()?;
         let started = std::time::Instant::now();
         let outcome = if explain {
             query::explain(&self.conns, id, sql)
