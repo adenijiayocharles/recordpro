@@ -2,7 +2,7 @@
 
 use futures_util::StreamExt;
 use sqlx::mysql::{MySqlConnection, MySqlPool};
-use sqlx::{AssertSqlSafe, Either, Executor, Row};
+use sqlx::{AssertSqlSafe, Either, Row};
 
 use super::text::{check_routine, or_replace, with_name};
 use super::{
