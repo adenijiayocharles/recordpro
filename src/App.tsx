@@ -25,6 +25,7 @@ import { Button } from "@/components/common/ui";
 import { TabStrip } from "@/components/layout/TabStrip";
 import { TabPages } from "@/components/layout/TabPages";
 import { useTabs } from "@/lib/hooks/useTabs";
+import { useAiActivity } from "@/lib/hooks/useAiActivity";
 import { useDialogs } from "@/lib/hooks/useDialogs";
 import { useCloseGuard } from "@/lib/hooks/useCloseGuard";
 import { historyTarget } from "@/lib/app/historyTarget";
@@ -42,6 +43,7 @@ const NewSchemaDialog = lazy(() => import("@/components/dialogs/NewSchemaDialog"
 const ExportSchemaDialog = lazy(() => import("@/components/dialogs/ExportSchemaDialog").then((m) => ({ default: m.ExportSchemaDialog })));
 const NewTableDialog = lazy(() => import("@/components/dialogs/NewTableDialog").then((m) => ({ default: m.NewTableDialog })));
 const TableActionDialog = lazy(() => import("@/components/dialogs/TableActionDialog").then((m) => ({ default: m.TableActionDialog })));
+const AiPanel = lazy(() => import("@/components/dialogs/AiPanel").then((m) => ({ default: m.AiPanel })));
 const ImportDialog = lazy(() => import("@/components/dialogs/ImportDialog").then((m) => ({ default: m.ImportDialog })));
 
 export default function App() {
@@ -50,6 +52,14 @@ export default function App() {
   const [saved, setSaved] = useState<ConnectionConfig[]>([]);
   const [conns, setConns] = useState<Conn[]>([]);
   const update = useUpdate();
+  const ai = useAiActivity();
+  // A query that starts waiting brings the panel up; one already seen does not bring it back.
+  const asked = useRef(new Set<string>());
+  useEffect(() => {
+    const fresh = ai.waiting.filter((w) => !asked.current.has(w.id));
+    fresh.forEach((w) => asked.current.add(w.id));
+    if (fresh.length > 0) show("ai", true);
+  }, [ai.waiting, show]);
   const { historyDays } = useSettings();
 
   // Look for a new version shortly after start and every few hours, while the setting is on. A dev build is not an installed app, so it never does.
@@ -292,6 +302,20 @@ export default function App() {
     if (conn) openConsole(conn, entry.sql, run);
   };
 
+  const openFromAi = (sourceId: string, sql: string) =>
+    guarded(async () => {
+      const config = saved.find((c) => c.id === sourceId);
+      const conn = conns.find((c) => c.id === sourceId) ?? (config && (await connectConfig(config)));
+      if (!conn) return;
+      close("ai");
+      openConsole(conn, sql, false);
+    });
+  const aiEl = dialogs.ai && (
+    <Suspense fallback={null}>
+      <AiPanel state={ai} onOpen={(id, sql) => void openFromAi(id, sql)} onClose={() => close("ai")} />
+    </Suspense>
+  );
+
   const closeEl = pendingClose && (
     <ConfirmDialog
       title={pendingClose.edits ? "Discard unsaved changes?" : "Close with an open transaction?"}
@@ -508,6 +532,7 @@ export default function App() {
         {searchEl}
         {dialogEl}
         {importConnsEl}
+        {aiEl}
         {confirmEl}
 {exportEl}
 {importEl}
@@ -612,6 +637,8 @@ export default function App() {
         onInstallUpdate={() => show("updateAsk", true)}
         onRestartUpdate={() => void updater.restart(mayRestart)}
         onUpdateProblem={() => show("settings", { at: "updates" })}
+        ai={ai}
+        onAi={() => show("ai", true)}
       />
       {updateEl}
       {dialogEl}
@@ -624,6 +651,8 @@ export default function App() {
       {exportSchemaEl}
       {tableActionEl}
       {dropSchemaEl}
+      {/* Over other dialogs: its question has a time limit. */}
+      {aiEl}
       {/* Over any dialog that led to the question. */}
       {closeEl}
       {/* Last, so it sits over whichever dialog asked to change a production source. */}

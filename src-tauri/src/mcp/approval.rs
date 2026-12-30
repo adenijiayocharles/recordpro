@@ -84,6 +84,7 @@ impl Broker {
     }
 
     /// The source and job of each query that is running.
+    #[cfg(test)]
     pub fn running(&self) -> Vec<(String, String)> {
         self.inner()
             .activity
@@ -182,8 +183,13 @@ impl Approver for Broker {
                 Some(line) => *line = entry,
                 None => inner.activity.push_back(entry),
             }
+            // What is still running stays: the Stop button reads this list.
             while inner.activity.len() > KEPT {
-                inner.activity.pop_front();
+                let done = |a: &Activity| a.status != Status::Running;
+                let Some(oldest) = inner.activity.iter().position(done) else {
+                    break;
+                };
+                inner.activity.remove(oldest);
             }
         }
         (self.changed)();

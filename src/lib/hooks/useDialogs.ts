@@ -11,6 +11,7 @@ export interface Dialogs {
   settings: { at?: "updates" };
   updateAsk: true;
   search: true;
+  ai: true;
   remove: ConnectionConfig;
   importData: { conn: Conn; schema: string; table: string };
   newTable: { conn: Conn; schema: string };

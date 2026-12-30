@@ -387,3 +387,72 @@ async fn what_an_assistant_does_is_reported() {
         ]
     );
 }
+
+/// Does something the moment a query is reported as running.
+struct OnRunning(Box<dyn Fn(&str) + Send + Sync>);
+
+impl Approver for OnRunning {
+    fn approve<'a>(&'a self, _: ApprovalRequest) -> BoxFuture<'a, Decision> {
+        Box::pin(async { Decision::Refuse })
+    }
+
+    fn activity(&self, entry: Activity) {
+        if entry.status == Status::Running {
+            (self.0)(&entry.id);
+        }
+    }
+}
+
+const ENDLESS: &str =
+    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_that_arrives_before_the_query_has_started_still_stops_it() {
+    let mut f = Fixture::new(Decision::Run).await;
+    f.source("shop", AiAccess::Allow, 1).await;
+    let asked = Arc::new(tokio::sync::Notify::new());
+    let jobs: Arc<Mutex<Vec<String>>> = Default::default();
+    let (seen, told) = (jobs.clone(), asked.clone());
+    f.service.approver = Arc::new(OnRunning(Box::new(move |job| {
+        seen.lock().unwrap().push(job.into());
+        told.notify_one();
+    })));
+    let service = Arc::new(f.service);
+    let stopper = {
+        let (service, jobs) = (service.clone(), jobs.clone());
+        tokio::spawn(async move {
+            asked.notified().await;
+            let job = jobs.lock().unwrap()[0].clone();
+            service.cancel(&job);
+        })
+    };
+    let answer = tokio::time::timeout(
+        Duration::from_secs(10),
+        service.handle(
+            "s",
+            "c",
+            Call::RunQuery {
+                source: "shop".into(),
+                sql: ENDLESS.into(),
+            },
+        ),
+    )
+    .await
+    .expect("the query was not stopped");
+    assert_eq!(answer.unwrap_err().0, "Stopped in RecordPro");
+    stopper.await.unwrap();
+}
+
+#[tokio::test]
+async fn only_so_many_queries_run_at_once() {
+    let f = Fixture::new(Decision::Run).await;
+    f.source("shop", AiAccess::Allow, 1).await;
+    let _all = f
+        .service
+        .running
+        .acquire_many(MAX_RUNNING as u32)
+        .await
+        .unwrap();
+    let refused = f.query("shop", COUNT).await.unwrap_err();
+    assert!(refused.0.contains("Too many"), "{refused:?}");
+}

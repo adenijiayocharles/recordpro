@@ -171,3 +171,14 @@ fn activity_keeps_the_latest_200_and_one_line_per_request() {
     assert_eq!(kept.last().unwrap().id, "299");
     let _ = Duration::ZERO;
 }
+
+#[test]
+fn a_running_query_is_never_pushed_off_the_list() {
+    let (broker, _) = broker();
+    broker.activity(entry("long", Status::Running));
+    for i in 0..300 {
+        broker.activity(entry(&i.to_string(), Status::Ok));
+    }
+    assert_eq!(broker.running(), [("s".to_string(), "long".to_string())]);
+    assert_eq!(broker.history().len(), 200);
+}

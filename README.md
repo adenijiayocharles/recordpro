@@ -13,6 +13,7 @@ RecordPro connects to **SQLite, PostgreSQL, MySQL, MongoDB and Redis**, with a S
 - **MongoDB:** filter, sort and project, tree, table and JSON views, document editing, indexes and aggregation.
 - **Redis:** key scan with pattern and type filters, value viewers for each type, TTLs, and a console.
 - **SSH tunnels and SSL** for connections, and a read-only mode and production guard for sources you do not want to change by accident.
+- **AI assistants (MCP):** let Claude Code or another assistant read the schema and run read-only queries, per data source, with approval and a log in the app. Off until you turn it on.
 - **Passwords live in the macOS Keychain or Windows Credential Manager**, never in a settings file.
 - **Updates itself** from GitHub Releases. You can turn that off in Settings.
 

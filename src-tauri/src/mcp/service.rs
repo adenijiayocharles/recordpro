@@ -1,12 +1,15 @@
 //! The tools an assistant has, and the rules on each data source.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::{Semaphore, watch};
 
 use super::Refusal;
 use super::grant::{self, Grant};
@@ -120,7 +123,15 @@ pub struct Service {
     conns: Connections,
     /// The saved settings each open connection was made with.
     opened: tokio::sync::Mutex<HashMap<String, ConnectionConfig>>,
+    /// The stop switch of each query that is running.
+    jobs: Mutex<Jobs>,
+    /// How many queries may run at once.
+    running: Semaphore,
 }
+
+type Jobs = HashMap<String, watch::Sender<bool>>;
+
+const MAX_RUNNING: usize = 8;
 
 impl Service {
     pub fn new(
@@ -137,6 +148,8 @@ impl Service {
             approver,
             conns: Connections::default(),
             opened: Default::default(),
+            jobs: Default::default(),
+            running: Semaphore::new(MAX_RUNNING),
         }
     }
 
@@ -218,9 +231,52 @@ impl Service {
         self.approver.activity(entry);
     }
 
-    /// Stop a query that is running.
-    pub async fn cancel(&self, source_id: &str, job: &str) {
-        let _ = self.conns.cancel(source_id, job).await;
+    /// Stop a query. One that has not started yet never does.
+    pub fn cancel(&self, job: &str) {
+        if let Some(stop) = self.jobs().get(job) {
+            stop.send_replace(true);
+        }
+    }
+
+    /// Stop every query.
+    pub fn cancel_all(&self) {
+        for stop in self.jobs().values() {
+            stop.send_replace(true);
+        }
+    }
+
+    fn jobs(&self) -> MutexGuard<'_, Jobs> {
+        self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Run `work`, which is the query `job` on `source`, unless it is stopped.
+    async fn stoppable<T>(
+        &self,
+        source: &str,
+        job: &str,
+        mut stop: watch::Receiver<bool>,
+        work: impl Future<Output = Result<T, Refusal>>,
+    ) -> Result<T, Refusal> {
+        let stopped = || Refusal::new("Stopped in RecordPro");
+        if *stop.borrow() {
+            return Err(stopped());
+        }
+        tokio::pin!(work);
+        // Wrapped, so that the guard `wait_for` returns is not kept.
+        let asked = async move {
+            let _ = stop.wait_for(|stop| *stop).await;
+        };
+        tokio::select! {
+            outcome = &mut work => outcome,
+            _ = asked => loop {
+                // Asked again and again: the query may still be opening its
+                // connection, where there is nothing to cancel yet.
+                let _ = self.conns.cancel(source, job).await;
+                if tokio::time::timeout(Duration::from_millis(50), &mut work).await.is_ok() {
+                    break Err(stopped());
+                }
+            },
+        }
     }
 
     fn not_stopped(&self) -> Result<(), Refusal> {
@@ -375,20 +431,38 @@ impl Service {
             ));
         }
         self.not_stopped()?;
+        let Ok(_permit) = self.running.try_acquire() else {
+            entry.status = Status::Refused;
+            self.approver.activity(entry);
+            return Err(Refusal::new(
+                "Too many queries are running. Try again shortly.",
+            ));
+        };
+        // Listed before it is reported, so that whoever hears of it can stop it.
+        let (stop, stopped) = watch::channel(false);
+        self.jobs().insert(entry.id.clone(), stop);
         let started = std::time::Instant::now();
         self.approver.activity(entry.clone());
-        let outcome = if explain {
-            query::explain(&self.conns, id, &entry.id, sql)
-                .await
-                .map(|plan| (json!({ "plan": plan }), None))
-        } else {
-            query::run_read_only(&self.conns, id, &entry.id, sql)
-                .await
-                .map(|a| {
-                    let rows = a.rows.len() as u64;
-                    (json!(a), Some(rows))
-                })
+        let work = async {
+            self.not_stopped()?;
+            let outcome = if explain {
+                query::explain(&self.conns, id, &entry.id, sql)
+                    .await
+                    .map(|plan| (json!({ "plan": plan }), None))
+            } else {
+                query::run_read_only(&self.conns, id, &entry.id, sql)
+                    .await
+                    .map(|a| {
+                        let rows = a.rows.len() as u64;
+                        (json!(a), Some(rows))
+                    })
+            };
+            // Stopped from another process while it ran: keep the rows back.
+            self.not_stopped()?;
+            outcome
         };
+        let outcome = self.stoppable(id, &entry.id, stopped, work).await;
+        self.jobs().remove(&entry.id);
         entry.status = if outcome.is_ok() {
             Status::Ok
         } else {

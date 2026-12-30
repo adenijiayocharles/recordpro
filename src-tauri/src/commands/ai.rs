@@ -48,17 +48,11 @@ impl AiHub {
         paths::set_stopped(&self.dir, stopped)?;
         if stopped {
             self.broker.refuse_all();
-            for (source, job) in self.broker.running() {
-                self.cancel_job(&source, &job).await;
+            if let Some(service) = self.service.get() {
+                service.cancel_all();
             }
         }
         Ok(())
-    }
-
-    async fn cancel_job(&self, source: &str, job: &str) {
-        if let Some(service) = self.service.get() {
-            service.cancel(source, job).await;
-        }
     }
 }
 
@@ -76,13 +70,8 @@ pub async fn ai_decide(request: String, answer: Answer, hub: State<'_, AiHub>) -
 /// Stop a query an assistant is running.
 #[tauri::command]
 pub async fn ai_cancel(request: String, hub: State<'_, AiHub>) -> AppResult<()> {
-    if let Some((source, job)) = hub
-        .broker
-        .running()
-        .into_iter()
-        .find(|(_, j)| *j == request)
-    {
-        hub.cancel_job(&source, &job).await;
+    if let Some(service) = hub.service.get() {
+        service.cancel(&request);
     }
     Ok(())
 }
