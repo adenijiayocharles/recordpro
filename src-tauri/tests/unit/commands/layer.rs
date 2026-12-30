@@ -234,3 +234,22 @@ async fn a_count_is_asked_apart_from_the_page_and_follows_the_filter() {
     assert_eq!(count(Some("id = 1")).await.unwrap(), 1);
     assert!(count(Some("nonsense =")).await.is_err());
 }
+
+#[tokio::test]
+async fn saving_with_ai_access_grants_it_and_saving_with_it_off_takes_it_back() {
+    let h = Harness::new().await;
+    let mut config = server("localhost");
+    config.advanced.ai_access = crate::connection::config::AiAccess::Ask;
+    let mut saved = save_connection(config, typed("pw"), h.state())
+        .await
+        .unwrap();
+    let grant = crate::mcp::grant::load(h.secrets.as_ref(), &saved).unwrap();
+    assert_eq!(grant.password.unwrap().as_str(), "pw");
+
+    saved.advanced.ai_access = crate::connection::config::AiAccess::Off;
+    save_connection(saved.clone(), Secrets::default(), h.state())
+        .await
+        .unwrap();
+    let account = crate::storage::secrets::ai_account(&saved.id);
+    assert!(h.secrets.get(&account).unwrap().is_none());
+}

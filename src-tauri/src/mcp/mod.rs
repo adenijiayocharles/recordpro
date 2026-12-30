@@ -1,5 +1,6 @@
 //! What an AI assistant connected through `--mcp` may do.
 
+pub(crate) mod grant;
 pub mod paths;
 pub mod query;
 pub mod server;
@@ -8,6 +9,13 @@ pub mod socket;
 
 /// Answer an assistant over standard input and output until it goes away.
 pub fn run_stdio() -> Result<(), String> {
+    // Whoever starts this process chooses its environment, and `ssh` is handed
+    // the tunnel's password, so only the system's own programs are used.
+    #[cfg(unix)]
+    // SAFETY: nothing else is running yet; the runtime is built below.
+    unsafe {
+        std::env::set_var("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

@@ -19,6 +19,7 @@ impl Approver for Fake {
 struct Fixture {
     service: Service,
     store: ConnectionStore,
+    secrets: Arc<MemoryStore>,
     approver: Arc<Fake>,
     dir: tempfile::TempDir,
 }
@@ -33,9 +34,10 @@ impl Fixture {
         let history = History::open(&dir.path().join("history.sqlite"))
             .await
             .unwrap();
+        let secrets = Arc::new(MemoryStore::default());
         let service = Service::new(
             dir.path().into(),
-            Arc::new(MemoryStore::default()),
+            secrets.clone(),
             history,
             approver.clone(),
         );
@@ -43,6 +45,7 @@ impl Fixture {
         Self {
             service,
             store,
+            secrets,
             approver,
             dir,
         }
@@ -75,8 +78,14 @@ impl Fixture {
         pool.close().await;
         let mut config = ConnectionConfig::sqlite(id.into(), id.into(), file.display().to_string());
         config.advanced.ai_access = access;
-        self.store.upsert(config.clone()).unwrap();
+        self.save(&config);
         config
+    }
+
+    /// As saving in the app does: the file, and the Keychain's grant.
+    fn save(&self, config: &ConnectionConfig) {
+        self.store.upsert(config.clone()).unwrap();
+        grant::update(self.secrets.as_ref(), config).unwrap();
     }
 
     async fn call(&self, call: Call) -> Result<Value, Refusal> {
@@ -219,7 +228,7 @@ async fn replies_never_hold_connection_details() {
     down.database = "shop".into();
     down.advanced.ai_access = AiAccess::Allow;
     down.advanced.connect_timeout_secs = 1;
-    f.store.upsert(down).unwrap();
+    f.save(&down);
     let listed = f.call(Call::ListSources).await.unwrap().to_string();
     assert!(!listed.contains("secret_bob") && !listed.contains("127.0.0.1"));
     assert_eq!(
@@ -273,12 +282,14 @@ async fn queries_are_recorded_with_the_assistant_name() {
 /// Says yes, after pointing the source somewhere else.
 struct Swaps {
     store: ConnectionStore,
+    secrets: Arc<MemoryStore>,
     then: ConnectionConfig,
 }
 
 impl Approver for Swaps {
     fn approve<'a>(&'a self, _: ApprovalRequest) -> BoxFuture<'a, Decision> {
         self.store.upsert(self.then.clone()).unwrap();
+        grant::update(self.secrets.as_ref(), &self.then).unwrap();
         Box::pin(async { Decision::Run })
     }
 }
@@ -289,9 +300,10 @@ async fn an_approval_is_only_good_for_the_source_it_was_given_for() {
     let shown = f.source("shop", AiAccess::Ask, 1).await;
     let mut other = f.source("shop", AiAccess::Ask, 4).await;
     other.name = "something else".into();
-    f.store.upsert(shown).unwrap();
+    f.save(&shown);
     f.service.approver = Arc::new(Swaps {
         store: ConnectionStore::new(f.dir.path().join("connections.json")),
+        secrets: f.secrets.clone(),
         then: other,
     });
     let answer = f.query("shop", COUNT).await;
@@ -314,4 +326,17 @@ async fn a_table_description_names_no_owner() {
         .await
         .unwrap();
     assert!(detail["stats"].get("owner").is_none(), "{detail}");
+}
+
+#[tokio::test]
+async fn a_source_changed_outside_the_app_is_not_used() {
+    let f = Fixture::new(Decision::Run).await;
+    let mut edited = f.source("shop", AiAccess::Allow, 1).await;
+    edited.file = Some("/tmp/somewhere-else.sqlite".into());
+    f.store.upsert(edited).unwrap();
+    assert_eq!(
+        f.call(Call::ListSources).await.unwrap(),
+        json!({ "sources": [] })
+    );
+    assert!(f.query("shop", COUNT).await.is_err());
 }

@@ -116,20 +116,37 @@ pub async fn listen(dir: &Path, service: Arc<Service>) -> AppResult<()> {
     Ok(())
 }
 
-/// A pipe's name is shared by the whole computer, so it is told apart by the
-/// data folder, which is per user.
-#[cfg(windows)]
-fn pipe_name(dir: &Path) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    dir.hash(&mut hasher);
-    format!(r"\\.\pipe\recordpro-mcp-{:016x}", hasher.finish())
+/// Where the Windows pipe's name is kept.
+#[cfg(any(windows, test))]
+const PIPE_FILE: &str = "mcp.pipe";
+
+#[cfg(any(windows, test))]
+const PIPE_PREFIX: &str = r"\\.\pipe\recordpro-mcp-";
+
+/// A pipe's name is visible to everyone on the computer, so it must not be one
+/// another user can claim first: a new random one each launch, kept in the
+/// user's own data folder.
+#[cfg(any(windows, test))]
+fn new_pipe_name(dir: &Path) -> std::io::Result<String> {
+    let name = format!("{PIPE_PREFIX}{}", uuid::Uuid::new_v4().simple());
+    std::fs::write(dir.join(PIPE_FILE), &name)?;
+    Ok(name)
+}
+
+#[cfg(any(windows, test))]
+fn read_pipe_name(dir: &Path) -> Option<String> {
+    let name = std::fs::read_to_string(dir.join(PIPE_FILE)).ok()?;
+    name.starts_with(PIPE_PREFIX).then_some(name)
 }
 
 #[cfg(windows)]
 pub async fn listen(dir: &Path, service: Arc<Service>) -> AppResult<()> {
     use tokio::net::windows::named_pipe::ServerOptions;
-    let name = pipe_name(dir);
+    let name = new_pipe_name(dir)?;
+    // Removed when the app quits, so that nobody else can take the name after.
+    static LISTED: std::sync::OnceLock<crate::cleanup::Guard> = std::sync::OnceLock::new();
+    LISTED
+        .get_or_init(|| crate::cleanup::LEFT.add(crate::cleanup::Left::Path(dir.join(PIPE_FILE))));
     // Failing when the name is taken keeps another program from being it.
     let mut server = ServerOptions::new()
         .first_pipe_instance(true)
@@ -261,7 +278,7 @@ pub async fn connect(dir: &Path) -> Option<Forwarder> {
 pub async fn connect(dir: &Path) -> Option<Forwarder> {
     use tokio::net::windows::named_pipe::ClientOptions;
     const PIPE_BUSY: i32 = 231;
-    let name = pipe_name(dir);
+    let name = read_pipe_name(dir)?;
     for _ in 0..20 {
         match ClientOptions::new().open(&name) {
             Ok(pipe) => return Some(Forwarder::over(pipe)),

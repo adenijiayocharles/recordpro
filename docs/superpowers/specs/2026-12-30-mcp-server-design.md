@@ -93,6 +93,14 @@ claude mcp add recordpro -- /Applications/RecordPro.app/Contents/MacOS/recordpro
 - If not, the same program answers itself, using the saved sources, Keychain passwords and SSH tunnels.
 - The deciding and querying code is one module used by both, under `src-tauri/src/mcp/`.
 
+## Where the yes is kept
+
+Turning access on in the app stores, in the Keychain, a fingerprint of the source's settings together with
+its password. Both the app and `--mcp` use only that. A source whose settings were changed any other way is
+not listed until it is saved in the app again, so editing `connections.json` cannot turn access on or send a
+password somewhere else. `--mcp` also runs only the system's own `ssh`. On Windows any program running as
+you can read saved passwords, so this gives no protection there.
+
 ## Read-only, enforced
 
 Every query, whatever the source's own Read-only setting says:

@@ -9,11 +9,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::Refusal;
+use super::grant::{self, Grant};
 #[cfg(test)]
 use super::paths::STOP_FILE;
 use super::paths::stopped;
 use super::query;
-use crate::connection::config::{AiAccess, ConnectionConfig, Driver, Secrets};
+use crate::connection::config::{AiAccess, ConnectionConfig, Driver};
 use crate::connection::state::{self, Connections};
 use crate::storage::history::{History, NewEntry};
 use crate::storage::secrets::{self, SecretStore};
@@ -116,7 +117,7 @@ impl Service {
         self.not_stopped()?;
         let client = clean(client);
         match call {
-            Call::ListSources => self.list_sources(),
+            Call::ListSources => self.list_sources().await,
             Call::ListTables { source } => {
                 let config = self.connected(&source).await?;
                 let conn = self.conns.get(&source).await?;
@@ -177,37 +178,53 @@ impl Service {
         Ok(())
     }
 
-    /// The saved source, if assistants may see it. Read every time, so that a
-    /// change in the app applies to the next call.
-    fn source(&self, id: &str) -> Result<ConnectionConfig, Refusal> {
-        self.store
-            .get(id)
-            .ok()
-            .filter(|c| c.effective_ai_access() != AiAccess::Off)
-            .ok_or_else(|| Refusal::new("No such data source. Use list_sources."))
+    /// The user's grant for this source as it is now saved. Without one it
+    /// does not exist, as far as an assistant can tell.
+    async fn granted(&self, config: &ConnectionConfig) -> Option<Grant> {
+        if config.effective_ai_access() == AiAccess::Off {
+            return None;
+        }
+        let (store, config) = (self.secrets.clone(), config.clone());
+        tokio::task::spawn_blocking(move || grant::load(store.as_ref(), &config))
+            .await
+            .ok()?
     }
 
-    fn list_sources(&self) -> Result<Value, Refusal> {
-        let sources: Vec<Value> = self
+    /// The saved source, if assistants may see it. Read every time, so that a
+    /// change in the app applies to the next call.
+    async fn source(&self, id: &str) -> Result<(ConnectionConfig, Grant), Refusal> {
+        if let Ok(config) = self.store.get(id)
+            && let Some(grant) = self.granted(&config).await
+        {
+            return Ok((config, grant));
+        }
+        Err(Refusal::new("No such data source. Use list_sources."))
+    }
+
+    async fn list_sources(&self) -> Result<Value, Refusal> {
+        let saved = self
             .store
             .list()
-            .map_err(|_| Refusal::new("RecordPro's data sources could not be read"))?
-            .iter()
-            .filter(|c| c.effective_ai_access() != AiAccess::Off)
-            .map(|c| {
-                // A file's folder can name the user, so only its own name is told.
-                let database = match c.driver {
-                    Driver::Sqlite => c
-                        .file
-                        .as_deref()
-                        .and_then(|f| std::path::Path::new(f).file_name())
-                        .map(|f| f.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                    _ => c.database.clone(),
-                };
-                json!({ "id": c.id, "name": c.name, "driver": c.driver, "database": database })
-            })
-            .collect();
+            .map_err(|_| Refusal::new("RecordPro's data sources could not be read"))?;
+        let mut sources = Vec::new();
+        for c in saved {
+            if self.granted(&c).await.is_none() {
+                continue;
+            }
+            // A file's folder can name the user, so only its own name is told.
+            let database = match c.driver {
+                Driver::Sqlite => c
+                    .file
+                    .as_deref()
+                    .and_then(|f| std::path::Path::new(f).file_name())
+                    .map(|f| f.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                _ => c.database.clone(),
+            };
+            sources.push(
+                json!({ "id": c.id, "name": c.name, "driver": c.driver, "database": database }),
+            );
+        }
         Ok(json!({ "sources": sources }))
     }
 
@@ -215,8 +232,8 @@ impl Service {
     /// are now, and return them.
     async fn connected(&self, id: &str) -> Result<ConnectionConfig, Refusal> {
         let mut opened = self.opened.lock().await;
-        let config = match self.source(id) {
-            Ok(config) => config,
+        let (config, grant) = match self.source(id).await {
+            Ok(found) => found,
             Err(gone) => {
                 if opened.remove(id).is_some() {
                     self.conns.remove(id).await;
@@ -237,21 +254,13 @@ impl Service {
                 config.name
             ))
         };
-        let store = self.secrets.clone();
-        let account = id.to_string();
-        let (password, ssh) = tokio::task::spawn_blocking(move || {
-            secrets::resolve(store.as_ref(), &account, &Secrets::default())
-        })
-        .await
-        .map_err(|_| failed())?
-        .map_err(|_| failed())?;
         // Read-only whatever the source says, which opens a SQLite file that way.
         let mut reading = config.clone();
         reading.advanced.read_only = true;
         let conn = state::open(
             &reading,
-            secrets::exposed(&password),
-            secrets::exposed(&ssh),
+            secrets::exposed(&grant.password),
+            secrets::exposed(&grant.ssh_secret),
             &self.dir,
         )
         .await
@@ -269,7 +278,7 @@ impl Service {
         sql: &str,
         explain: bool,
     ) -> Result<Value, Refusal> {
-        let config = self.source(id)?;
+        let (config, _) = self.source(id).await?;
         // Nobody is asked to approve what would be refused anyway.
         query::check(sql)?;
         if config.effective_ai_access() == AiAccess::Ask {

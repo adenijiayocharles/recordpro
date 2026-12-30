@@ -41,6 +41,7 @@ tauri-plugin-process = "2"
 roxmltree = "0.20"
 plist = "1"
 rmcp = { version = "3.17.1", features = ["server", "transport-io"] }
+sha2 = "0.11"
 
 [dev-dependencies]
 # The mock window the command tests run in.

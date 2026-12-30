@@ -31,6 +31,7 @@ impl Approver for Slow {
 struct App {
     dir: tempfile::TempDir,
     slow: Arc<Slow>,
+    secrets: Arc<MemoryStore>,
 }
 
 /// A data folder with one source that asks before each query.
@@ -45,9 +46,12 @@ async fn folder() -> App {
     );
     config.advanced.ai_access = crate::connection::config::AiAccess::Ask;
     ConnectionStore::new(dir.path().join("connections.json"))
-        .upsert(config)
+        .upsert(config.clone())
         .unwrap();
+    let secrets = Arc::new(MemoryStore::default());
+    crate::mcp::grant::update(secrets.as_ref(), &config).unwrap();
     App {
+        secrets,
         dir,
         slow: Arc::new(Slow::default()),
     }
@@ -59,7 +63,7 @@ async fn service(app: &App, approver: Arc<dyn Approver>) -> Arc<Service> {
         .unwrap();
     Arc::new(Service::new(
         app.dir.path().into(),
-        Arc::new(MemoryStore::default()),
+        app.secrets.clone(),
         history,
         approver,
     ))
@@ -199,4 +203,19 @@ async fn without_the_app_a_call_is_answered_here_and_with_it_there() {
         relay.call("a", run_query()).await.unwrap_err().0,
         "The user did not allow this query"
     );
+}
+
+#[test]
+fn a_pipe_name_cannot_be_guessed_and_is_read_from_the_private_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(read_pipe_name(dir.path()), None);
+    let first = new_pipe_name(dir.path()).unwrap();
+    assert_eq!(read_pipe_name(dir.path()), Some(first.clone()));
+    assert_ne!(
+        first,
+        new_pipe_name(dir.path()).unwrap(),
+        "each launch has its own"
+    );
+    std::fs::write(dir.path().join("mcp.pipe"), r"\\elsewhere\pipe\x").unwrap();
+    assert_eq!(read_pipe_name(dir.path()), None);
 }
