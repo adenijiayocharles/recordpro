@@ -65,6 +65,9 @@ pub enum Decision {
 
 pub trait Approver: Send + Sync {
     fn approve<'a>(&'a self, request: ApprovalRequest) -> BoxFuture<'a, Decision>;
+
+    /// An assistant's connection closed: nothing it asked for is wanted now.
+    fn session_ended(&self, _session: &str) {}
 }
 
 /// The approver of a process with no window.
@@ -103,6 +106,10 @@ impl Service {
             conns: Connections::default(),
             opened: Default::default(),
         }
+    }
+
+    pub fn session_ended(&self, session: &str) {
+        self.approver.session_ended(session);
     }
 
     pub async fn handle(&self, session: &str, client: &str, call: Call) -> Result<Value, Refusal> {

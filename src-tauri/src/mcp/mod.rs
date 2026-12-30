@@ -4,6 +4,7 @@ pub mod paths;
 pub mod query;
 pub mod server;
 pub mod service;
+pub mod socket;
 
 /// Answer an assistant over standard input and output until it goes away.
 pub fn run_stdio() -> Result<(), String> {
@@ -18,15 +19,16 @@ pub fn run_stdio() -> Result<(), String> {
             .await
             .map_err(|e| format!("The query history could not be opened: {e}"))?;
         let service = service::Service::new(
-            dir,
+            dir.clone(),
             std::sync::Arc::new(crate::storage::secrets::Keychain),
             history,
             std::sync::Arc::new(service::Unattended),
         );
-        let handler = std::sync::Arc::new(server::Local {
+        let local = server::Local {
             service: std::sync::Arc::new(service),
             session: uuid::Uuid::new_v4().to_string(),
-        });
+        };
+        let handler = std::sync::Arc::new(socket::Relay::new(dir, local));
         tokio::select! {
             served = server::serve(tokio::io::stdin(), tokio::io::stdout(), handler) => served,
             () = told_to_stop() => Ok(()),
@@ -59,6 +61,18 @@ async fn told_to_stop() {
     if tokio::signal::ctrl_c().await.is_err() {
         std::future::pending::<()>().await;
     }
+}
+
+/// Listen for `--mcp` processes, for as long as the app is open.
+pub async fn start_in_app(dir: std::path::PathBuf) -> crate::error::AppResult<()> {
+    let history = crate::storage::history::History::open(&dir.join("history.sqlite")).await?;
+    let service = service::Service::new(
+        dir.clone(),
+        std::sync::Arc::new(crate::storage::secrets::Keychain),
+        history,
+        std::sync::Arc::new(service::Unattended),
+    );
+    socket::listen(&dir, std::sync::Arc::new(service)).await
 }
 
 /// Why a request was not carried out, as the assistant is told it.

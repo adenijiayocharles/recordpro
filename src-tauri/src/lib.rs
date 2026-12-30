@@ -64,6 +64,16 @@ pub fn run() {
             let (history, history_set_aside) = tauri::async_runtime::block_on(
                 storage::history::History::open_or_replace(&dir.join("history.sqlite")),
             )?;
+            let ai_log = storage::errorlog::ErrorLog::new(
+                dir.join("errors.log"),
+                app.package_info().version.to_string(),
+            );
+            let ai_dir = dir.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = mcp::start_in_app(ai_dir).await {
+                    ai_log.ai_listen_failed(&e);
+                }
+            });
             app.manage(connection::state::AppState {
                 log: storage::errorlog::ErrorLog::new(
                     dir.join("errors.log"),
