@@ -546,7 +546,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                   const width = widthOf(cell.column.id, cell.column.getSize());
                   if (isEditing) {
                     return (
-                      <div key={cell.id} role="gridcell" className="cell editing" style={{ width }}>
+                      <div key={cell.id} role="gridcell" className={"cell editing" + (k.right ? " right" : "")} style={{ width }}>
                         <CellEditor
                           initial={value === null || value === undefined ? "" : plainText(value)}
                           dataType={m.info.data_type}

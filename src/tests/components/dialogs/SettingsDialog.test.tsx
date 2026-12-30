@@ -38,6 +38,22 @@ describe("settings", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it("says what Apply and Reset did, until the next change or a moment later", async () => {
+    await show();
+    vi.useFakeTimers();
+    expect(screen.queryByText("Settings saved.")).toBeNull();
+    press("Apply");
+    expect(screen.getByText("Settings saved.")).toBeTruthy();
+    // A change that is not saved yet must not sit beside "saved".
+    fireEvent.click(screen.getByRole("radio", { name: "#9ece6a" }));
+    expect(screen.queryByText("Settings saved.")).toBeNull();
+    press("Reset to defaults");
+    expect(screen.getByText("Defaults filled in. Apply or OK saves them.")).toBeTruthy();
+    void act(() => vi.advanceTimersByTime(4000));
+    expect(screen.queryByText("Defaults filled in. Apply or OK saves them.")).toBeNull();
+    vi.useRealTimers();
+  });
+
   it("opens every section", async () => {
     await show();
     for (const name of ["Appearance", "Editor", "Keymap", "Data views", "Query execution", "Drivers", "Updates"]) {

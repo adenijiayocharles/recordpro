@@ -8,14 +8,14 @@ import { ConnectDialog } from "@/components/dialogs/ConnectDialog";
 import { SearchDialog } from "@/components/dialogs/SearchDialog";
 import type { Target } from "@/lib/app/search";
 import { SettingsDialog } from "@/components/dialogs/SettingsDialog";
-import { getSettings, useSettings } from "@/lib/app/settings";
+import { getSettings, saveSettings, stepZoom, useSettings } from "@/lib/app/settings";
 import { markProduction, setProductionAsker } from "@/lib/app/production";
 import { ExportDialog } from "@/components/dialogs/ExportDialog";
 import { Explorer } from "@/components/layout/Explorer";
 import { Header } from "@/components/layout/Header";
 import { Icon, PATHS } from "@/components/common/Icon";
 import { StatusBar } from "@/components/layout/StatusBar";
-import { CHECK_EVERY_MS, FIRST_CHECK_MS, updater, useUpdate } from "@/lib/app/updater";
+import { CHECK_EVERY_MS, FIRST_CHECK_MS, updateFromMenu, updater, useUpdate } from "@/lib/app/updater";
 import { ToolRail } from "@/components/layout/ToolRail";
 import { defaultSchema } from "@/lib/db/defaultSchema";
 import { Welcome } from "@/components/layout/Welcome";
@@ -215,9 +215,13 @@ export default function App() {
     "open-file": () => void openFilePicker(),
     import: () => show("importConnections", true),
     settings: () => show("settings", {}),
+    update: () => void updateFromMenu(updater, { ask: () => show("updateAsk", true), showStatus: () => show("settings", { at: "updates" }), mayRestart }),
     "close-tab": () => {
       if (activeKey) closeTabs([activeKey]);
     },
+    "zoom-in": () => saveSettings({ ...getSettings(), zoom: stepZoom(getSettings().zoom, 1) }),
+    "zoom-out": () => saveSettings({ ...getSettings(), zoom: stepZoom(getSettings().zoom, -1) }),
+    "zoom-reset": () => saveSettings({ ...getSettings(), zoom: 100 }),
   });
 
   const openSaved = (config: ConnectionConfig) =>

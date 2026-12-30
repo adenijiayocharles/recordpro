@@ -17,7 +17,7 @@ function Page({ actions }: { actions: MenuActions }) {
   useAppMenu(actions);
   return null;
 }
-const actions = (): MenuActions => ({ "new-source": vi.fn(), "open-file": vi.fn(), import: vi.fn(), settings: vi.fn(), "close-tab": vi.fn() });
+const actions = (): MenuActions => ({ "new-source": vi.fn(), "open-file": vi.fn(), import: vi.fn(), settings: vi.fn(), update: vi.fn(), "close-tab": vi.fn(), "zoom-in": vi.fn(), "zoom-out": vi.fn(), "zoom-reset": vi.fn() });
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 afterEach(() => {

@@ -28,6 +28,10 @@ export interface Settings {
   /** Milliseconds to wait before suggestions appear. */
   completionDelay: number;
   acceptWith: "tab" | "enter" | "both";
+  /** The size of the whole interface, in percent. */
+  zoom: Zoom;
+  /** How a table, view, collection or key group is opened from the Database Explorer. */
+  openTableOn: "single" | "double";
   // Results and data views
   nullText: "<null>" | "NULL" | "";
   numberFormat: "en" | "de" | "fr" | "raw";
@@ -70,6 +74,13 @@ export interface Settings {
   keys: Partial<Record<ActionId, string>>;
 }
 
+/** The sizes the whole interface can be shown at, in percent. */
+export const ZOOMS = [90, 100, 110, 125, 150] as const;
+type Zoom = (typeof ZOOMS)[number];
+
+/** The next size up or down from this one; the same size at either end. */
+export const stepZoom = (now: Zoom, by: 1 | -1): Zoom => ZOOMS[ZOOMS.indexOf(now) + by] ?? now;
+
 export const ACCENTS = ["#4c9aff", "#7dcfff", "#9ece6a", "#e0af68", "#ff9e64", "#bb9af7", "#f7768e"];
 
 export const DEFAULTS: Settings = {
@@ -94,6 +105,8 @@ export const DEFAULTS: Settings = {
   suggest: true,
   completionDelay: 100,
   acceptWith: "both",
+  zoom: 100,
+  openTableOn: "single",
   nullText: "NULL",
   numberFormat: "en",
   decimals: -1,
@@ -156,6 +169,8 @@ const RULES: { [K in Exclude<keyof Settings, "keys">]: readonly Settings[K][] | 
   suggest: "bool",
   completionDelay: range(0, 2000),
   acceptWith: ["tab", "enter", "both"],
+  zoom: ZOOMS,
+  openTableOn: ["single", "double"],
   nullText: ["<null>", "NULL", ""],
   numberFormat: ["en", "de", "fr", "raw"],
   decimals: range(-1, 8),
@@ -231,13 +246,36 @@ function read(): Settings {
 let current: Settings = read();
 const listeners = new Set<() => void>();
 
+/** The accents are chosen for the dark themes; on light panels each needs a deeper shade to be read. */
+const LIGHT_ACCENTS: Record<string, string> = {
+  "#4c9aff": "#0b63d6",
+  "#7dcfff": "#0a6c96",
+  "#9ece6a": "#46701f",
+  "#e0af68": "#8a5a10",
+  "#ff9e64": "#a84400",
+  "#bb9af7": "#6d45c4",
+  "#f7768e": "#bd2448",
+};
+
+/** Zoom the window itself, which scales everything in it. A plain browser has no window to zoom. */
+function zoomWindow(percent: number) {
+  if (!("__TAURI_INTERNALS__" in window)) return;
+  void import("@tauri-apps/api/webview")
+    .then(({ getCurrentWebview }) => getCurrentWebview().setZoom(percent / 100))
+    .catch(() => undefined);
+}
+
 /** Put the values that CSS reads onto the page. */
 export function applyToPage(s: Settings) {
   if (typeof document === "undefined") return;
   const light = s.theme === "light" || (s.theme === "system" && window.matchMedia("(prefers-color-scheme: light)").matches);
   document.documentElement.dataset.theme = light ? "light" : s.theme === "black" ? "black" : "dark";
   const root = document.documentElement.style;
-  root.setProperty("--accent", s.accent);
+  root.setProperty("--accent", (light && LIGHT_ACCENTS[s.accent]) || s.accent);
+  // The deep shades carry white text; the dark themes keep the stylesheet's dark one.
+  if (light) root.setProperty("--on-accent", "#ffffff");
+  else root.removeProperty("--on-accent");
+  zoomWindow(s.zoom);
   root.setProperty("--font-ui", APP_FONTS[s.appFont]);
   root.setProperty("--editor-font", EDITOR_FONTS[s.editorFont]);
   root.setProperty("--editor-size", `${s.editorSize}px`);

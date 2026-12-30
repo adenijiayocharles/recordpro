@@ -7,7 +7,11 @@ export interface MenuActions {
   "open-file": () => void;
   import: () => void;
   settings: () => void;
+  update: () => void;
   "close-tab": () => void;
+  "zoom-in": () => void;
+  "zoom-out": () => void;
+  "zoom-reset": () => void;
 }
 
 /** Run the page's action for each click on the native menu bar. An id it does not know is ignored. */

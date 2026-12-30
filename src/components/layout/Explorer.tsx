@@ -94,6 +94,13 @@ const hasServerObjects = (conn: Conn) => conn.config.driver === "postgres" || co
 const serverKey = (conn: Conn) => `${conn.id}:server`;
 
 /** Show a schema level for server databases only: a SQLite file has just "main". */
+/** Alphabetical whatever the case, "shop2" before "shop10", and the server's own databases last. */
+const inNameOrder = (conn: Conn) =>
+  [...conn.schema.schemas].sort(
+    (a, b) =>
+      Number(isSystemSchema(conn.config.driver, a.name)) - Number(isSystemSchema(conn.config.driver, b.name)) ||
+      a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }),
+  );
 const hasSchemaLevel = (conn: Conn) => conn.config.driver !== "sqlite";
 
 export function Explorer(props: Props) {
@@ -105,7 +112,8 @@ export function Explorer(props: Props) {
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const moveTo = useRef<string | null>(null);
   const treeRef = useRef<HTMLDivElement>(null);
-  const rowHeight = ROW_HEIGHTS[useSettings().density];
+  const { density, openTableOn } = useSettings();
+  const rowHeight = ROW_HEIGHTS[density];
 
   const isOpen = (key: string, fallback: boolean) => overrides.get(key) ?? fallback;
   const toggle = (key: string, fallback: boolean) =>
@@ -348,6 +356,7 @@ export function Explorer(props: Props) {
         // Collections have no fixed columns to open out.
         const tOpen = !mongo && isOpen(tKey, false);
         const active = activeTable?.connId === conn.id && activeTable.schema === schema.name && activeTable.table === t.name;
+        const open = () => (redis ? props.onOpenRedis : mongo ? props.onOpenCollection : props.onOpenTable)(conn, schema.name, t.name);
         items.push({
           key: `table:${tKey}`,
           level: level + 1,
@@ -363,7 +372,17 @@ export function Explorer(props: Props) {
                   <Chevron open={tOpen} />
                 </button>
               )}
-              <button type="button" className="row-main" onClick={() => (redis ? props.onOpenRedis : mongo ? props.onOpenCollection : props.onOpenTable)(conn, schema.name, t.name)}>
+              <button
+                type="button"
+                className="row-main"
+                onClick={(e) => {
+                  // A key press is a click that counts no mouse presses, and always opens.
+                  if (openTableOn === "single" || e.detail === 0) open();
+                  // The Mac's web view does not focus a clicked button, so nothing would look selected.
+                  else e.currentTarget.focus();
+                }}
+                onDoubleClick={openTableOn === "double" ? open : undefined}
+              >
                 <Icon d={t.kind === "view" ? PATHS.view : redis ? PATHS.folder : PATHS.table} size={14} color={redis ? "var(--k-e0af68)" : "var(--text-3)"} />
                 <span className="ellipsis">{t.name}</span>
                 {t.documents !== undefined && <span className="count">{t.documents.toLocaleString()}</span>}
@@ -516,7 +535,9 @@ export function Explorer(props: Props) {
                 PROD
               </span>
             )}
-            <span className="count">{busy ? "connecting…" : conn ? conn.version : "not connected"}</span>
+            {(busy || conn) && <span className="count">{busy ? "connecting…" : conn?.version}</span>}
+            {/* Grey says it to the eye; this says it to a screen reader. */}
+            {!busy && !conn && <span className="sr-only">not connected</span>}
           </button>
           {conn && (
             <button type="button" className="row-action" aria-label={`Disconnect ${config.name}`} title="Disconnect" onClick={() => props.onDisconnect(conn)}>
@@ -532,7 +553,7 @@ export function Explorer(props: Props) {
       continue;
     }
     const own = conn.schema.schemas.filter((s) => !isSystemSchema(config.driver, s.name)).length;
-    for (const s of conn.schema.schemas) {
+    for (const s of inNameOrder(conn)) {
       if (filtering && !s.tables.some((t) => t.name.toLowerCase().includes(needle))) continue;
       const sKey = `${conn.id}/${s.name}`;
       const def = (own === 1 && !isSystemSchema(config.driver, s.name)) || s.name === conn.schema.database || s.name === "public";

@@ -123,6 +123,19 @@ export function createUpdater(deps: Deps) {
   };
 }
 
+/**
+ * The File menu's "Update and Restart": restart if the update is in place, else find one and ask
+ * before installing it. `showStatus` opens where checking, "up to date" and failures are written.
+ */
+export async function updateFromMenu(u: ReturnType<typeof createUpdater>, ui: { ask: () => void; showStatus: () => void; mayRestart: () => Promise<boolean> }) {
+  const phase = () => u.getState().phase;
+  if (phase() === "ready") return u.restart(ui.mayRestart);
+  if (phase() === "available") return ui.ask();
+  ui.showStatus();
+  await u.checkNow();
+  if (phase() === "available") ui.ask();
+}
+
 /** Updates cannot be installed into a build started with `pnpm tauri dev`: it is not an installed app. */
 const DEV_REFUSAL = "This is a development build, so it cannot update itself. Install a release to try updating.";
 

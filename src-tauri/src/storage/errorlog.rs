@@ -83,7 +83,7 @@ fn kind(error: &AppError) -> String {
 fn hint(message: &str) -> &'static str {
     let text = message.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
-    if has(&["timed out", "timeout"]) {
+    if has(&["timed out", "timeout", "did not answer"]) {
         ", timed out"
     } else if has(&["refused"]) {
         ", connection refused"

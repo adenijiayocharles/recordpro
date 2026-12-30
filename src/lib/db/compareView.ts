@@ -13,9 +13,7 @@ export function defaultKey(left: ColumnInfo[], right: ColumnInfo[]): string[] {
   return pk.length > 0 && pk.every((n) => shared.has(n.toLowerCase())) ? pk : [];
 }
 
-
-/** `old → new`, with NULL written out. */
-export function changeText(from: string | null, to: string | null): string {
-  const show = (v: string | null) => (v === null ? "NULL" : v === "" ? "''" : v);
-  return `${show(from)} → ${show(to)}`;
+/** A value as the differences show it, with NULL and empty text written out. */
+export function shownValue(v: string | null): string {
+  return v === null ? "NULL" : v === "" ? "''" : v;
 }

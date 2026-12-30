@@ -1561,3 +1561,21 @@ async fn a_slow_table_page_can_be_ended_on_the_servers() {
         page_can_be_ended(&OpenConn::new(conn.db.clone(), read_only), schema, slow).await;
     }
 }
+
+#[test]
+fn a_silent_database_behind_a_tunnel_is_named_as_such() {
+    let mut config = ConnectionConfig::sqlite("a".into(), "a".into(), String::new());
+    config.advanced.connect_timeout_secs = 10;
+    let said = behind_tunnel(sqlx::Error::PoolTimedOut.into(), &config).to_string();
+    for part in [
+        "tunnel opened",
+        "did not answer within 10 s",
+        "driver, host and port",
+        "127.0.0.1",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+    // Anything else already says what went wrong.
+    let other = behind_tunnel(AppError::Invalid("bad password".into()), &config);
+    assert_eq!(other.to_string(), "bad password");
+}

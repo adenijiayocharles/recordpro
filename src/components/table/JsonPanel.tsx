@@ -87,7 +87,7 @@ export function JsonPanel({ title, subtitle, value, canEdit, onApply, onClose }:
         />
       </div>
       <div className={"json-status" + (problem && text.trim() ? " bad" : "")} role="status">
-        {!canEdit ? "Read only" : problem && text.trim() ? problem : problem ? "Nothing to apply" : same ? "No changes" : dirty ? "Valid JSON. Not applied yet." : "Valid JSON"}
+        {!canEdit ? "Read-only" : problem && text.trim() ? problem : problem ? "Nothing to apply" : same ? "No changes" : dirty ? "Valid JSON. Not applied yet." : "Valid JSON"}
       </div>
       {canEdit && (
         <div className="json-foot">

@@ -1,3 +1,4 @@
+import { Icon, PATHS } from "@/components/common/Icon";
 import { useEffect, useMemo, useState } from "react";
 import { formatCount } from "@/lib/grid/format";
 import { Dialog } from "@/components/dialogs/Dialog";
@@ -150,7 +151,7 @@ export function ImportDialog({ conn, schema, table: initialTable, onClose, onImp
         <ol className="import-steps" aria-label="Steps">
           {steps.map((s, i) => (
             <li key={s} className={step === i + 1 ? "on" : step > i + 1 ? "done" : ""} aria-current={step === i + 1 ? "step" : undefined}>
-              <span>{step > i + 1 ? "✓" : i + 1}</span>
+              <span>{step > i + 1 ? <Icon d={PATHS.check} size={12} width={3} /> : i + 1}</span>
               {s}
             </li>
           ))}
