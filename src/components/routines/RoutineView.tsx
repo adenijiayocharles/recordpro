@@ -30,6 +30,8 @@ interface Props {
 export function RoutineView(props: Props) {
   const { conn, schema, routineKind, name } = props;
   const [reload, setReload] = useState(0);
+  /** The last request to run that was acted on. Kept here, so that a reload cannot act on it again. */
+  const ranFor = useRef<number | undefined>(undefined);
   const { data, error, loading } = useLoad(async () => (name === null ? null : api.routineDetail(conn.id, schema, name, routineKind)), `${conn.id}|${schema}|${routineKind}|${name}|${reload}`);
 
   if (error) {
@@ -42,10 +44,15 @@ export function RoutineView(props: Props) {
     );
   }
   if (name !== null && (loading || !data)) return <p className="results-empty">Reading {name}…</p>;
-  return <Routine key={reload} {...props} detail={data} onReload={() => setReload((n) => n + 1)} />;
+  const takeRun = () => {
+    const fresh = props.run !== ranFor.current;
+    ranFor.current = props.run;
+    return fresh;
+  };
+  return <Routine key={reload} {...props} detail={data} takeRun={takeRun} onReload={() => setReload((n) => n + 1)} />;
 }
 
-function Routine({ conn, schema, routineKind, name, run, detail, onUnsaved, onSaved, onDrop, onRefresh, onReload }: Props & { detail: RoutineDetail | null; onReload: () => void }) {
+function Routine({ conn, schema, routineKind, name, run, detail, onUnsaved, onSaved, onDrop, onRefresh, onReload, takeRun }: Props & { detail: RoutineDetail | null; onReload: () => void; takeRun: () => boolean }) {
   const [initial] = useState(() => (name === null ? routineTemplate(routineKind) : (detail?.definition ?? "")));
   const [text, setText] = useState(initial);
   const [plan, setPlan] = useState<RoutineSavePlan | null>(null);
@@ -95,7 +102,7 @@ function Routine({ conn, schema, routineKind, name, run, detail, onUnsaved, onSa
 
   // Asked to run by the Explorer, on opening or again later.
   useEffect(() => {
-    if (run && canRun) start();
+    if (run && takeRun() && canRun) start();
     // Only a new request starts anything.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run]);

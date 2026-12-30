@@ -8,7 +8,9 @@ import type { Conn } from "@/lib/types";
 import { fakeLayout } from "../../helpers/layout";
 
 fakeLayout();
-vi.mock("@/components/console/SqlEditor", () => ({ SqlEditor: () => null }));
+vi.mock("@/components/console/SqlEditor", () => ({
+  SqlEditor: ({ initialDoc, onChange }: { initialDoc: string; onChange: (d: string) => void }) => <textarea aria-label="Routine code" defaultValue={initialDoc} onChange={(e) => onChange(e.target.value)} />,
+}));
 
 const conn = { id: "c", config: { id: "c", name: "my source", driver: "mysql", advanced: { read_only: false } }, schema: { version: "1", database: "shop", schemas: [] } } as unknown as Conn;
 
@@ -82,6 +84,20 @@ describe("Running a routine", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
     const console = vi.mocked(api.runRoutine).mock.calls[0][5];
     expect(stop).toHaveBeenCalledWith("c", console);
+  });
+
+  it("runs once for each request, not again when a save reloads the code", async () => {
+    vi.mocked(api.routineDetail).mockResolvedValue(detail([]));
+    vi.spyOn(api, "previewRoutineSave").mockResolvedValue({ statements: ["DROP", "CREATE"], grants: [], grants_unknown: false });
+    vi.spyOn(api, "saveRoutine").mockResolvedValue({ outcome: "saved", name: "p", kind: "procedure", warnings: [] });
+    view(1);
+    await waitFor(() => expect(api.runRoutine).toHaveBeenCalledTimes(1));
+    await userEvent.type(await screen.findByRole("textbox", { name: "Routine code" }), " ");
+    await userEvent.click(button("Save"));
+    await userEvent.click(await screen.findByRole("button", { name: "Save routine" }));
+    await waitFor(() => expect(api.routineDetail).toHaveBeenCalledTimes(2));
+    await ready();
+    expect(api.runRoutine).toHaveBeenCalledTimes(1);
   });
 
   it("opens the form when the tab was opened to run", async () => {
