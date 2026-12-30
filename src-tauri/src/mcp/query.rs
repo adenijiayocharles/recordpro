@@ -132,7 +132,12 @@ fn fit(mut answer: Answer) -> Answer {
 }
 
 /// The database's plan for one read, which is not run.
-pub async fn explain(conns: &Connections, id: &str, sql: &str) -> Result<String, Refusal> {
+pub async fn explain(
+    conns: &Connections,
+    id: &str,
+    job: &str,
+    sql: &str,
+) -> Result<String, Refusal> {
     const MAX_LINES: usize = 1000;
     check(sql)?;
     let prefix = match conns.get(id).await?.config.driver {
@@ -140,8 +145,7 @@ pub async fn explain(conns: &Connections, id: &str, sql: &str) -> Result<String,
         Driver::Mysql => "EXPLAIN FORMAT=TREE",
         _ => "EXPLAIN QUERY PLAN",
     };
-    let job = uuid::Uuid::new_v4().to_string();
-    let result = run_alone(conns, id, &job, &format!("{prefix} {sql}"), MAX_LINES).await?;
+    let result = run_alone(conns, id, job, &format!("{prefix} {sql}"), MAX_LINES).await?;
     // The text of the plan is the last column: the only one, except for SQLite.
     let mut plan = result
         .rows

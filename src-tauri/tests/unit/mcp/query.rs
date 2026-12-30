@@ -78,12 +78,12 @@ async fn many_middling_cells_still_fit() {
 async fn explain_plans_a_read_and_refuses_a_write() {
     let (conns, _dir) = sqlite(&["CREATE TABLE t (x INTEGER)"]).await;
     assert!(
-        explain(&conns, "s", "SELECT * FROM t")
+        explain(&conns, "s", "e", "SELECT * FROM t")
             .await
             .unwrap()
             .contains("t")
     );
-    assert!(explain(&conns, "s", "DELETE FROM t").await.is_err());
+    assert!(explain(&conns, "s", "e", "DELETE FROM t").await.is_err());
 }
 
 /// A live server from `RECORDPRO_TEST_{prefix}_*`, or nothing.
@@ -200,10 +200,14 @@ async fn live_postgres_cannot_write_and_stops_a_slow_query() {
     )
     .await;
     let started = Instant::now();
-    assert!(explain(&conns, "s", "SELECT rp_ai.slow()").await.is_err());
+    assert!(
+        explain(&conns, "s", "e", "SELECT rp_ai.slow()")
+            .await
+            .is_err()
+    );
     assert!(started.elapsed() < Duration::from_secs(5));
     nothing_left(&conns, "rp_ai.slow()").await;
-    let plan = explain(&conns, "s", "SELECT * FROM rp_ai.log")
+    let plan = explain(&conns, "s", "e", "SELECT * FROM rp_ai.log")
         .await
         .unwrap();
     assert!(plan.contains("Seq Scan"), "{plan}");

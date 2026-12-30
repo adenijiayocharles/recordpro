@@ -16,7 +16,7 @@ use super::paths::stopped;
 use super::query;
 use crate::connection::config::{AiAccess, ConnectionConfig, Driver};
 use crate::connection::state::{self, Connections};
-use crate::storage::history::{History, NewEntry};
+use crate::storage::history::{History, NewEntry, now_ms};
 use crate::storage::secrets::{self, SecretStore};
 use crate::storage::store::ConnectionStore;
 
@@ -56,6 +56,34 @@ pub struct ApprovalRequest {
     pub sql: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Running,
+    Ok,
+    Refused,
+    Failed,
+}
+
+/// One thing an assistant asked for. A later entry with the same `id` replaces
+/// the earlier one.
+#[derive(Debug, Clone, Serialize)]
+pub struct Activity {
+    pub id: String,
+    /// Milliseconds since the Unix epoch.
+    pub at_ms: i64,
+    pub client: String,
+    pub source_id: String,
+    pub source: String,
+    /// The tool's name.
+    pub action: String,
+    /// `schema.table`, for a description.
+    pub table: Option<String>,
+    pub sql: Option<String>,
+    pub status: Status,
+    pub duration_ms: Option<u64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     Run,
@@ -69,6 +97,9 @@ pub trait Approver: Send + Sync {
 
     /// An assistant's connection closed: nothing it asked for is wanted now.
     fn session_ended(&self, _session: &str) {}
+
+    /// Something an assistant asked for, for the app to show.
+    fn activity(&self, _entry: Activity) {}
 }
 
 /// The approver of a process with no window.
@@ -121,11 +152,9 @@ impl Service {
             Call::ListTables { source } => {
                 let config = self.connected(&source).await?;
                 let conn = self.conns.get(&source).await?;
-                let schema = conn
-                    .db
-                    .schema()
-                    .await
-                    .map_err(|e| said(&e.to_string(), &config))?;
+                let schema = conn.db.schema().await;
+                self.looked(&client, &config, "list_tables", None, schema.is_ok());
+                let schema = schema.map_err(|e| said(&e.to_string(), &config))?;
                 let schemas: Vec<Value> = schema
                     .schemas
                     .iter()
@@ -147,11 +176,16 @@ impl Service {
             } => {
                 let config = self.connected(&source).await?;
                 let conn = self.conns.get(&source).await?;
-                let detail = conn
-                    .db
-                    .table_detail(&schema, &table)
-                    .await
-                    .map_err(|e| said(&e.to_string(), &config))?;
+                let detail = conn.db.table_detail(&schema, &table).await;
+                let name = format!("{schema}.{table}");
+                self.looked(
+                    &client,
+                    &config,
+                    "describe_table",
+                    Some(name),
+                    detail.is_ok(),
+                );
+                let detail = detail.map_err(|e| said(&e.to_string(), &config))?;
                 let mut told =
                     serde_json::to_value(detail).map_err(|e| Refusal::new(e.to_string()))?;
                 // The owner is a user name.
@@ -167,6 +201,26 @@ impl Service {
                 self.query(session, &client, &source, &sql, true).await
             }
         }
+    }
+
+    /// Report a schema read, which is over as soon as it is asked.
+    fn looked(
+        &self,
+        client: &str,
+        config: &ConnectionConfig,
+        action: &str,
+        table: Option<String>,
+        ok: bool,
+    ) {
+        let status = if ok { Status::Ok } else { Status::Failed };
+        let mut entry = activity(client, config, action, status);
+        entry.table = table;
+        self.approver.activity(entry);
+    }
+
+    /// Stop a query that is running.
+    pub async fn cancel(&self, source_id: &str, job: &str) {
+        let _ = self.conns.cancel(source_id, job).await;
     }
 
     fn not_stopped(&self) -> Result<(), Refusal> {
@@ -281,6 +335,13 @@ impl Service {
         let (config, _) = self.source(id).await?;
         // Nobody is asked to approve what would be refused anyway.
         query::check(sql)?;
+        let action = if explain {
+            "explain_query"
+        } else {
+            "run_query"
+        };
+        let mut entry = activity(client, &config, action, Status::Running);
+        entry.sql = Some(sql.into());
         if config.effective_ai_access() == AiAccess::Ask {
             let request = ApprovalRequest {
                 session: session.into(),
@@ -290,7 +351,12 @@ impl Service {
                 production: config.advanced.production,
                 sql: sql.into(),
             };
-            match self.approver.approve(request).await {
+            let decision = self.approver.approve(request).await;
+            if decision != Decision::Run {
+                entry.status = Status::Refused;
+                self.approver.activity(entry.clone());
+            }
+            match decision {
                 Decision::Run => {}
                 Decision::Refuse => return Err(Refusal::new("The user did not allow this query")),
                 Decision::Unavailable => {
@@ -310,19 +376,26 @@ impl Service {
         }
         self.not_stopped()?;
         let started = std::time::Instant::now();
+        self.approver.activity(entry.clone());
         let outcome = if explain {
-            query::explain(&self.conns, id, sql)
+            query::explain(&self.conns, id, &entry.id, sql)
                 .await
                 .map(|plan| (json!({ "plan": plan }), None))
         } else {
-            let job = uuid::Uuid::new_v4().to_string();
-            query::run_read_only(&self.conns, id, &job, sql)
+            query::run_read_only(&self.conns, id, &entry.id, sql)
                 .await
                 .map(|a| {
                     let rows = a.rows.len() as u64;
                     (json!(a), Some(rows))
                 })
         };
+        entry.status = if outcome.is_ok() {
+            Status::Ok
+        } else {
+            Status::Failed
+        };
+        entry.duration_ms = Some(started.elapsed().as_millis() as u64);
+        self.approver.activity(entry);
         if config.advanced.record_history {
             let database = match config.driver {
                 Driver::Sqlite => "main",
@@ -347,6 +420,21 @@ impl Service {
         outcome
             .map(|(value, _)| value)
             .map_err(|r| said(&r.0, &config))
+    }
+}
+
+fn activity(client: &str, config: &ConnectionConfig, action: &str, status: Status) -> Activity {
+    Activity {
+        id: uuid::Uuid::new_v4().to_string(),
+        at_ms: now_ms(),
+        client: client.into(),
+        source_id: config.id.clone(),
+        source: config.name.clone(),
+        action: action.into(),
+        table: None,
+        sql: None,
+        status,
+        duration_ms: None,
     }
 }
 

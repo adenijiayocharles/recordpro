@@ -11,7 +11,7 @@ mod transfer;
 
 use std::sync::Arc;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 /// Where connections and history live. A debug build (`pnpm tauri dev`) uses a
 /// sibling folder with `.dev` added, so running from source never reads or
@@ -68,10 +68,21 @@ pub fn run() {
                 dir.join("errors.log"),
                 app.package_info().version.to_string(),
             );
-            let ai_dir = dir.clone();
+            let window = app.handle().clone();
+            let broker = Arc::new(mcp::approval::Broker::new(Box::new(move || {
+                let _ = window.emit("ai-changed", ());
+            })));
+            app.manage(commands::ai::AiHub::new(dir.clone(), broker.clone()));
+            let (ai_dir, app_handle) = (dir.clone(), app.handle().clone());
             tauri::async_runtime::spawn(async move {
-                if let Err(e) = mcp::start_in_app(ai_dir).await {
-                    ai_log.ai_listen_failed(&e);
+                match mcp::start_in_app(ai_dir, broker).await {
+                    Ok(service) => {
+                        let _ = app_handle
+                            .state::<commands::ai::AiHub>()
+                            .service
+                            .set(service);
+                    }
+                    Err(e) => ai_log.ai_listen_failed(&e),
                 }
             });
             app.manage(connection::state::AppState {
@@ -92,6 +103,11 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::ai::ai_state,
+            commands::ai::ai_decide,
+            commands::ai::ai_cancel,
+            commands::ai::ai_stop,
+            commands::ai::ai_command,
             commands::connections::list_connections,
             commands::connections::log_screen_error,
             commands::connections::stop_leftovers,

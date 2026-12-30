@@ -29,6 +29,17 @@ pub fn stopped(dir: &Path) -> bool {
     dir.join(STOP_FILE).exists()
 }
 
+pub fn set_stopped(dir: &Path, stop: bool) -> std::io::Result<()> {
+    let file = dir.join(STOP_FILE);
+    if stop {
+        return std::fs::write(file, "");
+    }
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 #[path = "../../tests/unit/mcp/paths.rs"]
 mod tests;

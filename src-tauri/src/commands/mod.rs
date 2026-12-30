@@ -25,6 +25,7 @@ use crate::error::{AppError, AppResult};
 use crate::storage::history::HistoryEntry;
 use crate::{connection::tunnel, storage::secrets};
 
+pub mod ai;
 pub mod connections;
 pub mod connections_import;
 pub mod data_compare;

@@ -340,3 +340,50 @@ async fn a_source_changed_outside_the_app_is_not_used() {
     );
     assert!(f.query("shop", COUNT).await.is_err());
 }
+
+#[derive(Default)]
+struct Watching(Mutex<Vec<Activity>>);
+
+impl Approver for Watching {
+    fn approve<'a>(&'a self, _: ApprovalRequest) -> BoxFuture<'a, Decision> {
+        Box::pin(async { Decision::Refuse })
+    }
+
+    fn activity(&self, entry: Activity) {
+        self.0.lock().unwrap().push(entry);
+    }
+}
+
+#[tokio::test]
+async fn what_an_assistant_does_is_reported() {
+    let mut f = Fixture::new(Decision::Run).await;
+    let watching = Arc::new(Watching::default());
+    f.service.approver = watching.clone();
+    f.source("shop", AiAccess::Allow, 1).await;
+    f.source("asks", AiAccess::Ask, 1).await;
+    f.call(Call::DescribeTable {
+        source: "shop".into(),
+        schema: "main".into(),
+        table: "t".into(),
+    })
+    .await
+    .unwrap();
+    f.query("shop", COUNT).await.unwrap();
+    f.query("asks", COUNT).await.unwrap_err();
+    let seen: Vec<_> = watching
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|a| (a.action.clone(), a.table.clone(), a.status))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("describe_table".into(), Some("main.t".into()), Status::Ok),
+            ("run_query".into(), None, Status::Running),
+            ("run_query".into(), None, Status::Ok),
+            ("run_query".into(), None, Status::Refused),
+        ]
+    );
+}
