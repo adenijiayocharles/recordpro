@@ -19,6 +19,30 @@ export interface TableInfo {
 }
 
 export type ExportContents = "structure_and_data" | "structure" | "data";
+export type RoutineKind = "function" | "procedure";
+
+export interface RoutineInfo {
+  name: string;
+  kind: RoutineKind;
+}
+
+export interface RoutineParameter {
+  name: string;
+  mode: "in" | "out" | "inout";
+  data_type: string;
+  type_label: string;
+}
+
+export interface RoutineDetail {
+  /** Null when the server does not let this user see the code. */
+  definition: string | null;
+  sql_mode: string;
+  charset: string;
+  collation: string;
+  parameters: RoutineParameter[];
+  returns: string | null;
+}
+
 export type ExportKind = "tables" | "views" | "materialized_views" | "functions" | "triggers" | "events" | "types" | "sequences" | "grants";
 
 export interface ExportInfo {
@@ -567,6 +591,8 @@ export const api = {
     return invoke<ExportReport>("schema_export", { id, job, request, path, overwrite, toolsDir: getSettings().toolsDir, onProgress: channel });
   },
   cancelExport: (job: string) => invoke<void>("cancel_export", { job }),
+  listRoutines: (id: string, schema: string) => invoke<RoutineInfo[]>("list_routines", { id, schema }),
+  routineDetail: (id: string, schema: string, name: string, kind: RoutineKind) => invoke<RoutineDetail>("routine_detail", { id, schema, name, kind }),
   listCharsets: (id: string) => invoke<Charset[]>("list_charsets", { id }),
   previewNewSchema: (id: string, name: string, encoding: Encoding) => invoke<Planned[]>("preview_new_schema", { id, name, encoding }),
   createSchema: (id: string, name: string, encoding: Encoding) => write(id, `create ${name}`, (confirmed) => invoke<ApplyReport>("create_schema", { id, name, encoding, confirmed })),

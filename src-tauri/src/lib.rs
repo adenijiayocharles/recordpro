@@ -89,6 +89,8 @@ pub fn run() {
             commands::schema::list_column_types,
             commands::schema::server_objects,
             commands::schema::system_schema,
+            commands::routines::list_routines,
+            commands::routines::routine_detail,
             commands::schema::table_ddl,
             commands::schema::schema_relations,
             commands::schema::explain_query,
