@@ -1,6 +1,6 @@
 # RecordPro
 
-A desktop database IDE for macOS, in the style of DataGrip. It is open source under the Apache-2.0 license.
+A desktop database IDE for macOS and Windows, in the style of DataGrip. It is open source under the Apache-2.0 license.
 
 RecordPro connects to **SQLite, PostgreSQL, MySQL, MongoDB and Redis**, with a SQL editor, a fast data grid, schema tools, and import and export.
 
@@ -13,17 +13,19 @@ RecordPro connects to **SQLite, PostgreSQL, MySQL, MongoDB and Redis**, with a S
 - **MongoDB:** filter, sort and project, tree, table and JSON views, document editing, indexes and aggregation.
 - **Redis:** key scan with pattern and type filters, value viewers for each type, TTLs, and a console.
 - **SSH tunnels and SSL** for connections, and a read-only mode and production guard for sources you do not want to change by accident.
-- **Passwords live in the macOS Keychain**, never in a settings file.
+- **Passwords live in the macOS Keychain or Windows Credential Manager**, never in a settings file.
 - **Updates itself** from GitHub Releases. You can turn that off in Settings.
 
 ## Install
 
-Download the `.dmg` for your Mac from the [latest release](https://github.com/adenijiayocharles/recordpro/releases/latest):
+Download the installer for your computer from the [latest release](https://github.com/adenijiayocharles/recordpro/releases/latest):
 
 - `RecordPro_<version>_aarch64.dmg` for Apple Silicon (M1 and later)
 - `RecordPro_<version>_x64.dmg` for Intel
 
 Requires macOS 11 or later. Open the `.dmg` and drag RecordPro to Applications. Releases are signed and notarized. From version 0.1.2 on, the app checks for updates by itself.
+
+On Windows (64-bit), run `RecordPro_<version>_x64-setup.exe`. The installer is not code-signed yet, so SmartScreen warns about it: choose **More info**, then **Run anyway**.
 
 ## Build from source
 
