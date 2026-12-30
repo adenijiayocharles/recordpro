@@ -76,7 +76,11 @@ pub struct SavePlan {
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum SaveOutcome {
     /// `warnings` are permissions that could not be granted again.
-    Saved { warnings: Vec<String> },
+    Saved {
+        name: String,
+        kind: RoutineKind,
+        warnings: Vec<String>,
+    },
     /// The new code failed and the old code is back.
     Restored { error: String },
     /// Both failed, so the routine is gone. `definition` is what it was.

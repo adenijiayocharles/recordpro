@@ -364,13 +364,18 @@ async fn trial(
 }
 
 pub(super) fn outcome(
+    saved: (String, RoutineKind),
     create: Result<(), String>,
     restore: Option<Result<(), String>>,
     definition: String,
     warnings: Vec<String>,
 ) -> SaveOutcome {
     match (create, restore) {
-        (Ok(()), _) => SaveOutcome::Saved { warnings },
+        (Ok(()), _) => SaveOutcome::Saved {
+            name: saved.0,
+            kind: saved.1,
+            warnings,
+        },
         (Err(error), Some(Ok(()))) => SaveOutcome::Restored { error },
         (Err(error), _) => SaveOutcome::Lost { error, definition },
     }
@@ -414,6 +419,8 @@ pub async fn save(
     let Some(current) = &prepared.current else {
         send(conn, sql).await.map_err(invalid)?;
         return Ok(SaveOutcome::Saved {
+            name: prepared.name,
+            kind: prepared.kind,
             warnings: Vec::new(),
         });
     };
@@ -442,7 +449,8 @@ pub async fn save(
             }
         }
     }
-    Ok(outcome(create, restore, definition, warnings))
+    let saved = (prepared.name, prepared.kind);
+    Ok(outcome(saved, create, restore, definition, warnings))
 }
 
 pub async fn drop_routine(
@@ -470,6 +478,8 @@ pub struct Call {
     /// Gives `INOUT` variables their values.
     pub setup: Vec<String>,
     pub call: String,
+    /// The call as History keeps it: a value typed into the form can be a secret.
+    pub recorded: String,
     /// Reads the `OUT` and `INOUT` values back.
     pub outputs: Option<String>,
 }
@@ -541,8 +551,14 @@ pub fn run_statements(
         }
     }
     let routine = format!("{}({})", qualified(schema, name), given.join(", "));
+    let places = vec!["?"; params.len()].join(", ");
+    let recorded = format!("{}({places})", qualified(schema, name));
     Ok(Call {
         setup,
+        recorded: match kind {
+            RoutineKind::Procedure => format!("CALL {recorded}"),
+            RoutineKind::Function => format!("SELECT {recorded}"),
+        },
         call: match kind {
             RoutineKind::Procedure => format!("CALL {routine}"),
             RoutineKind::Function => format!("SELECT {routine} AS {}", quote_ident(name)),

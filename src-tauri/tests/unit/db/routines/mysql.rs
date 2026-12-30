@@ -145,17 +145,18 @@ async fn leftovers(pool: &MySqlPool, db: &str) -> usize {
 #[test]
 fn restore_outcomes() {
     let old = || "CREATE …".to_string();
+    let p = || ("p".to_string(), RoutineKind::Procedure);
     assert!(matches!(
-        outcome(Ok(()), None, old(), vec!["w".into()]),
-        SaveOutcome::Saved { warnings } if warnings == ["w"]
+        outcome(p(), Ok(()), None, old(), vec!["w".into()]),
+        SaveOutcome::Saved { warnings, .. } if warnings == ["w"]
     ));
     assert!(matches!(
-        outcome(Err("bad".into()), Some(Ok(())), old(), vec![]),
+        outcome(p(), Err("bad".into()), Some(Ok(())), old(), vec![]),
         SaveOutcome::Restored { error } if error == "bad"
     ));
     for restore in [Some(Err("worse".to_string())), None] {
         assert!(matches!(
-            outcome(Err("bad".into()), restore, old(), vec![]),
+            outcome(p(), Err("bad".into()), restore, old(), vec![]),
             SaveOutcome::Lost { definition, .. } if definition == "CREATE …"
         ));
     }
@@ -281,7 +282,7 @@ async fn live_save_keeps_grants() {
     assert_eq!(plan.statements.len(), 2);
     let saved = save_as(&pool, &db, &sql, Some(&original)).await.unwrap();
     assert!(
-        matches!(&saved, SaveOutcome::Saved { warnings } if warnings.is_empty()),
+        matches!(&saved, SaveOutcome::Saved { warnings, .. } if warnings.is_empty()),
         "{saved:?}"
     );
     let after = grants(&pool, &db, "rp_read", RoutineKind::Procedure)
@@ -376,6 +377,8 @@ fn builds_the_call() {
     };
     let built = call([Some(r"o'\"), Some("-1.5"), Some("0x0aFF"), None]).unwrap();
     assert_eq!(built.setup, ["SET @rp_p2 = -1.5"]);
+    // What History keeps holds no value that was typed.
+    assert_eq!(built.recorded, "CALL `db`.`do``it`(?, ?, ?, ?, ?)");
     assert_eq!(
         built.call,
         r"CALL `db`.`do``it`('o''\\', @rp_p1, @rp_p2, X'0aFF', NULL)"

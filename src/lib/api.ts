@@ -52,7 +52,7 @@ export interface RoutineSavePlan {
 }
 
 export type RoutineSaveOutcome =
-  | { outcome: "saved"; warnings: string[] }
+  | { outcome: "saved"; name: string; kind: RoutineKind; warnings: string[] }
   | { outcome: "restored"; error: string }
   | { outcome: "lost"; error: string; definition: string };
 

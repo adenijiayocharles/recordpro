@@ -152,6 +152,14 @@ pub async fn run_routine(
         },
     };
     if conn.config.advanced.record_history {
+        // A server's error can repeat a value it was given.
+        let message = ran.error.as_ref().map(|e| {
+            if args.iter().any(Option::is_some) {
+                "Failed. The message is not kept, because it can repeat a value you gave"
+            } else {
+                e.message.as_str()
+            }
+        });
         let rows = ran.results.iter().map(|r| r.rows.len() as u64).sum();
         // A failure to write history must never hide what the routine did.
         let _ = state
@@ -160,11 +168,11 @@ pub async fn run_routine(
                 connection_id: &id,
                 connection: &conn.config.name,
                 database: &schema,
-                sql: &call.call,
+                sql: &call.recorded,
                 ok: ran.error.is_none(),
                 duration_ms: started.elapsed().as_millis() as u64,
                 rows: Some(rows),
-                message: ran.error.as_ref().map(|e| e.message.as_str()),
+                message,
             })
             .await;
     }
