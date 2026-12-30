@@ -1,11 +1,7 @@
-//! Checking the text of a routine before it is sent to the server.
-
 use std::ops::Range;
 
 use super::RoutineKind;
-use crate::connection::config::Driver;
 use crate::db::drivers::mysql::quote_ident;
-use crate::db::words::{self, Token};
 use crate::error::{AppError, AppResult};
 
 /// What the first line of a `CREATE PROCEDURE` or `CREATE FUNCTION` says.
@@ -20,20 +16,39 @@ pub struct Header {
     pub create_end: usize,
 }
 
-/// The header of `sql`, which must be one statement that creates a routine.
+/// The header of `sql`, which must be one statement that creates a routine,
+/// read the way a session in `sql_mode` reads it.
 ///
 /// sqlx runs several statements sent together, and a routine body is full of
 /// `;`, so this is what keeps text after the routine from running with it. When
 /// in doubt it refuses.
-pub fn check_routine(sql: &str) -> AppResult<Header> {
+pub fn check_routine(sql: &str, sql_mode: &str) -> AppResult<Header> {
     // The server may run or skip these by its version, so they cannot be read.
     if sql.contains("/*!") || sql.contains("/*M!") {
         return Err(refused(
             "Remove the /*! */ comment: what it holds cannot be checked",
         ));
     }
-    let header = header(sql)?;
-    one_statement(sql)?;
+    let mode = |name: &str| {
+        sql_mode
+            .split(',')
+            .any(|m| m.trim().eq_ignore_ascii_case(name))
+    };
+    // MariaDB's Oracle mode writes blocks in another way altogether.
+    if mode("ORACLE") {
+        return Err(refused(
+            "Routines written in ORACLE mode cannot be saved here",
+        ));
+    }
+    let single = !mode("NO_BACKSLASH_ESCAPES");
+    let double = single && !mode("ANSI_QUOTES") && !mode("ANSI");
+    let tokens = tokens(sql, single, double)?;
+    let mut r = Reader {
+        tokens: &tokens,
+        at: 0,
+    };
+    let header = header(&mut r)?;
+    body(&tokens[r.at..])?;
     Ok(header)
 }
 
@@ -55,185 +70,416 @@ fn refused(why: &str) -> AppError {
     AppError::Invalid(why.into())
 }
 
-fn one_statement(sql: &str) -> AppResult<()> {
-    const ONE: &str = "Only the routine itself can be here. Put a body of several statements between BEGIN and END, and remove anything after it";
-    let statements = words::statements(Driver::Mysql, sql);
-    let mut depth = 0i32;
-    for (i, tokens) in statements.iter().enumerate() {
-        let mut ends_block = false;
-        for (j, token) in tokens.iter().enumerate() {
-            let Token::Word(word) = token else {
-                ends_block = false;
-                continue;
-            };
-            match word.as_str() {
-                "BEGIN" => depth += 1,
-                // `END CASE` names what it closes, and opens nothing.
-                "CASE" if !ends_block => depth += 1,
-                "END" => {
-                    let next = tokens.get(j + 1);
-                    let other = matches!(next, Some(Token::Word(w)) if matches!(w.as_str(), "IF" | "LOOP" | "WHILE" | "REPEAT"));
-                    if !other {
-                        depth -= 1;
-                    }
-                }
-                _ => {}
-            }
-            ends_block = word == "END";
-            if depth < 0 {
-                return Err(refused(ONE));
-            }
-        }
-        if depth == 0 && i + 1 < statements.len() {
-            return Err(refused(ONE));
-        }
-    }
-    if depth != 0 {
-        return Err(refused("A BEGIN or CASE has no matching END"));
-    }
-    Ok(())
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Word,
+    /// A string or a quoted name.
+    Quoted,
+    Symbol(char),
 }
 
-/// A word or a quoted name, and where it is written.
-struct Part {
+#[derive(Debug)]
+struct Token {
+    kind: Kind,
+    /// As written, without the quotes.
     text: String,
-    quoted: bool,
     span: Range<usize>,
 }
 
-impl Part {
+impl Token {
     fn is(&self, word: &str) -> bool {
-        !self.quoted && self.text.eq_ignore_ascii_case(word)
+        self.kind == Kind::Word && self.text.eq_ignore_ascii_case(word)
+    }
+
+    fn one_of(&self, words: &[&str]) -> bool {
+        words.iter().any(|w| self.is(w))
     }
 }
 
-/// Reads the start of a statement, a part at a time.
-struct Reader<'a> {
-    sql: &'a str,
-    at: usize,
-}
-
-impl Reader<'_> {
-    fn rest(&self) -> &str {
-        &self.sql[self.at..]
-    }
-
-    fn skip_blanks(&mut self) {
-        loop {
-            let rest = self.rest();
-            let line = rest.starts_with('#')
-                || (rest.starts_with("--") && rest[2..].chars().next().is_none_or(|c| c <= ' '));
-            let length = if line {
-                rest.find('\n').unwrap_or(rest.len())
-            } else if rest.starts_with("/*") {
-                rest[2..].find("*/").map_or(rest.len(), |end| end + 4)
-            } else {
-                rest.len() - rest.trim_start().len()
+/// `sql` as words, quoted text and symbols, comments left out. `single` and
+/// `double` say whether a backslash escapes inside `'…'` and `"…"`.
+fn tokens(sql: &str, single: bool, double: bool) -> AppResult<Vec<Token>> {
+    let unclosed = || refused("A quote or comment is not closed");
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(c) = sql[at..].chars().next() {
+        let rest = &sql[at..];
+        let line_comment = c == '#'
+            || (rest.starts_with("--") && rest[2..].chars().next().is_none_or(|c| c <= ' '));
+        if line_comment {
+            at += rest.find('\n').unwrap_or(rest.len());
+        } else if rest.starts_with("/*") {
+            at += rest[2..].find("*/").ok_or_else(unclosed)? + 4;
+        } else if matches!(c, '`' | '\'' | '"') {
+            let escapes = match c {
+                '\'' => single,
+                '"' => double,
+                _ => false,
             };
-            if length == 0 {
-                return;
-            }
-            self.at += length;
-        }
-    }
-
-    fn symbol(&mut self, symbol: char) -> bool {
-        self.skip_blanks();
-        let found = self.rest().starts_with(symbol);
-        if found {
-            self.at += symbol.len_utf8();
-        }
-        found
-    }
-
-    fn part(&mut self) -> Option<Part> {
-        self.skip_blanks();
-        let from = self.at;
-        let first = self.rest().chars().next()?;
-        if matches!(first, '`' | '\'' | '"') {
             let mut text = String::new();
-            let mut chars = self.rest().char_indices().skip(1).peekable();
-            while let Some((i, c)) = chars.next() {
-                if c != first {
-                    text.push(c);
-                } else if chars.peek().is_some_and(|(_, next)| *next == first) {
+            let mut chars = rest.char_indices().skip(1).peekable();
+            let end = loop {
+                let (i, inner) = chars.next().ok_or_else(unclosed)?;
+                if escapes && inner == '\\' {
+                    text.push(chars.next().ok_or_else(unclosed)?.1);
+                } else if inner != c {
+                    text.push(inner);
+                } else if chars.peek().is_some_and(|(_, next)| *next == c) {
                     chars.next();
                     text.push(c);
                 } else {
-                    self.at += i + 1;
-                    return Some(Part {
-                        text,
-                        quoted: true,
-                        span: from..self.at,
-                    });
+                    break i + 1;
                 }
+            };
+            out.push(Token {
+                kind: Kind::Quoted,
+                text,
+                span: at..at + end,
+            });
+            at += end;
+        } else if is_word(c) {
+            let length = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
+            out.push(Token {
+                kind: Kind::Word,
+                text: rest[..length].to_string(),
+                span: at..at + length,
+            });
+            at += length;
+        } else {
+            if !c.is_whitespace() {
+                out.push(Token {
+                    kind: Kind::Symbol(c),
+                    text: c.to_string(),
+                    span: at..at + c.len_utf8(),
+                });
             }
-            return None;
+            at += c.len_utf8();
         }
-        let length = self
-            .rest()
-            .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
-            .unwrap_or(self.rest().len());
-        if length == 0 {
-            return None;
+    }
+    Ok(out)
+}
+
+struct Reader<'a> {
+    tokens: &'a [Token],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn peek(&self) -> Option<&'a Token> {
+        self.tokens.get(self.at)
+    }
+
+    fn next(&mut self) -> Option<&'a Token> {
+        let token = self.peek();
+        self.at += usize::from(token.is_some());
+        token
+    }
+
+    fn word(&mut self, word: &str) -> bool {
+        let found = self.peek().is_some_and(|t| t.is(word));
+        self.at += usize::from(found);
+        found
+    }
+
+    fn symbol(&mut self, symbol: char) -> bool {
+        let found = self.peek().is_some_and(|t| t.kind == Kind::Symbol(symbol));
+        self.at += usize::from(found);
+        found
+    }
+
+    /// A word or a quoted name.
+    fn name(&mut self) -> Option<&'a Token> {
+        let token = self
+            .peek()
+            .filter(|t| matches!(t.kind, Kind::Word | Kind::Quoted))?;
+        self.at += 1;
+        Some(token)
+    }
+
+    /// Past a `(…)` here, if there is one.
+    fn brackets(&mut self) -> bool {
+        if !self.symbol('(') {
+            return false;
         }
-        self.at += length;
-        Some(Part {
-            text: self.sql[from..self.at].to_string(),
-            quoted: false,
-            span: from..self.at,
-        })
+        let mut depth = 1;
+        while depth > 0 {
+            match self.next().map(|t| t.kind) {
+                Some(Kind::Symbol('(')) => depth += 1,
+                Some(Kind::Symbol(')')) => depth -= 1,
+                Some(_) => {}
+                None => return false,
+            }
+        }
+        true
+    }
+
+    /// A host written without quotes: names, dots, `-` and `%` with no gaps.
+    fn bare_host(&mut self) {
+        let mut end = None;
+        while let Some(t) = self.peek() {
+            let part = t.kind == Kind::Word || matches!(t.kind, Kind::Symbol('.' | '-' | '%'));
+            if !part || end.is_some_and(|end| end != t.span.start) {
+                return;
+            }
+            end = Some(t.span.end);
+            self.at += 1;
+        }
     }
 }
 
-fn header(sql: &str) -> AppResult<Header> {
+/// Reads up to where the body starts.
+fn header(r: &mut Reader) -> AppResult<Header> {
     let not_one =
         || refused("This has to start with CREATE PROCEDURE or CREATE FUNCTION and a name");
-    let mut r = Reader { sql, at: 0 };
-    let create = r.part().filter(|p| p.is("CREATE")).ok_or_else(not_one)?;
-    let mut word = r.part().ok_or_else(not_one)?;
-    if word.is("DEFINER") {
+    let create = r.next().filter(|t| t.is("CREATE")).ok_or_else(not_one)?;
+    if r.word("DEFINER") {
         if !r.symbol('=') {
             return Err(not_one());
         }
-        let user = r.part().ok_or_else(not_one)?;
+        let user = r.name().ok_or_else(not_one)?;
         if r.symbol('@') {
-            // A host may be written bare, with dots or `%` in it.
-            r.skip_blanks();
-            if r.rest().starts_with(['`', '\'', '"']) {
-                r.part().ok_or_else(not_one)?;
+            if r.peek().is_some_and(|t| t.kind == Kind::Quoted) {
+                r.next();
             } else {
-                r.at += r.rest().find(char::is_whitespace).unwrap_or(r.rest().len());
+                r.bare_host();
             }
-        } else if user.is("CURRENT_USER") && r.symbol('(') && !r.symbol(')') {
-            return Err(not_one());
+        } else if user.is("CURRENT_USER") {
+            r.brackets();
         }
-        word = r.part().ok_or_else(not_one)?;
     }
-    let kind = if word.is("PROCEDURE") {
+    let kind = if r.word("PROCEDURE") {
         RoutineKind::Procedure
-    } else if word.is("FUNCTION") {
+    } else if r.word("FUNCTION") {
         RoutineKind::Function
     } else {
         return Err(not_one());
     };
-    let mut name = r.part().ok_or_else(not_one)?;
+    let mut name = r.name().ok_or_else(not_one)?;
     let mut schema = None;
     if r.symbol('.') {
-        schema = Some(name.text);
-        name = r.part().ok_or_else(not_one)?;
+        schema = Some(name.text.clone());
+        name = r.name().ok_or_else(not_one)?;
     }
     // Also turns away `IF NOT EXISTS`, which would let a save do nothing.
-    if !r.symbol('(') {
+    if !r.brackets() {
         return Err(not_one());
     }
+    if kind == RoutineKind::Function && r.word("RETURNS") {
+        returns(r);
+    }
+    characteristics(r);
     Ok(Header {
         kind,
         schema,
-        name: name.text,
-        name_span: name.span,
+        name: name.text.clone(),
+        name_span: name.span.clone(),
         create_end: create.span.end,
     })
+}
+
+/// Past the type a function returns.
+fn returns(r: &mut Reader) {
+    r.name();
+    r.word("PRECISION");
+    r.brackets();
+    loop {
+        if [
+            "UNSIGNED", "SIGNED", "ZEROFILL", "BINARY", "ASCII", "UNICODE",
+        ]
+        .iter()
+        .any(|w| r.word(w))
+        {
+            continue;
+        }
+        if r.word("CHARSET") || r.word("COLLATE") {
+            r.name();
+        } else if r.word("CHARACTER") {
+            r.word("SET");
+            r.name();
+        } else {
+            return;
+        }
+    }
+}
+
+fn characteristics(r: &mut Reader) {
+    loop {
+        if r.word("COMMENT") || r.word("LANGUAGE") {
+            r.name();
+        } else if r.word("SQL") {
+            // SQL SECURITY DEFINER or INVOKER.
+            r.word("SECURITY");
+            r.name();
+        } else if r.word("CONTAINS") || r.word("NO") {
+            r.word("SQL");
+        } else if r.word("READS") || r.word("MODIFIES") {
+            r.word("SQL");
+            r.word("DATA");
+        } else if !(r.word("NOT") || r.word("DETERMINISTIC")) {
+            return;
+        }
+    }
+}
+
+/// Words a statement inside a block can start with. A column called `begin`
+/// is never followed by one of them.
+const STARTERS: &[&str] = &[
+    "ALTER",
+    "ANALYZE",
+    "BEGIN",
+    "CALL",
+    "CASE",
+    "CLOSE",
+    "COMMIT",
+    "CREATE",
+    "DEALLOCATE",
+    "DECLARE",
+    "DELETE",
+    "DO",
+    "DROP",
+    "END",
+    "EXECUTE",
+    "FETCH",
+    "FLUSH",
+    "GET",
+    "GRANT",
+    "IF",
+    "INSERT",
+    "ITERATE",
+    "KILL",
+    "LEAVE",
+    "LOCK",
+    "LOOP",
+    "OPEN",
+    "OPTIMIZE",
+    "PREPARE",
+    "RELEASE",
+    "RENAME",
+    "REPEAT",
+    "REPLACE",
+    "RESET",
+    "RESIGNAL",
+    "RETURN",
+    "REVOKE",
+    "ROLLBACK",
+    "SAVEPOINT",
+    "SELECT",
+    "SET",
+    "SHOW",
+    "SIGNAL",
+    "START",
+    "TRUNCATE",
+    "UNLOCK",
+    "UPDATE",
+    "VALUES",
+    "WHILE",
+    "WITH",
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Open {
+    Block,
+    Case,
+}
+
+/// Holds the body to being all there is. A body is a `BEGIN … END` block, which
+/// nothing but `;` may follow, or one statement with no `;` inside it.
+fn body(tokens: &[Token]) -> AppResult<()> {
+    const ONE: &str = "Only the routine itself can be here. Put a body of several statements between BEGIN and END, and remove anything after it";
+    let semicolon = |t: &Token| t.kind == Kind::Symbol(';');
+    let labelled = tokens.first().is_some_and(|t| t.kind != Kind::Symbol(';'))
+        && tokens.get(1).is_some_and(|t| t.kind == Kind::Symbol(':'));
+    let begin = if labelled { 2 } else { 0 };
+    if !tokens.get(begin).is_some_and(|t| t.is("BEGIN")) {
+        let end = tokens.iter().position(semicolon).unwrap_or(tokens.len());
+        let stray = tokens.first().is_none_or(|t| t.is("END"));
+        return if stray || !tokens[end..].iter().all(semicolon) {
+            Err(refused(ONE))
+        } else {
+            Ok(())
+        };
+    }
+
+    let mut open = vec![Open::Block];
+    // Where the statement being read began.
+    let mut start = begin + 1;
+    let mut i = begin + 1;
+    while i < tokens.len() {
+        let token = &tokens[i];
+        let before = &tokens[i - 1];
+        let next = tokens.get(i + 1);
+        let first = i == start || semicolon(before);
+        if semicolon(token) {
+            start = i + 1;
+        } else if token.is("BEGIN") {
+            // A handler's block follows what it handles.
+            let handled = tokens[start..i].iter().any(|t| t.is("HANDLER"))
+                && matches!(before.kind, Kind::Word | Kind::Quoted);
+            let placed = first
+                || handled
+                || before.one_of(&["THEN", "ELSE", "DO", "LOOP", "REPEAT", "BEGIN"])
+                || before.kind == Kind::Symbol(':');
+            let followed = next.is_some_and(|t| {
+                t.one_of(STARTERS)
+                    || tokens
+                        .get(i + 2)
+                        .is_some_and(|t| t.kind == Kind::Symbol(':'))
+            });
+            if !placed || !followed {
+                return Err(refused(
+                    "BEGIN is used where no block can start. Put a name called begin in backticks",
+                ));
+            }
+            open.push(Open::Block);
+        } else if token.is("CASE") {
+            open.push(Open::Case);
+        } else if token.is("END") {
+            let top = open.last().copied();
+            if next.is_some_and(|t| t.one_of(&["IF", "LOOP", "WHILE", "REPEAT"])) {
+                // `UNTIL … END REPEAT` is the one that does not start a statement.
+                if !first && !next.is_some_and(|t| t.is("REPEAT")) {
+                    return Err(refused(ONE));
+                }
+                i += 2;
+                continue;
+            }
+            if next.is_some_and(|t| t.is("CASE")) {
+                if !first || top != Some(Open::Case) {
+                    return Err(refused(ONE));
+                }
+                open.pop();
+                i += 2;
+                continue;
+            }
+            // A block's END starts a statement, or closes an empty block. Any
+            // other END closes a CASE expression.
+            let closes = match top {
+                Some(Open::Block) => first || before.is("BEGIN"),
+                Some(Open::Case) => !first,
+                None => false,
+            };
+            if !closes {
+                return Err(refused(
+                    "END is used where nothing ends. Put a name called end in backticks",
+                ));
+            }
+            open.pop();
+            if open.is_empty() {
+                let mut rest = &tokens[i + 1..];
+                if labelled && rest.first().is_some_and(|t| !semicolon(t)) {
+                    rest = &rest[1..];
+                }
+                return if rest.iter().all(semicolon) {
+                    Ok(())
+                } else {
+                    Err(refused(ONE))
+                };
+            }
+        }
+        i += 1;
+    }
+    Err(refused("A BEGIN or CASE has no matching END"))
 }
 
 #[cfg(test)]

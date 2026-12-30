@@ -1,7 +1,7 @@
 use super::*;
 
 fn header(sql: &str) -> Header {
-    check_routine(sql).unwrap_or_else(|e| panic!("{sql}: {e}"))
+    check_routine(sql, "").unwrap_or_else(|e| panic!("{sql}: {e}"))
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn refuses_text_after_the_routine() {
         "CREATE PROCEDURE p() BEGIN END; BEGIN DROP TABLE t; END",
         "CREATE PROCEDURE p() BEGIN SELECT end FROM t; DROP TABLE t; END",
     ] {
-        assert!(check_routine(sql).is_err(), "{sql}");
+        assert!(check_routine(sql, "").is_err(), "{sql}");
     }
 }
 
@@ -70,7 +70,7 @@ fn refuses_other_statements() {
         "CREATE PROCEDURE p() BEGIN SELECT 1;",
         "CREATE PROCEDURE p() END",
     ] {
-        assert!(check_routine(sql).is_err(), "{sql}");
+        assert!(check_routine(sql, "").is_err(), "{sql}");
     }
 }
 
@@ -85,5 +85,63 @@ fn renames_and_adds_or_replace() {
     assert_eq!(
         or_replace(sql, &h),
         "-- hi\nCREATE OR REPLACE DEFINER=`u`@`h` PROCEDURE `d`.`p`() SELECT 'p'"
+    );
+}
+
+#[test]
+fn words_used_as_names_cannot_hide_a_second_statement() {
+    for sql in [
+        "CREATE PROCEDURE p() BEGIN SELECT 1 AS begin; END; DROP TABLE t; SELECT 1 AS end",
+        "CREATE PROCEDURE p() SELECT 1 AS begin; DROP TABLE t; END",
+        "CREATE PROCEDURE p() SELECT begin FROM x; DROP TABLE t; END",
+        "CREATE PROCEDURE p() BEGIN DO begin; END; DROP TABLE t; END",
+        "CREATE PROCEDURE p() BEGIN SET @begin = 1; END; DROP TABLE t; END",
+        "CREATE PROCEDURE p() BEGIN SELECT t.begin FROM t; END; DROP TABLE t; END",
+        "CREATE PROCEDURE p() BEGIN SELECT CASE WHEN 1 THEN begin END; END; DROP TABLE t; END",
+        "CREATE FUNCTION f() RETURNS int RETURN 1; DROP TABLE t",
+    ] {
+        assert!(check_routine(sql, "").is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn quoting_is_read_as_the_sql_mode_says() {
+    // With backslashes as ordinary characters the string ends at the second quote.
+    let hidden = r"CREATE PROCEDURE p() BEGIN SELECT 'a\'; END; DROP TABLE t; SELECT '1'; END";
+    assert!(check_routine(hidden, "NO_BACKSLASH_ESCAPES").is_err());
+    let hidden =
+        r#"CREATE PROCEDURE p() BEGIN SELECT 1 AS "a\"; END; DROP TABLE t; SELECT 1 AS "b"; END"#;
+    assert!(check_routine(hidden, "STRICT_TRANS_TABLES,ANSI_QUOTES").is_err());
+    check_routine(r"CREATE PROCEDURE p() SELECT 'it\'s; fine'", "").unwrap();
+    assert!(check_routine("CREATE PROCEDURE p() SELECT 'open", "").is_err());
+    assert!(check_routine("CREATE PROCEDURE p() SELECT 1", "ORACLE").is_err());
+}
+
+#[test]
+fn only_a_host_name_is_read_as_a_host() {
+    header("CREATE DEFINER=root@localhost PROCEDURE p() SELECT 1");
+    header("CREATE DEFINER = app@10.0.%.my-host PROCEDURE p() SELECT 1");
+    assert!(
+        check_routine(
+            "CREATE DEFINER=a@x;DROP/**/TABLE/**/t PROCEDURE p() SELECT 1",
+            ""
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn accepts_handlers_labels_and_characteristics() {
+    header(
+        "CREATE PROCEDURE p() COMMENT 'begin; end' SQL SECURITY INVOKER READS SQL DATA main: BEGIN \
+         DECLARE done INT DEFAULT 0; \
+         DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; END; \
+         DECLARE CONTINUE HANDLER FOR NOT FOUND, SQLSTATE '42000' BEGIN SET done = 1; END; \
+         IF done THEN BEGIN END; ELSE BEGIN SELECT 1; END; END IF; \
+         inner_block: BEGIN LEAVE inner_block; END inner_block; \
+         END main;",
+    );
+    header(
+        "CREATE FUNCTION f(a varchar(10)) RETURNS varchar(10) CHARSET utf8mb4 COLLATE utf8mb4_bin\n    NOT DETERMINISTIC NO SQL\nBEGIN RETURN a; END",
     );
 }
