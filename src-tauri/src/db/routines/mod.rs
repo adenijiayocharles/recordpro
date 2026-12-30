@@ -60,6 +60,10 @@ pub struct RoutineDetail {
     pub parameters: Vec<Parameter>,
     /// The type a function returns.
     pub returns: Option<String>,
+    /// Set by the window after a save lost the routine, so that the next one
+    /// creates it again under these settings.
+    #[serde(default)]
+    pub gone: bool,
 }
 
 /// What saving a routine will run, and what it may cost.
@@ -81,10 +85,19 @@ pub enum SaveOutcome {
         kind: RoutineKind,
         warnings: Vec<String>,
     },
-    /// The new code failed and the old code is back.
-    Restored { error: String },
-    /// Both failed, so the routine is gone. `definition` is what it was.
-    Lost { error: String, definition: String },
+    /// The new code failed and the old code is back. `warnings` are permissions
+    /// that could not be granted again.
+    Restored {
+        error: String,
+        warnings: Vec<String>,
+    },
+    /// The routine could not be put back, or could not be checked. `definition`
+    /// is what it was and `grants` the permissions it held.
+    Lost {
+        error: String,
+        definition: String,
+        grants: Vec<String>,
+    },
 }
 
 /// What running a routine gave back.

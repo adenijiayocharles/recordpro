@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use sqlx::AssertSqlSafe;
 use sqlx::{Connection, MySqlConnection, MySqlPool, PgConnection, PgPool, SqlitePool};
 
 use crate::error::{AppError, AppResult};
@@ -442,6 +443,21 @@ impl Db {
     /// connection itself stays open). Used when a query hits its time limit or
     /// the user presses Stop; dropping the client side alone would leave the
     /// statement running on the server.
+    pub async fn kill(&self, backend: i64) -> AppResult<()> {
+        let Db::MySql(p) = self else {
+            return self.cancel(backend).await;
+        };
+        // `KILL QUERY` ends only the statement a procedure is on, which then
+        // carries on; closing its connection ends the procedure.
+        let limit = p.options().get_acquire_timeout();
+        let mut conn = within(limit, MySqlConnection::connect_with(&p.connect_options())).await?;
+        sqlx::raw_sql(AssertSqlSafe(format!("KILL CONNECTION {backend}")))
+            .execute(&mut conn)
+            .await?;
+        conn.close().await?;
+        Ok(())
+    }
+
     pub async fn cancel(&self, backend: i64) -> AppResult<()> {
         // On a connection of its own: the pool may be full of the very
         // statements that are making someone press Stop.

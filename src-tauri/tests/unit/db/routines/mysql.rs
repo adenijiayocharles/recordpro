@@ -3,9 +3,11 @@ use sqlx::mysql::{MySqlConnection, MySqlPool};
 
 use super::*;
 use crate::connection::config::{ConnectionConfig, Driver};
+use crate::connection::state::{Connections, OpenConn};
 use crate::db::drivers::mysql::connect;
 use crate::db::routines::text::check_routine;
 use crate::db::routines::{ParamMode, Parameter, RoutineRun, SaveOutcome};
+use crate::db::{Db, Session};
 use crate::error::AppResult;
 
 // These need a real server (RECORDPRO_TEST_MYSQL_HOST and friends); without one they pass trivially.
@@ -147,17 +149,17 @@ fn restore_outcomes() {
     let old = || "CREATE …".to_string();
     let p = || ("p".to_string(), RoutineKind::Procedure);
     assert!(matches!(
-        outcome(p(), Ok(()), None, old(), vec!["w".into()]),
+        outcome(p(), Ok(()), None, old(), (vec!["g".into()], vec!["w".into()])),
         SaveOutcome::Saved { warnings, .. } if warnings == ["w"]
     ));
     assert!(matches!(
-        outcome(p(), Err("bad".into()), Some(Ok(())), old(), vec![]),
-        SaveOutcome::Restored { error } if error == "bad"
+        outcome(p(), Err("bad".into()), Some(Ok(())), old(), (vec![], vec![])),
+        SaveOutcome::Restored { error, .. } if error == "bad"
     ));
     for restore in [Some(Err("worse".to_string())), None] {
         assert!(matches!(
-            outcome(p(), Err("bad".into()), restore, old(), vec![]),
-            SaveOutcome::Lost { definition, .. } if definition == "CREATE …"
+            outcome(p(), Err("bad".into()), restore, old(), (vec!["w".into()], vec![])),
+            SaveOutcome::Lost { definition, grants, .. } if definition == "CREATE …" && grants == ["w"]
         ));
     }
 }
@@ -479,4 +481,168 @@ async fn live_run_reads_to_the_end() {
     assert_eq!(done.0, 1, "the rows past the limit were still read");
     run(&pool, "DROP PROCEDURE rp_long").await;
     run(&pool, "DROP TABLE rp_done").await;
+}
+
+/// A way to the server that drops the connection, without passing on the
+/// answer, right after it has carried a statement holding `cut`.
+async fn cutting_proxy(cut: &'static str) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (cfg, _) = config().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let server = tokio::net::TcpStream::connect((cfg.host.as_str(), cfg.port))
+                .await
+                .unwrap();
+            let done = done.clone();
+            tokio::spawn(async move {
+                let (mut from_client, mut to_client) = client.into_split();
+                let (mut from_server, mut to_server) = server.into_split();
+                let back = tokio::spawn(async move {
+                    let _ = tokio::io::copy(&mut from_server, &mut to_client).await;
+                });
+                let mut buffer = vec![0u8; 65536];
+                while let Ok(n) = from_client.read(&mut buffer).await {
+                    let found = buffer[..n].windows(cut.len()).any(|w| w == cut.as_bytes());
+                    if n == 0 {
+                        break;
+                    }
+                    if found && !done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        back.abort();
+                        let _ = to_server.write_all(&buffer[..n]).await;
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        break;
+                    }
+                    if to_server.write_all(&buffer[..n]).await.is_err() {
+                        break;
+                    }
+                }
+                back.abort();
+            });
+        }
+    });
+    port
+}
+
+async fn through(port: u16) -> MySqlPool {
+    let (mut cfg, password) = config().unwrap();
+    cfg.port = port;
+    connect(&cfg, password.as_deref(), None).await.unwrap()
+}
+
+#[tokio::test]
+async fn live_a_connection_lost_on_the_drop_puts_the_routine_back() {
+    let Some((pool, db)) = live().await else {
+        return;
+    };
+    let original = read(&pool, &db, "rp_read").await;
+    let sql = original.definition.clone().unwrap().replace("x;y", "z");
+    let lossy = through(cutting_proxy("DROP PROCEDURE `rp_test`.`rp_read`").await).await;
+    let saved = save_as(&lossy, &db, &sql, Some(&original)).await.unwrap();
+    assert!(matches!(saved, SaveOutcome::Restored { .. }), "{saved:?}");
+    assert_eq!(
+        read(&pool, &db, "rp_read").await.definition,
+        original.definition
+    );
+}
+
+#[tokio::test]
+async fn live_a_connection_lost_on_the_create_is_seen_to_have_worked() {
+    let Some((pool, db)) = live().await else {
+        return;
+    };
+    let original = read(&pool, &db, "rp_read").await;
+    let sql = original
+        .definition
+        .clone()
+        .unwrap()
+        .replace("x;y", "only-the-new-one");
+    // The trial copy has another name, so this is the real CREATE.
+    let lossy = through(cutting_proxy("PROCEDURE `rp_read`(").await).await;
+    let saved = save_as(&lossy, &db, &sql, Some(&original)).await.unwrap();
+    assert!(matches!(saved, SaveOutcome::Saved { .. }), "{saved:?}");
+    let now = read(&pool, &db, "rp_read").await.definition.unwrap();
+    assert!(now.contains("only-the-new-one"));
+}
+
+#[tokio::test]
+async fn live_a_connection_lost_on_the_trial_leaves_no_copy() {
+    let Some((pool, db)) = live().await else {
+        return;
+    };
+    let original = read(&pool, &db, "rp_read").await;
+    let sql = original.definition.clone().unwrap().replace("x;y", "z");
+    let lossy = through(cutting_proxy("PROCEDURE `rp_try_").await).await;
+    assert!(save_as(&lossy, &db, &sql, Some(&original)).await.is_err());
+    assert_eq!(leftovers(&pool, &db).await, 0);
+    assert_eq!(
+        read(&pool, &db, "rp_read").await.definition,
+        original.definition
+    );
+}
+
+#[tokio::test]
+async fn live_a_lost_routine_is_created_again_under_its_old_settings() {
+    let Some((pool, db)) = live().await else {
+        return;
+    };
+    let mut original = read(&pool, &db, "rp_read").await;
+    original.sql_mode = "ANSI_QUOTES".into();
+    original.collation = "utf8mb4_bin".into();
+    original.charset = "utf8mb4".into();
+    let sql = original.definition.clone().unwrap();
+    run(&pool, "DROP PROCEDURE rp_read").await;
+    // Without being told it is gone, a save refuses: someone else may have dropped it.
+    assert!(save_as(&pool, &db, &sql, Some(&original)).await.is_err());
+    original.gone = true;
+    save_as(&pool, &db, &sql, Some(&original)).await.unwrap();
+    let now = read(&pool, &db, "rp_read").await;
+    assert_eq!(now.sql_mode, "ANSI_QUOTES");
+    assert_eq!(now.collation, "utf8mb4_bin");
+    let again = save_as(&pool, &db, &sql, Some(&original))
+        .await
+        .unwrap_err();
+    assert!(again.to_string().contains("already"), "{again}");
+}
+
+#[tokio::test]
+async fn live_stopping_a_run_ends_a_procedure_that_sleeps() {
+    let Some((pool, db)) = live().await else {
+        return;
+    };
+    for sql in [
+        "DROP PROCEDURE IF EXISTS rp_slow",
+        "DROP TABLE IF EXISTS rp_slow_done",
+        "CREATE TABLE rp_slow_done (n INT)",
+        "CREATE PROCEDURE rp_slow() BEGIN DO SLEEP(3); INSERT INTO rp_slow_done VALUES (1); END",
+    ] {
+        run(&pool, sql).await;
+    }
+    let (cfg, _) = config().unwrap();
+    let conns = Connections::default();
+    conns
+        .insert("m".into(), OpenConn::new(Db::MySql(pool.clone()), cfg))
+        .await;
+    let session = conns.session("m", "run").await.unwrap();
+    let call = run_statements(&db, "rp_slow", RoutineKind::Procedure, &[], &[]).unwrap();
+    let running = tokio::spawn(async move {
+        match &mut *session.lock().await {
+            Session::MySql(c) => execute(c, &call, 10).await,
+            _ => unreachable!(),
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(conns.kill("m", "run").await.unwrap());
+    let ran = running.await.unwrap();
+    assert!(ran.error.is_some());
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    let done: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM rp_slow_done")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(done.0, 0, "the rest of the procedure did not run");
+    run(&pool, "DROP PROCEDURE rp_slow").await;
+    run(&pool, "DROP TABLE rp_slow_done").await;
 }

@@ -383,6 +383,28 @@ const STARTERS: &[&str] = &[
     "WITH",
 ];
 
+/// Whether `token`, coming after `statement` so far, is followed by a statement
+/// of its own: `IF … THEN`, `WHILE … DO` and so on. The same words used in an
+/// expression or as names are not.
+fn takes_a_statement(statement: &[Token], token: &Token) -> bool {
+    let Some(first) = statement.first() else {
+        // `ELSE`, `LOOP` and `REPEAT` that are a statement's first word.
+        return token.one_of(&["ELSE", "LOOP", "REPEAT"]);
+    };
+    // CASE expressions the statement has begun and not ended.
+    let cases = statement.iter().fold(0i32, |n, t| {
+        n + i32::from(t.is("CASE")) - i32::from(t.is("END"))
+    });
+    if token.is("THEN") {
+        first.one_of(&["IF", "ELSEIF", "WHEN"]) && cases == 0 || first.is("CASE") && cases == 1
+    } else if token.is("DO") {
+        first.one_of(&["WHILE", "FOR"]) && cases == 0
+    } else {
+        // A label's colon.
+        token.kind == Kind::Symbol(':') && statement.len() == 1
+    }
+}
+
 /// Whether `statement` is a handler declaration with all its conditions read, so
 /// that what comes next is what handles them.
 fn handles(statement: &[Token]) -> bool {
@@ -447,35 +469,39 @@ fn body(tokens: &[Token]) -> AppResult<()> {
     }
 
     let mut open = vec![Open::Block];
-    // Where the statement being read began.
+    // Just past the last `;`, and where the statement being read began, which
+    // may also be after a word such as THEN that takes a statement.
     let mut start = begin + 1;
+    let mut head = begin + 1;
     let mut i = begin + 1;
     while i < tokens.len() {
         let token = &tokens[i];
         let before = &tokens[i - 1];
         let next = tokens.get(i + 1);
         let first = i == start || semicolon(before);
+        // A handler's statement follows the last of its conditions.
+        if token.kind != Kind::Symbol(',') && handles(&tokens[head.min(i)..i]) {
+            head = i;
+        }
         if semicolon(token) {
             start = i + 1;
+            head = i + 1;
+        } else if takes_a_statement(&tokens[head.min(i)..i], token) {
+            head = i + 1;
         } else if token.is("BEGIN") {
-            // A handler's block follows what it handles.
-            let handled = handles(&tokens[start..i]);
-            let placed = first
-                || handled
-                || before.one_of(&["THEN", "ELSE", "DO", "LOOP", "REPEAT", "BEGIN"])
-                || before.kind == Kind::Symbol(':');
             let followed = next.is_some_and(|t| {
                 t.one_of(STARTERS)
                     || tokens
                         .get(i + 2)
                         .is_some_and(|t| t.kind == Kind::Symbol(':'))
             });
-            if !placed || !followed {
+            if head != i || !followed {
                 return Err(refused(
                     "BEGIN is used where no block can start. Put a name called begin in backticks",
                 ));
             }
             open.push(Open::Block);
+            head = i + 1;
         } else if token.is("CASE") {
             open.push(Open::Case);
         } else if token.is("END") {

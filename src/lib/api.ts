@@ -43,6 +43,8 @@ export interface RoutineDetail {
   collation: string;
   parameters: RoutineParameter[];
   returns: string | null;
+  /** Set after a save lost the routine, so the next one creates it under these settings. */
+  gone?: boolean;
 }
 
 export interface RoutineSavePlan {
@@ -53,8 +55,8 @@ export interface RoutineSavePlan {
 
 export type RoutineSaveOutcome =
   | { outcome: "saved"; name: string; kind: RoutineKind; warnings: string[] }
-  | { outcome: "restored"; error: string }
-  | { outcome: "lost"; error: string; definition: string };
+  | { outcome: "restored"; error: string; warnings: string[] }
+  | { outcome: "lost"; error: string; definition: string; grants: string[] };
 
 export interface RoutineRun {
   results: QueryResult[];
@@ -710,6 +712,7 @@ export const api = {
     invoke<ExportOutcome>("mongo_export", { id, request, format, encoding, to }),
   /** `console` pins one connection to that console, so BEGIN and SET last between runs. */
   cancelQuery: (id: string, console: string) => invoke<boolean>("cancel_query", { id, console }),
+  stopRoutine: (id: string, console: string) => invoke<boolean>("stop_routine", { id, console }),
   runQuery: (id: string, sql: string, console?: string, skip?: number, confirmed?: boolean) =>
     invoke<QueryRun>("run_query", { id, sql, console: console ?? null, skip: skip ?? null, confirmed: confirmed ?? false }),
   /** The database's own syntax check of each statement, without running it: one answer per statement. */

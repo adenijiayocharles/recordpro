@@ -66,7 +66,8 @@ MySQL has no atomic replace: a call made between the drop and the create fails.
   read back afterwards. Functions: `SELECT name(…)`.
 - Each result set has its own tab, with the usual row and size limits. Output values have one more.
 - A result with no rows cannot be told apart from the end of the call, so it is not shown.
-- Stop and the source's query time limit work. The run is written to History with `?` in place
+- Stop and the source's query time limit close the run's connection (`KILL CONNECTION`, because
+  `KILL QUERY` ends only the statement a procedure is on). The run is written to History with `?` in place
   of each value, since a typed value can be a password; error messages are left out then too.
 - A run is not wrapped in a transaction: what the routine does stays done.
 

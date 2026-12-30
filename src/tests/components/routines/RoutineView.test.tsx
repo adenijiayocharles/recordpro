@@ -103,7 +103,7 @@ describe("RoutineView", () => {
   });
 
   it("keeps the old code on screen to copy when it could not be put back", async () => {
-    vi.mocked(api.saveRoutine).mockResolvedValue({ outcome: "lost", error: "gone wrong", definition: "CREATE PROCEDURE p() SELECT 1" });
+    vi.mocked(api.saveRoutine).mockResolvedValue({ outcome: "lost", error: "gone wrong", definition: "CREATE PROCEDURE p() SELECT 1", grants: [] });
     view();
     await edit();
     await userEvent.click(button("Save"));
@@ -133,5 +133,42 @@ describe("RoutineView", () => {
     view({ conn: conn(true) });
     await code();
     for (const name of ["Save", "Run", "Drop"]) expect(button(name).disabled).toBe(true);
+  });
+
+  const save = async () => {
+    await userEvent.click(button("Save"));
+    await userEvent.click(await screen.findByRole("button", { name: "Save routine" }));
+  };
+  const lost = { outcome: "lost" as const, error: "boom", definition: "CREATE PROCEDURE p() SELECT 1", grants: ["GRANT EXECUTE ON PROCEDURE `shop`.`p` TO `bob`@`%`"] };
+
+  it("keeps the old code on screen until a save succeeds", async () => {
+    vi.mocked(api.saveRoutine).mockResolvedValueOnce(lost);
+    const props = view();
+    await edit();
+    await save();
+    await screen.findByRole("button", { name: "Copy the old code" });
+    expect(screen.getByRole("alert").textContent).toContain("GRANT EXECUTE");
+    expect(props.onUnsaved).toHaveBeenLastCalledWith(true);
+    vi.mocked(api.previewRoutineSave).mockRejectedValueOnce({ code: "x", message: "still broken" });
+    await userEvent.click(button("Save"));
+    await screen.findByText("still broken");
+    expect(button("Copy the old code")).toBeDefined();
+    // The next one creates it again, and says what to grant.
+    await save();
+    expect(vi.mocked(api.saveRoutine).mock.calls[1][3]).toMatchObject({ gone: true });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Copy the old code" })).toBeNull());
+    expect(await screen.findByText(/GRANT EXECUTE/)).toBeDefined();
+  });
+
+  it("takes what was saved as the new starting point, warnings or not", async () => {
+    vi.mocked(api.saveRoutine).mockResolvedValue({ outcome: "saved", name: "p", kind: "procedure", warnings: ["GRANT x: denied"] });
+    view();
+    await edit();
+    vi.mocked(api.routineDetail).mockResolvedValue({ ...detail, definition: "CREATE PROCEDURE p() SELECT 2" });
+    await save();
+    await waitFor(() => expect(api.routineDetail).toHaveBeenCalledTimes(2));
+    expect((await code()).value).toBe("CREATE PROCEDURE p() SELECT 2");
+    expect(button("Save").disabled).toBe(true);
+    expect(screen.getByRole("alert").textContent).toContain("GRANT x: denied");
   });
 });

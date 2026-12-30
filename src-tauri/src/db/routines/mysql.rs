@@ -2,7 +2,7 @@
 
 use futures_util::StreamExt;
 use sqlx::mysql::{MySqlConnection, MySqlPool};
-use sqlx::{AssertSqlSafe, Either, Row};
+use sqlx::{AssertSqlSafe, Connection, Either, Row};
 
 use super::text::{check_routine, or_replace, with_name};
 use super::{
@@ -127,6 +127,7 @@ pub async fn detail(
         collation: text(&show, 4)?.unwrap_or_default(),
         parameters,
         returns,
+        gone: false,
     })
 }
 
@@ -140,13 +141,22 @@ fn qualified(schema: &str, name: &str) -> String {
     format!("{}.{}", quote_ident(schema), quote_ident(name))
 }
 
+/// Why a statement failed, and whether the server said so or the answer was lost.
+struct Failed {
+    why: String,
+    answered: bool,
+}
+
 /// One statement, sent as written.
-async fn send(conn: &mut MySqlConnection, sql: &str) -> Result<(), String> {
+async fn send(conn: &mut MySqlConnection, sql: &str) -> Result<(), Failed> {
     sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
         .execute(conn)
         .await
         .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|e| Failed {
+            answered: matches!(e, sqlx::Error::Database(_)),
+            why: e.to_string(),
+        })
 }
 
 async fn single(conn: &mut MySqlConnection, sql: &'static str) -> AppResult<String> {
@@ -220,10 +230,12 @@ async fn prepare(
     original: Option<&RoutineDetail>,
 ) -> AppResult<Prepared> {
     let current = match original {
-        Some(o) => Some(detail(pool, schema, &o.name, o.kind).await?),
-        None => None,
+        Some(o) if !o.gone => Some(detail(pool, schema, &o.name, o.kind).await?),
+        _ => None,
     };
-    let sql_mode = match &current {
+    // What the routine was, or is, written under.
+    let settings = current.as_ref().or(original);
+    let sql_mode = match settings {
         Some(c) => c.sql_mode.clone(),
         None => single(conn, "SELECT @@sql_mode").await?,
     };
@@ -245,7 +257,7 @@ async fn prepare(
             }
             if current.definition != original.definition {
                 return Err(invalid(
-                    "The routine was changed on the server after you opened it. Open it again",
+                    "The routine was changed on the server after you opened it. Close this tab and open it again",
                 ));
             }
             current.name.clone()
@@ -324,7 +336,8 @@ async fn settle(
         ));
         let charset = plain(&c.charset)?;
         // The text goes out as UTF-8, which another character set would misread.
-        if !charset.starts_with("utf8") && !sql.is_ascii() {
+        let old = c.definition.as_deref().unwrap_or_default();
+        if !charset.starts_with("utf8") && !(sql.is_ascii() && old.is_ascii()) {
             return Err(invalid(format!(
                 "This routine was written in {charset}, so it can only be saved while it holds plain ASCII"
             )));
@@ -335,7 +348,7 @@ async fn settle(
         ));
     }
     for statement in script {
-        send(conn, &statement).await.map_err(invalid)?;
+        send(conn, &statement).await.map_err(|e| invalid(e.why))?;
     }
     Ok(())
 }
@@ -344,6 +357,7 @@ async fn settle(
 /// or a missing permission shows before the real one is touched.
 async fn trial(
     conn: &mut MySqlConnection,
+    pool: &MySqlPool,
     schema: &str,
     sql: &str,
     prepared: &Prepared,
@@ -352,15 +366,35 @@ async fn trial(
         "rp_try_{}",
         &uuid::Uuid::new_v4().simple().to_string()[..16]
     );
-    send(conn, &with_name(sql, &prepared.header, &name))
-        .await
-        .map_err(invalid)?;
     let drop = format!("DROP {} {}", prepared.kind.sql(), qualified(schema, &name));
-    send(conn, &drop).await.map_err(|e| {
-        invalid(format!(
-            "Nothing was changed, but the test copy {name} could not be removed: {e}"
-        ))
-    })
+    let failed = match send(conn, &with_name(sql, &prepared.header, &name)).await {
+        // The server refused the new code.
+        Err(e) if e.answered => return Err(invalid(e.why)),
+        Err(e) => e,
+        Ok(()) => match send(conn, &drop).await {
+            Ok(()) => return Ok(()),
+            Err(e) => e,
+        },
+    };
+    // The copy may be there. A new connection removes it if it is.
+    let own = match failed.answered {
+        true => None,
+        false => fresh(pool, schema, sql, prepared.current.as_ref()).await,
+    };
+    if let Some(mut own) = own {
+        let gone = format!(
+            "DROP {} IF EXISTS {}",
+            prepared.kind.sql(),
+            qualified(schema, &name)
+        );
+        if send(&mut own, &gone).await.is_ok() {
+            return Err(invalid(format!("Nothing was changed: {}", failed.why)));
+        }
+    }
+    Err(invalid(format!(
+        "Nothing was changed, but the test copy {name} could not be removed: {}",
+        failed.why
+    )))
 }
 
 pub(super) fn outcome(
@@ -368,7 +402,7 @@ pub(super) fn outcome(
     create: Result<(), String>,
     restore: Option<Result<(), String>>,
     definition: String,
-    warnings: Vec<String>,
+    (grants, warnings): (Vec<String>, Vec<String>),
 ) -> SaveOutcome {
     match (create, restore) {
         (Ok(()), _) => SaveOutcome::Saved {
@@ -376,9 +410,105 @@ pub(super) fn outcome(
             kind: saved.1,
             warnings,
         },
-        (Err(error), Some(Ok(()))) => SaveOutcome::Restored { error },
-        (Err(error), _) => SaveOutcome::Lost { error, definition },
+        (Err(error), Some(Ok(()))) => SaveOutcome::Restored { error, warnings },
+        (Err(error), _) => SaveOutcome::Lost {
+            error,
+            definition,
+            grants,
+        },
     }
+}
+
+/// A new connection set up for this save, for when the old one may be gone.
+async fn fresh(
+    pool: &MySqlPool,
+    schema: &str,
+    sql: &str,
+    settings: Option<&RoutineDetail>,
+) -> Option<MySqlConnection> {
+    // The pool may still hold connections that the same trouble has broken.
+    for _ in 0..3 {
+        let Ok(conn) = pool.acquire().await else {
+            continue;
+        };
+        let mut conn = conn.detach();
+        if conn.ping().await.is_ok() && settle(&mut conn, schema, sql, settings).await.is_ok() {
+            return Some(conn);
+        }
+    }
+    None
+}
+
+/// Puts the new code in place of a routine that exists. After any failure the
+/// server is asked what it has now, because a lost answer says nothing about
+/// whether the statement ran.
+async fn replace(
+    conn: &mut MySqlConnection,
+    pool: &MySqlPool,
+    schema: &str,
+    sql: &str,
+    prepared: &Prepared,
+    current: &RoutineDetail,
+) -> AppResult<SaveOutcome> {
+    let definition = current.definition.clone().unwrap_or_default();
+    let statements = prepared.statements(schema, sql);
+    // Where the old one has to be dropped first, and was.
+    let failed = match statements.as_slice() {
+        [drop, create] => match send(conn, drop).await {
+            Ok(()) => send(conn, create).await.err(),
+            // The server refused, so nothing has changed.
+            Err(e) if e.answered => return Err(invalid(e.why)),
+            Err(e) => Some(e),
+        },
+        _ => send(conn, &statements[0]).await.err(),
+    };
+    let saved = (prepared.name.clone(), prepared.kind);
+    let mut own = None;
+    let (create, restore) = match failed {
+        None => (Ok(()), None),
+        Some(failed) => {
+            own = fresh(pool, schema, sql, Some(current)).await;
+            // Outer: whether the server could be asked. Inner: what it has.
+            let there = match &own {
+                Some(_) => Some(
+                    detail(pool, schema, &prepared.name, prepared.kind)
+                        .await
+                        .ok(),
+                ),
+                None => None,
+            };
+            match there {
+                // Still, or again, the old one.
+                Some(Some(now)) if now.definition == current.definition => {
+                    (Err(failed.why), Some(Ok(())))
+                }
+                // Something else is there: the new one, if only the answer was lost.
+                Some(Some(_)) if !failed.answered => (Ok(()), None),
+                Some(Some(_)) => (
+                    Err(failed.why),
+                    Some(Err("another routine took its place".into())),
+                ),
+                _ => {
+                    let restore = match &mut own {
+                        Some(own) => send(own, &definition).await.map_err(|e| e.why),
+                        None => Err("the server could not be reached".into()),
+                    };
+                    (Err(failed.why), Some(restore))
+                }
+            }
+        }
+    };
+    let mut warnings = Vec::new();
+    if create.is_ok() || matches!(restore, Some(Ok(()))) {
+        let conn = own.as_mut().unwrap_or(conn);
+        for grant in &prepared.grants {
+            if let Err(e) = send(conn, grant).await {
+                warnings.push(format!("{grant}: {}", e.why));
+            }
+        }
+    }
+    let grants = (prepared.grants.clone(), warnings);
+    Ok(outcome(saved, create, restore, definition, grants))
 }
 
 /// What saving would do, without doing it.
@@ -414,43 +544,18 @@ pub async fn save(
             "This user cannot see the permissions granted on the routine, so saving may remove them. Accept that to save",
         ));
     }
-    settle(conn, schema, sql, prepared.current.as_ref()).await?;
-    let statements = prepared.statements(schema, sql);
+    let settings = prepared.current.as_ref().or(original);
+    settle(conn, schema, sql, settings).await?;
     let Some(current) = &prepared.current else {
-        send(conn, sql).await.map_err(invalid)?;
+        send(conn, sql).await.map_err(|e| invalid(e.why))?;
         return Ok(SaveOutcome::Saved {
             name: prepared.name,
             kind: prepared.kind,
             warnings: Vec::new(),
         });
     };
-    let definition = current.definition.clone().unwrap_or_default();
-    trial(conn, schema, sql, &prepared).await?;
-    let (create, restore) = match statements.as_slice() {
-        [drop, create] => {
-            // Failing here changes nothing.
-            send(conn, drop).await.map_err(invalid)?;
-            match send(conn, create).await {
-                Ok(()) => (Ok(()), None),
-                Err(e) => (Err(e), Some(send(conn, &definition).await)),
-            }
-        }
-        // `OR REPLACE` leaves the old one in place when it fails.
-        replace => match send(conn, &replace[0]).await {
-            Ok(()) => (Ok(()), None),
-            Err(e) => (Err(e), Some(Ok(()))),
-        },
-    };
-    let mut warnings = Vec::new();
-    if create.is_ok() || matches!(restore, Some(Ok(()))) {
-        for grant in &prepared.grants {
-            if let Err(e) = send(conn, grant).await {
-                warnings.push(format!("{grant}: {e}"));
-            }
-        }
-    }
-    let saved = (prepared.name, prepared.kind);
-    Ok(outcome(saved, create, restore, definition, warnings))
+    trial(conn, pool, schema, sql, &prepared).await?;
+    replace(conn, pool, schema, sql, &prepared, current).await
 }
 
 pub async fn drop_routine(
@@ -465,9 +570,9 @@ pub async fn drop_routine(
     let mut conn = pool.acquire().await?.detach();
     send(&mut conn, "SET SESSION lock_wait_timeout = 10")
         .await
-        .map_err(invalid)?;
+        .map_err(|e| invalid(e.why))?;
     let sql = format!("DROP {} {}", kind.sql(), qualified(schema, &name));
-    send(&mut conn, &sql).await.map_err(invalid)
+    send(&mut conn, &sql).await.map_err(|e| invalid(e.why))
 }
 
 // ---- running ----

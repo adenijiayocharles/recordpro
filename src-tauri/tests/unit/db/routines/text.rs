@@ -166,3 +166,28 @@ fn only_a_real_handler_declaration_opens_a_block_after_it() {
          DECLARE UNDO HANDLER FOR NOT FOUND BEGIN SELECT 1; END; END",
     );
 }
+
+#[test]
+fn a_block_opens_only_after_a_statement_that_takes_one() {
+    for sql in [
+        "CREATE PROCEDURE p() BEGIN DO begin start; END; DROP TABLE t; END",
+        "CREATE PROCEDURE p() BEGIN DO begin truncate; END; DROP TABLE t; END",
+        "CREATE PROCEDURE p() BEGIN SELECT CASE WHEN 1 THEN begin start END; END; DROP TABLE t; END",
+        "CREATE PROCEDURE p() BEGIN IF CASE WHEN 1 THEN begin start END THEN SELECT 1; END IF; END; DROP TABLE t; END",
+        "CREATE PROCEDURE p() BEGIN SELECT CASE WHEN 1 THEN 2 ELSE begin start END; END; DROP TABLE t; END",
+        "CREATE PROCEDURE p() BEGIN SELECT loop begin start; END; DROP TABLE t; END",
+    ] {
+        assert!(check_routine(sql, "").is_err(), "{sql}");
+    }
+    header(
+        "CREATE PROCEDURE p(x INT) BEGIN \
+         IF x THEN BEGIN SELECT 1; END; ELSEIF x > 1 THEN BEGIN END; ELSE BEGIN END; END IF; \
+         CASE x WHEN 1 THEN BEGIN END; WHEN 2 THEN IF x THEN BEGIN END; END IF; ELSE BEGIN END; END CASE; \
+         WHILE x > 0 DO BEGIN SET x = x - 1; END; END WHILE; \
+         a: LOOP BEGIN LEAVE a; END; END LOOP; \
+         REPEAT BEGIN END; UNTIL 1 END REPEAT; \
+         BEGIN WHILE 0 DO BEGIN BEGIN END; END; END WHILE; END; \
+         DECLARE CONTINUE HANDLER FOR SQLEXCEPTION IF x THEN BEGIN END; END IF; \
+         END",
+    );
+}

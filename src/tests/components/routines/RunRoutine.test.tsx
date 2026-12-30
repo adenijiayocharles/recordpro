@@ -77,7 +77,7 @@ describe("Running a routine", () => {
   it("can be stopped while it runs", async () => {
     vi.mocked(api.routineDetail).mockResolvedValue(detail([]));
     vi.mocked(api.runRoutine).mockReturnValue(new Promise(() => undefined));
-    const stop = vi.spyOn(api, "cancelQuery").mockResolvedValue(true);
+    const stop = vi.spyOn(api, "stopRoutine").mockResolvedValue(true);
     view();
     await ready();
     await userEvent.click(button("Run"));
@@ -98,6 +98,22 @@ describe("Running a routine", () => {
     await waitFor(() => expect(api.routineDetail).toHaveBeenCalledTimes(2));
     await ready();
     expect(api.runRoutine).toHaveBeenCalledTimes(1);
+  });
+
+  it("says how to stop it for as long as it runs", async () => {
+    vi.mocked(api.routineDetail).mockResolvedValue(detail([]));
+    let finish: (r: RoutineRun) => void = () => undefined;
+    vi.mocked(api.runRoutine).mockReturnValue(new Promise((r) => (finish = r)));
+    const stop = vi.spyOn(api, "stopRoutine").mockResolvedValue(true);
+    const onRunning = vi.fn();
+    render(<RoutineView conn={conn} schema="shop" routineKind="procedure" name="p" active onUnsaved={vi.fn()} onSaved={vi.fn()} onDrop={vi.fn()} onRefresh={vi.fn()} onRunning={onRunning} />);
+    await ready();
+    await userEvent.click(button("Run"));
+    await waitFor(() => expect(onRunning).toHaveBeenLastCalledWith(expect.any(Function)));
+    await onRunning.mock.lastCall![0]();
+    expect(stop).toHaveBeenCalledWith("c", vi.mocked(api.runRoutine).mock.calls[0][5]);
+    finish(ran());
+    await waitFor(() => expect(onRunning).toHaveBeenLastCalledWith(null));
   });
 
   it("opens the form when the tab was opened to run", async () => {

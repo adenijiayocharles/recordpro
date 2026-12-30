@@ -9,6 +9,8 @@ import type { RoutineKind } from "@/lib/api";
 export interface PendingClose {
   txn: boolean;
   edits: boolean;
+  /** A routine is running, and closing stops it. */
+  running: boolean;
   run: () => void;
   cancel?: () => void;
 }
@@ -27,6 +29,8 @@ export function useTabs(onActiveChanged: () => void) {
   const openTxns = useRef(new Set<string>());
   /** Table tabs with edits or structure changes that have not been applied. */
   const unsaved = useRef(new Set<string>());
+  /** Routine tabs with a run that has not ended, and how to stop it. */
+  const running = useRef(new Map<string, () => Promise<unknown>>());
   const [pendingClose, setPendingClose] = useState<PendingClose | null>(null);
   const consoles = useRef(0);
   const compares = useRef(0);
@@ -126,10 +130,20 @@ export function useTabs(onActiveChanged: () => void) {
 
   const openHistory = () => openTab(HISTORY_TAB);
 
+  const stopRuns = (keys: Iterable<string>) => {
+    const stops = [...keys].flatMap((k) => {
+      const stop = running.current.get(k);
+      running.current.delete(k);
+      return stop ? [stop().catch(() => undefined)] : [];
+    });
+    return Promise.all(stops);
+  };
+
   const closeNow = (keys: string[], keep?: string) => {
     const gone = new Set(keys);
     if (gone.size === 0) return;
     const { tabs, activeKey } = latest.current;
+    void stopRuns(gone);
     gone.forEach((k) => (openTxns.current.delete(k), unsaved.current.delete(k)));
     for (const t of tabs) {
       // Closing a console closes its pinned connection, rolling back anything left open.
@@ -147,7 +161,10 @@ export function useTabs(onActiveChanged: () => void) {
   const guard = (keys: string[], run: () => void, cancel?: () => void) => {
     const txn = keys.some((k) => openTxns.current.has(k));
     const edits = keys.some((k) => unsaved.current.has(k));
-    if (txn || edits) setPendingClose({ txn, edits, run, cancel });
+    const busy = keys.filter((k) => running.current.has(k));
+    // Stopped before anything else, while the connection is still there to do it.
+    const go = busy.length ? () => void stopRuns(busy).then(run) : run;
+    if (txn || edits || busy.length) setPendingClose({ txn, edits, running: busy.length > 0, run: go, cancel });
     else run();
   };
 
@@ -162,7 +179,7 @@ export function useTabs(onActiveChanged: () => void) {
     });
 
   /** Whether closing everything would lose something. */
-  const hasUnsaved = () => openTxns.current.size > 0 || unsaved.current.size > 0;
+  const hasUnsaved = () => openTxns.current.size > 0 || unsaved.current.size > 0 || running.current.size > 0;
   const guardAll = (run: () => void, cancel?: () => void) => guard(latest.current.tabs.map((t) => t.key), run, cancel);
 
   const confirmClose = () => {
@@ -185,6 +202,12 @@ export function useTabs(onActiveChanged: () => void) {
   const setUnsaved = (key: string, dirty: boolean) => {
     if (dirty) unsaved.current.add(key);
     else unsaved.current.delete(key);
+  };
+
+  /** A routine tab reports how to stop its run, and null once it has ended. */
+  const setRunning = (key: string, stop: (() => Promise<unknown>) | null) => {
+    if (stop) running.current.set(key, stop);
+    else running.current.delete(key);
   };
 
   /** A data source went away: drop its tabs. */
@@ -253,6 +276,7 @@ export function useTabs(onActiveChanged: () => void) {
     guardAll,
     setTxn,
     setUnsaved,
+    setRunning,
     dropConnTabs,
   };
 }

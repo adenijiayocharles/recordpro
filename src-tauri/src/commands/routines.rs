@@ -134,10 +134,8 @@ pub async fn run_routine(
         }
     };
     let ran = tokio::time::timeout(limit, work).await;
-    if ran.is_err() {
-        // Dropping our side does not stop it on the server.
-        let _ = state.conns.cancel(&id, &console).await;
-    }
+    // Dropping our side does not stop it on the server.
+    let stopped = ran.is_err() && state.conns.kill(&id, &console).await.unwrap_or(false);
     state.conns.end_session(&id, &console).await;
     let ran = match ran {
         Ok(ran) => ran?,
@@ -145,10 +143,17 @@ pub async fn run_routine(
             results: Vec::new(),
             output: None,
             more_results: false,
-            error: Some(QueryError::plain(format!(
-                "The routine was stopped after the {} s time limit",
-                limit.as_secs()
-            ))),
+            error: Some(QueryError::plain(if stopped {
+                format!(
+                    "The routine was stopped after the {} s time limit",
+                    limit.as_secs()
+                )
+            } else {
+                format!(
+                    "The {} s time limit passed, but the routine could not be stopped and may still be running",
+                    limit.as_secs()
+                )
+            })),
         },
     };
     if conn.config.advanced.record_history {
@@ -177,4 +182,14 @@ pub async fn run_routine(
             .await;
     }
     Ok(ran)
+}
+
+/// Stops the run that `console` names.
+#[tauri::command]
+pub async fn stop_routine(
+    id: String,
+    console: String,
+    state: State<'_, AppState>,
+) -> AppResult<bool> {
+    state.conns.kill(&id, &console).await
 }

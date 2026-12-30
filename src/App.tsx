@@ -96,6 +96,7 @@ export default function App() {
     guardAll,
     setTxn,
     setUnsaved,
+    setRunning,
     dropConnTabs,
   } = useTabs(() => setStatus({}));
   useShortcuts({ search: () => show("search", true), settings: () => show("settings", {}), history: openHistory });
@@ -298,14 +299,15 @@ export default function App() {
 
   const closeEl = pendingClose && (
     <ConfirmDialog
-      title={pendingClose.edits ? "Discard unsaved changes?" : "Close with an open transaction?"}
+      title={pendingClose.edits ? "Discard unsaved changes?" : pendingClose.txn ? "Close with an open transaction?" : "Close with a routine running?"}
       message={[
         pendingClose.txn && "A console has changes that are not committed. Closing it rolls them back.",
-        pendingClose.edits && "A table tab has edits or structure changes that have not been applied. They will be lost.",
+        pendingClose.edits && "A tab has edits or changes that have not been applied. They will be lost.",
+        pendingClose.running && "A routine is still running. Closing stops it.",
       ]
         .filter(Boolean)
         .join(" ")}
-      confirmLabel={pendingClose.txn ? (pendingClose.edits ? "Roll back and discard" : "Roll back and close") : "Discard changes"}
+      confirmLabel={pendingClose.txn ? (pendingClose.edits ? "Roll back and discard" : "Roll back and close") : pendingClose.edits ? "Discard changes" : "Stop and close"}
       onCancel={cancelClose}
       onConfirm={confirmClose}
     />
@@ -608,6 +610,7 @@ export default function App() {
             onRefresh={(c) => void refresh(c)}
             onTxn={setTxn}
             onUnsaved={setUnsaved}
+            onRunning={setRunning}
             saved={saved}
             registerRun={registerRun}
             onRoutineSaved={routineSaved}

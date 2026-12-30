@@ -47,6 +47,7 @@ interface Props {
   onTxn: (key: string, open: boolean) => void;
   /** A table tab reports whether it has unapplied work. */
   onUnsaved: (key: string, dirty: boolean) => void;
+  onRunning: (key: string, stop: (() => Promise<unknown>) | null) => void;
   /** Saved data sources, for history entries. */
   saved: ConnectionConfig[];
   registerRun: (fn: (() => void) | null) => void;
@@ -55,7 +56,7 @@ interface Props {
 }
 
 /** Every open tab's page, shown or hidden. */
-export function TabPages({ tabs, activeKey, conns, sqlConns, importTick, onStatus, onTableView, onColumnRequestDone, onOpenTable, onOpenConsole, onOpenHistory, onOpenFromHistory, onRefresh, onTxn, onUnsaved, saved, registerRun, onRoutineSaved, onDropRoutine }: Props) {
+export function TabPages({ tabs, activeKey, conns, sqlConns, importTick, onStatus, onTableView, onColumnRequestDone, onOpenTable, onOpenConsole, onOpenHistory, onOpenFromHistory, onRefresh, onTxn, onUnsaved, onRunning, saved, registerRun, onRoutineSaved, onDropRoutine }: Props) {
   return (
     <>
       {tabs.map((t) => {
@@ -101,6 +102,7 @@ export function TabPages({ tabs, activeKey, conns, sqlConns, importTick, onStatu
                 name={t.name}
                 active={active}
                 run={t.run}
+                onRunning={(stop) => onRunning(t.key, stop)}
                 onUnsaved={(dirty) => onUnsaved(t.key, dirty)}
                 onSaved={(kind, name) => onRoutineSaved(t.key, kind, name)}
                 onDrop={(kind, name) => onDropRoutine(conn, t.schema, kind, name)}
