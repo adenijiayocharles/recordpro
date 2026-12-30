@@ -6,6 +6,8 @@ import type { Conn, TableViewMode } from "@/lib/types";
 export const PAGE_SIZE = 500;
 /** Milliseconds. */
 const SLOW_AFTER = 500;
+/** Sent as the count the caller already has, so a page never waits for one to be made. */
+const NOT_COUNTING = 0;
 
 interface Args {
   conn: Conn;
@@ -41,7 +43,11 @@ export function useTablePage({ conn, schema, table, view, externalReload, onFilt
   }, [sort]);
   const [loading, setLoading] = useState(true);
   const [reloads, setReloads] = useState(0);
-  const counted = useRef<{ key: string; total: number } | null>(null);
+  // Counting every row is the slow part on a big table, so it is asked for apart from the rows.
+  // It is made once, then kept while paging and sorting; Reload and every write count again.
+  const [counted, setCounted] = useState<{ key: string; total: number | null } | null>(null);
+  const countKey = `${conn.id}|${schema}|${table.name}|${reloads}|${filter}`;
+  const countedKey = useRef<string | null>(null);
   // The load that is running, so that it can be stopped.
   const running = useRef<string | null>(null);
   // Set once a load has taken long enough to be worth offering Stop.
@@ -62,28 +68,51 @@ export function useTablePage({ conn, schema, table, view, externalReload, onFilt
   }, [externalReload]);
 
   useEffect(() => {
+    if (view !== "data" || countedKey.current === countKey) return;
+    let current = true;
+    const job = crypto.randomUUID();
+    let finished = false;
+    api
+      .tableCount(conn.id, schema, table.name, filter, job)
+      .then((total) => {
+        if (!current) return;
+        countedKey.current = countKey;
+        setCounted({ key: countKey, total });
+      })
+      // The rows are still worth showing; the total is just left out. A bad filter is reported by the page.
+      .catch(() => current && setCounted({ key: countKey, total: null }))
+      .finally(() => (finished = true));
+    return () => {
+      current = false;
+      if (!finished) api.cancelPage(job).catch(() => {});
+    };
+  }, [conn.id, schema, table.name, filter, view, countKey]);
+
+  useEffect(() => {
     if (view !== "data") return;
     let current = true;
     setLoading(true);
-    // Counting every row is the slow part on a big table. Turning a page or changing the sort
-    // reuses the count; Reload and every write change `reloads`, which counts again.
-    const countKey = `${conn.id}|${schema}|${table.name}|${reloads}|${filter}`;
-    const known = counted.current?.key === countKey ? counted.current.total : undefined;
     const job = crypto.randomUUID();
     running.current = job;
     api
-      .tablePage(conn.id, schema, table.name, sort, offset, PAGE_SIZE, known, filter, job)
+      .tablePage(conn.id, schema, table.name, sort, offset, PAGE_SIZE, NOT_COUNTING, filter, job)
       .then((p) => {
         if (!current) return;
-        counted.current = { key: countKey, total: p.total };
         setPage(p);
         setError(null);
         setFilterError(null);
-        // Rows can disappear between visits; land on the last page that exists. If the count was
-        // reused it may be out of date, so count again instead.
-        if (p.rows.length === 0 && p.total > 0 && pageIndex > 0) {
-          if (known !== undefined) setReloads((n) => n + 1);
-          else setPageIndex(Math.max(0, Math.ceil(p.total / PAGE_SIZE) - 1));
+        // Rows can disappear between visits; count afresh and land on the last page there is.
+        if (p.rows.length === 0 && pageIndex > 0) {
+          const countJob = crypto.randomUUID();
+          api
+            .tableCount(conn.id, schema, table.name, filter, countJob)
+            .then((total) => {
+              if (!current) return;
+              countedKey.current = countKey;
+              setCounted({ key: countKey, total });
+              setPageIndex(Math.max(0, Math.ceil(total / PAGE_SIZE) - 1));
+            })
+            .catch((e) => current && setError(errorMessage(e)));
         }
       })
       // A mistake in the condition is shown beside it, and the rows already on screen stay.
@@ -100,7 +129,7 @@ export function useTablePage({ conn, schema, table, view, externalReload, onFilt
         api.cancelPage(job).catch(() => {});
       }
     };
-  }, [conn.id, schema, table.name, sort, offset, reloads, pageIndex, view, filter]);
+  }, [conn.id, schema, table.name, sort, offset, reloads, pageIndex, view, filter, countKey]);
 
   const applyOrder = (text: string): boolean => {
     const r = parseOrderBy(text, table.columns.map((c) => c.name));
@@ -128,11 +157,13 @@ export function useTablePage({ conn, schema, table, view, externalReload, onFilt
     else setFilter(f);
   };
 
-  const total = page?.total ?? 0;
+  /** Null until the count arrives, and for good if it fails. */
+  const total = counted?.key === countKey ? counted.total : null;
   const shown = page?.rows.length ?? 0;
   const from = shown === 0 ? 0 : offset + 1;
   const to = offset + shown;
-  const lastPage = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1);
+  // Until the count is in, a full page is taken to have another after it.
+  const lastPage = total === null ? pageIndex + (shown === PAGE_SIZE ? 1 : 0) : Math.max(0, Math.ceil(total / PAGE_SIZE) - 1);
 
   // Click cycles a column: ascending, then descending, then back to table order.
   const cycleSort = useCallback((column: string) => {
@@ -167,10 +198,11 @@ export function useTablePage({ conn, schema, table, view, externalReload, onFilt
     reload: () => setReloads((n) => n + 1),
     slow: slow && loading,
     stop: () => {
-      if (running.current) api.cancelPage(running.current).catch(() => {});
+      if (running.current) api.cancelPage(running.current).catch((e) => setError(`Could not stop it: ${errorMessage(e)}`));
     },
     offset,
     total,
+    counting: counted?.key !== countKey,
     shown,
     from,
     to,

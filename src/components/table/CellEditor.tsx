@@ -3,7 +3,7 @@ import { fromPickerValue, pickerKind, toPickerValue } from "@/lib/grid/datePick"
 import { DatePicker } from "@/components/table/DatePicker";
 
 /** One cell's text box. Enter or leaving it keeps the value, Escape drops it. */
-export function CellEditor({ initial, dataType, typed, onCommit, onCancel }: { initial: string; dataType: string; typed?: string; onCommit: (text: string | null) => void; onCancel: () => void }) {
+export function CellEditor({ initial, dataType, typed, onCommit, onCancel }: { initial: string; dataType: string; typed?: string; onCommit: (text: string) => void; onCancel: () => void }) {
   // Started by typing: the typed character replaces the old value, and typing carries on after it.
   const [text, setText] = useState(typed ?? initial);
   const done = useRef(false);
@@ -12,7 +12,7 @@ export function CellEditor({ initial, dataType, typed, onCommit, onCancel }: { i
   // Date and time columns open a calendar; the text box stays, so odd values can still be typed.
   const kind = pickerKind(dataType);
   const [open, setOpen] = useState(kind !== null);
-  const finish = (value: string | null) => {
+  const finish = (value: string) => {
     if (done.current) return;
     done.current = true;
     onCommit(value);
@@ -41,9 +41,6 @@ export function CellEditor({ initial, dataType, typed, onCommit, onCancel }: { i
           if (e.key === "ArrowDown" && kind) setOpen(true);
         }}
       />
-      <button type="button" className="cell-null" title="Set to NULL" onMouseDown={(e) => (e.preventDefault(), finish(null))}>
-        NULL
-      </button>
       {kind && open && (
         <DatePicker
           ref={pickerRef}

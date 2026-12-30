@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use crate::db::change::{self, ApplyReport, Change, Planned};
-use crate::db::detail::{DdlOptions, ForeignKey, Plan, TableDetail};
+use crate::db::detail::{DdlOptions, ForeignKey, Plan, ServerGroup, TableDetail};
 use crate::db::drivers::mongo::{
     AggregateResult, ExportRequest, FindRequest, FindResult, IndexInfo, IndexRequest, Mongo,
 };
@@ -20,7 +20,7 @@ use tauri::State;
 
 use crate::connection::config::{ConnectionConfig, Driver, SecretStatus, Secrets};
 use crate::connection::state::{self, AppState, OpenConn};
-use crate::db::{Db, Page, QueryError, QueryRun, Schema, Sort, sample};
+use crate::db::{Db, Page, QueryError, QueryRun, Schema, SchemaInfo, Sort, sample};
 use crate::error::{AppError, AppResult};
 use crate::storage::history::HistoryEntry;
 use crate::{connection::tunnel, storage::secrets};
@@ -49,3 +49,7 @@ pub(crate) async fn blocking<T: Send + 'static>(
 #[cfg(test)]
 #[path = "../../tests/unit/commands/commands.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/commands/layer.rs"]
+mod layer_tests;

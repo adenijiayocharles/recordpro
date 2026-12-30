@@ -13,8 +13,7 @@ pub struct Found {
 }
 
 fn home() -> AppResult<std::path::PathBuf> {
-    std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
+    crate::platform::home_dir()
         .ok_or_else(|| AppError::Invalid("The home folder is unknown".into()))
 }
 

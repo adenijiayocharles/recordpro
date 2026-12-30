@@ -3,6 +3,7 @@ import { CellEditor } from "@/components/table/CellEditor";
 import { JsonPanel } from "@/components/table/JsonPanel";
 import { CellModal } from "@/components/dialogs/CellModal";
 import { ContextMenu, type MenuItem } from "@/components/common/ContextMenu";
+import { asksForMenu, openMenuOn } from "@/lib/hooks/useKeyboardMenu";
 import { buildCellMenu, cellsText, planNewRows, planPaste, targetCells } from "@/components/table/cellMenu";
 import { useFlash } from "@/lib/hooks/useFlash";
 import { cellColor, cellText } from "@/lib/grid/cellDisplay";
@@ -13,6 +14,7 @@ import { Icon, PATHS } from "@/components/common/Icon";
 import { useSettings } from "@/lib/app/settings";
 import { KINDS, MIN_COLUMN_WIDTH, columnWidth, kindOf, type Kind } from "@/lib/grid/columnKind";
 import type { Cell, ColumnInfo, Driver, Sort, ColumnDetail } from "@/lib/api";
+import { isWindows } from "@/lib/app/platform";
 
 const ROW_HEIGHTS = { compact: 24, normal: 29, tall: 36 } as const;
 const NUM_WIDTH = 64;
@@ -276,6 +278,13 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
     if (e.target !== e.currentTarget || tableRows.length === 0 || headers.length === 0) return;
     const last = { row: tableRows.length - 1, col: headers.length - 1 };
     const at = active ?? { row: 0, col: 0 };
+    if (asksForMenu(e)) {
+      // The focus is on the grid, so the menu is asked of the active cell.
+      e.preventDefault();
+      const cell = document.getElementById(cellId(at.row, at.col));
+      if (cell) openMenuOn(cell);
+      return;
+    }
     let next: { row: number; col: number };
     switch (e.key) {
       case "ArrowDown": next = { ...at, row: Math.min(last.row, at.row + 1) }; break;
@@ -537,7 +546,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                   const width = widthOf(cell.column.id, cell.column.getSize());
                   if (isEditing) {
                     return (
-                      <div key={cell.id} role="gridcell" className="cell editing" style={{ width }}>
+                      <div key={cell.id} role="gridcell" className={"cell editing" + (k.right ? " right" : "")} style={{ width }}>
                         <CellEditor
                           initial={value === null || value === undefined ? "" : plainText(value)}
                           dataType={m.info.data_type}
@@ -607,7 +616,7 @@ export function DataGrid({ columns, rows, offset, sort = null, onSort, selectedC
                       }}
                       onDoubleClick={st.doubleClickEdit && edit && state !== "deleted" ? () => startEdit(v.index, colIndex) : undefined}
                       onContextMenu={(e) => openMenu(e, v.index, colIndex)}
-                      title={value === null ? "NULL" : value === undefined ? "Uses the column's default" : plainText(value) + (follow?.has(cell.column.id) ? "\n⌘-click to open the referenced row" : "")}
+                      title={value === null ? "NULL" : value === undefined ? "Uses the column's default" : plainText(value) + (follow?.has(cell.column.id) ? `\n${isWindows() ? "Ctrl" : "⌘"}-click to open the referenced row` : "")}
                     >
                       {follow?.has(cell.column.id) && value !== null && value !== undefined && (
                         <button

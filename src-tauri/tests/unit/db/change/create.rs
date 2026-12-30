@@ -546,3 +546,26 @@ async fn live_mysql_creates_a_database_with_the_chosen_encoding() {
     assert_eq!(made, ("latin1".into(), "latin1_bin".into()));
     sqlx::raw_sql(drop).execute(&pool).await.unwrap();
 }
+
+#[test]
+fn a_mysql_system_database_is_never_changed() {
+    let listed = ["mysql".to_string(), "shop".to_string()];
+    for name in [
+        "mysql",
+        "sys",
+        "information_schema",
+        "performance_schema",
+        "MySQL",
+    ] {
+        let e = plan_drop_schema(Driver::Mysql, name, &listed, false, false).unwrap_err();
+        assert!(e.to_string().contains("server's own"), "{name}: {e}");
+    }
+    let view = NewView {
+        name: "v".into(),
+        query: "SELECT 1".into(),
+    };
+    let e = plan_create_view(Driver::Mysql, "mysql", &view, &[]).unwrap_err();
+    assert!(e.to_string().contains("server's own"), "{e}");
+    // PostgreSQL may well have a schema by one of these names.
+    assert!(plan_drop_schema(Driver::Postgres, "sys", &["sys".to_string()], false, false).is_ok());
+}

@@ -61,6 +61,8 @@ export interface Schema {
   version: string;
   database: string;
   schemas: SchemaInfo[];
+  /** Set by the window once it has read more into a loaded schema. */
+  origin?: Schema;
 }
 
 export interface Opened {
@@ -136,6 +138,8 @@ export interface ConnectionConfig {
     read_only: boolean;
     /** Ask before any statement or command that changes data or structure. */
     production: boolean;
+    /** The colour that marks this source in the window; blank for none. */
+    color: string;
     reconnect: boolean;
     keep_alive: boolean;
     on_connect: string;
@@ -547,6 +551,13 @@ const describeChanges = (table: string, changes: Change[]) => {
   }
 };
 
+export interface ServerGroup {
+  label: string;
+  objects: { name: string; detail: string | null }[];
+  /** Set when this kind could not be read, for example for lack of permission. */
+  error: string | null;
+}
+
 export const api = {
   schemaExportInfo: (id: string, schema: string) => invoke<ExportInfo>("schema_export_info", { id, schema, toolsDir: getSettings().toolsDir }),
   schemaPreview: (id: string, request: SchemaExportRequest) => invoke<string>("schema_preview", { id, request }),
@@ -564,6 +575,8 @@ export const api = {
   previewNewView: (id: string, schema: string, view: NewView) => invoke<Planned[]>("preview_new_view", { id, schema, view }),
   createView: (id: string, schema: string, view: NewView) => write(id, "create a view", (confirmed) => invoke<ApplyReport>("create_view", { id, schema, view, confirmed })),
   listConnections: () => invoke<ConnectionConfig[]>("list_connections"),
+  stopLeftovers: () => invoke<void>("stop_leftovers"),
+  logScreenError: (source: string, name: string, place: string) => invoke<void>("log_screen_error", { source, name, place }),
   importScan: () => invoke<ImportFound[]>("import_scan"),
   importReadFile: (path: string) => invoke<ImportFound>("import_read_file", { path }),
   importConnections: (items: ImportCandidate[]) => invoke<ConnectionConfig[]>("import_connections", { items }),
@@ -584,8 +597,12 @@ export const api = {
   tablePage: (id: string, schema: string, table: string, sort: Sort | null, offset: number, limit: number, knownTotal?: number, filter?: string, job: string = crypto.randomUUID()) =>
     invoke<Page>("table_page", { id, schema, table, sort, offset, limit, knownTotal, filter: filter || null, job }),
   /** Stop the table page `job` is loading. */
+  /** Rows in a table, or matching `filter`. Ended by `cancelPage(job)`. */
+  tableCount: (id: string, schema: string, table: string, filter: string, job: string) => invoke<number>("table_count", { id, schema, table, filter, job }),
   cancelPage: (job: string) => invoke<void>("cancel_page", { job }),
   /** Types the database defines itself (PostgreSQL enums, domains, extension types); empty for the others. */
+  systemSchema: (id: string, name: string) => invoke<SchemaInfo>("system_schema", { id, name }),
+  serverObjects: (id: string) => invoke<ServerGroup[]>("server_objects", { id }),
   listColumnTypes: (id: string) => invoke<string[]>("list_column_types", { id }),
   tableDetail: (id: string, schema: string, table: string) => invoke<TableDetail>("table_detail", { id, schema, table }),
   tableDdl: (id: string, schema: string, table: string, options: DdlOptions) =>
@@ -626,7 +643,7 @@ export const api = {
   redisTtl: (id: string, db: number, key: string, seconds: number | null) => write(id, "change the expiry of this key", (confirmed) => invoke<void>("redis_ttl", { id, db, key, seconds, confirmed })),
   redisCommand: (id: string, db: number, line: string, confirmed: boolean) => invoke<RedisReply>("redis_command", { id, db, line, confirmed }),
   redisMemory: (id: string) => invoke<string | null>("redis_memory", { id }),
-  mongoFind: (id: string, request: FindRequest) => invoke<FindResult>("mongo_find", { id, request }),
+  mongoFind: (id: string, request: FindRequest, job: string) => invoke<FindResult>("mongo_find", { id, request, job }),
   /** Returns the new `_id` as Extended JSON. */
   mongoInsert: (id: string, database: string, collection: string, document: string) => write(id, "insert this document", (confirmed) => invoke<unknown>("mongo_insert", { id, database, collection, document, confirmed })),
   /** `documentId` is the `_id` as Extended JSON text. */
@@ -636,7 +653,7 @@ export const api = {
   mongoIndexes: (id: string, database: string, collection: string) => invoke<IndexInfo[]>("mongo_indexes", { id, database, collection }),
   mongoCreateIndex: (id: string, request: IndexRequest) => write(id, "create this index", (confirmed) => invoke<string>("mongo_create_index", { id, request, confirmed })),
   mongoDropIndex: (id: string, database: string, collection: string, name: string) => write(id, "drop this index", (confirmed) => invoke<void>("mongo_drop_index", { id, database, collection, name, confirmed })),
-  mongoAggregate: (id: string, database: string, collection: string, pipeline: string) => invoke<AggregateResult>("mongo_aggregate", { id, database, collection, pipeline }),
+  mongoAggregate: (id: string, database: string, collection: string, pipeline: string, job: string) => invoke<AggregateResult>("mongo_aggregate", { id, database, collection, pipeline, job }),
   mongoExport: (id: string, request: DocumentQuery, format: DocumentFormat, encoding: ExportOptions["encoding"], to: Destination) =>
     invoke<ExportOutcome>("mongo_export", { id, request, format, encoding, to }),
   /** `console` pins one connection to that console, so BEGIN and SET last between runs. */
@@ -791,6 +808,7 @@ export function blankConfig(driver: Driver): ConnectionConfig {
       time_zone: null,
       read_only: getSettings().newReadOnly,
       production: false,
+      color: "",
       reconnect: true,
       keep_alive: false,
       on_connect: "",

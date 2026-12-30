@@ -1,3 +1,4 @@
+import { tint } from "@/lib/app/sourceColor";
 import { useState } from "react";
 import { ContextMenu, type MenuItem } from "@/components/common/ContextMenu";
 import { Icon, PATHS } from "@/components/common/Icon";
@@ -20,10 +21,12 @@ interface Props {
   onSelect: (key: string) => void;
   /** Close these tabs; if the open one goes, `keep` takes its place. */
   onClose: (keys: string[], keep?: string) => void;
+  /** The colour of the data source a tab belongs to. */
+  colorOf?: (tab: Tab) => string | undefined;
 }
 
-/** The row of open tabs, with a right-click menu to close one, the others, or those to either side. */
-export function TabStrip({ tabs, activeKey, onSelect, onClose }: Props) {
+/** The row of open tabs, with a right-click menu to close one, the others, all, or those to either side. */
+export function TabStrip({ tabs, activeKey, onSelect, onClose, colorOf }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number; key: string } | null>(null);
 
   const items = (key: string): MenuItem[] => {
@@ -32,6 +35,7 @@ export function TabStrip({ tabs, activeKey, onSelect, onClose }: Props) {
     return [
       { label: "Close", onSelect: () => onClose([key]) },
       { label: "Close other tabs", disabled: others.length === 0, hint: none(others.length), onSelect: () => onClose(others, key) },
+      { label: "Close all tabs", onSelect: () => onClose(tabs.map((t) => t.key)) },
       { separator: true },
       { label: "Close tabs to the left", disabled: left.length === 0, hint: none(left.length), onSelect: () => onClose(left, key) },
       { label: "Close tabs to the right", disabled: right.length === 0, hint: none(right.length), onSelect: () => onClose(right, key) },
@@ -57,7 +61,8 @@ export function TabStrip({ tabs, activeKey, onSelect, onClose }: Props) {
         return (
           <div
             key={t.key}
-            className={"doc-tab" + (active ? " active" : "")}
+            className={"doc-tab" + (active ? " active" : "") + tint(colorOf?.(t)).className}
+            style={tint(colorOf?.(t)).style}
             onContextMenu={(e) => {
               e.preventDefault();
               setMenu({ x: e.clientX, y: e.clientY, key: t.key });

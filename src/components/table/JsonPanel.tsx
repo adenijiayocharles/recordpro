@@ -4,6 +4,7 @@ import { Icon } from "@/components/common/Icon";
 import { copyText } from "@/lib/app/clipboard";
 import { useFlash } from "@/lib/hooks/useFlash";
 import { HIGHLIGHT_LIMIT, highlightJson, jsonProblem, layoutJson, openJson } from "@/lib/grid/jsonText";
+import { keys } from "@/lib/app/platform";
 
 interface Props {
   /** The column and the row, as the heading. */
@@ -86,7 +87,7 @@ export function JsonPanel({ title, subtitle, value, canEdit, onApply, onClose }:
         />
       </div>
       <div className={"json-status" + (problem && text.trim() ? " bad" : "")} role="status">
-        {!canEdit ? "Read only" : problem && text.trim() ? problem : problem ? "Nothing to apply" : same ? "No changes" : dirty ? "Valid JSON. Not applied yet." : "Valid JSON"}
+        {!canEdit ? "Read-only" : problem && text.trim() ? problem : problem ? "Nothing to apply" : same ? "No changes" : dirty ? "Valid JSON. Not applied yet." : "Valid JSON"}
       </div>
       {canEdit && (
         <div className="json-foot">
@@ -94,7 +95,7 @@ export function JsonPanel({ title, subtitle, value, canEdit, onApply, onClose }:
             Set NULL
           </Button>
           <div className="grow" />
-          <Button type="button" variant="primary" disabled={problem !== null || same} onClick={() => onApply(text.trim())} title="Adds the change to the pending changes (⌘↵). Nothing is saved until you review and commit them.">
+          <Button type="button" variant="primary" disabled={problem !== null || same} onClick={() => onApply(text.trim())} title={`Adds the change to the pending changes (${keys("Mod-Enter")}). Nothing is saved until you review and commit them.`}>
             Apply
           </Button>
         </div>

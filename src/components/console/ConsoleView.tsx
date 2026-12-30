@@ -86,9 +86,11 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
   // One thing runs at a time on this console's session: a second would drop the rest of a script.
   const busy = useRef(false);
   const [held, setHeld] = useState(false);
+  const [stopError, setStopError] = useState<string | null>(null);
   const idle = useCallback(() => {
     busy.current = false;
     setHeld(false);
+    setStopError(null);
   }, []);
   // A closed console sends nothing more: its session is gone, and a new one would have no transaction.
   const gone = useRef(false);
@@ -379,6 +381,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
           )}
           <span className="results-stats" role="status" aria-live="polite">
             {held && <span className="err-text">Still running: press Stop or wait, then run again. </span>}
+            {stopError && <span className="err-text">Could not stop it: {stopError}. </span>}
             {outcome.kind === "running" && "Running…"}
             {outcome.kind === "ok" &&
               (outcome.result.affected != null
@@ -430,7 +433,7 @@ export function ConsoleView({ conn, initialSql, autoRun, active, onSql, onStatus
             outcome={outcome}
             columns={columns}
             runKey={runKey}
-            onStop={session ? () => void api.cancelQuery(conn.id, session).catch(() => undefined) : null}
+            onStop={session ? () => void api.cancelQuery(conn.id, session).catch((e) => setStopError(errorMessage(e))) : null}
             selected={selected}
             onSelect={setSelected}
           />

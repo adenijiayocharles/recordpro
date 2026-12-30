@@ -1,3 +1,5 @@
+import { sourceColor } from "@/lib/app/sourceColor";
+import { keepSystemTables, withSchema } from "@/lib/db/systemSchemas";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ImportConnectionsDialog } from "@/components/dialogs/ImportConnectionsDialog";
@@ -6,14 +8,14 @@ import { ConnectDialog } from "@/components/dialogs/ConnectDialog";
 import { SearchDialog } from "@/components/dialogs/SearchDialog";
 import type { Target } from "@/lib/app/search";
 import { SettingsDialog } from "@/components/dialogs/SettingsDialog";
-import { getSettings, useSettings } from "@/lib/app/settings";
+import { getSettings, saveSettings, stepZoom, useSettings } from "@/lib/app/settings";
 import { markProduction, setProductionAsker } from "@/lib/app/production";
 import { ExportDialog } from "@/components/dialogs/ExportDialog";
 import { Explorer } from "@/components/layout/Explorer";
 import { Header } from "@/components/layout/Header";
 import { Icon, PATHS } from "@/components/common/Icon";
 import { StatusBar } from "@/components/layout/StatusBar";
-import { CHECK_EVERY_MS, FIRST_CHECK_MS, updater, useUpdate } from "@/lib/app/updater";
+import { CHECK_EVERY_MS, FIRST_CHECK_MS, updateFromMenu, updater, useUpdate } from "@/lib/app/updater";
 import { ToolRail } from "@/components/layout/ToolRail";
 import { defaultSchema } from "@/lib/db/defaultSchema";
 import { Welcome } from "@/components/layout/Welcome";
@@ -30,7 +32,9 @@ import { useAppMenu } from "@/lib/hooks/useAppMenu";
 import { useGlobalErrors } from "@/lib/hooks/useGlobalErrors";
 import { useIconTooltips } from "@/lib/hooks/useIconTooltips";
 import { useNoBrowserMenu } from "@/lib/hooks/useNoBrowserMenu";
+import { useKeyboardMenu } from "@/lib/hooks/useKeyboardMenu";
 import { useShortcuts } from "@/lib/hooks/useShortcuts";
+import { secretStore } from "@/lib/app/platform";
 
 const NewViewDialog = lazy(() => import("@/components/dialogs/NewViewDialog").then((m) => ({ default: m.NewViewDialog })));
 const DropSchemaDialog = lazy(() => import("@/components/dialogs/DropSchemaDialog").then((m) => ({ default: m.DropSchemaDialog })));
@@ -97,7 +101,10 @@ export default function App() {
   useGlobalErrors(setNotice);
   useIconTooltips();
   useNoBrowserMenu();
+  useKeyboardMenu();
   useCloseGuard(hasUnsaved, guardAll);
+  // Restarting into an update ends the app without the window's close prompt, so it asks here.
+  const mayRestart = () => new Promise<boolean>((resolve) => guardAll(() => resolve(true), () => resolve(false)));
 
   const [connecting, setConnecting] = useState<Set<string>>(new Set());
   const [canRun, setCanRun] = useState(false);
@@ -208,9 +215,13 @@ export default function App() {
     "open-file": () => void openFilePicker(),
     import: () => show("importConnections", true),
     settings: () => show("settings", {}),
+    update: () => void updateFromMenu(updater, { ask: () => show("updateAsk", true), showStatus: () => show("settings", { at: "updates" }), mayRestart }),
     "close-tab": () => {
       if (activeKey) closeTabs([activeKey]);
     },
+    "zoom-in": () => saveSettings({ ...getSettings(), zoom: stepZoom(getSettings().zoom, 1) }),
+    "zoom-out": () => saveSettings({ ...getSettings(), zoom: stepZoom(getSettings().zoom, -1) }),
+    "zoom-reset": () => saveSettings({ ...getSettings(), zoom: 100 }),
   });
 
   const openSaved = (config: ConnectionConfig) =>
@@ -238,7 +249,7 @@ export default function App() {
   const refresh = async (conn: Conn, then?: () => void) => {
     try {
       const schema = await api.getSchema(conn.id);
-      setConns((cs) => cs.map((c) => (c.id === conn.id ? { ...c, schema, version: schema.version } : c)));
+      setConns((cs) => cs.map((c) => (c.id === conn.id ? { ...c, schema: keepSystemTables(c.config.driver, c.schema, schema), version: schema.version } : c)));
     } catch (e) {
       setNotice(`Could not refresh ${conn.config.name}: ${errorMessage(e)}`);
     }
@@ -331,13 +342,13 @@ export default function App() {
   const updateEl = dialogs.updateAsk && update.phase === "available" && (
     <ConfirmDialog
       title={`Install RecordPro ${update.version}?`}
-      message="RecordPro downloads the update and restarts. Open consoles with an uncommitted transaction and edits you have not saved are lost, so finish those first."
+      message="RecordPro downloads the update and restarts. If a console has an uncommitted transaction or a tab has unsaved edits when the download finishes, it asks before restarting."
       confirmLabel="Install and restart"
       confirmVariant="primary"
       onCancel={() => close("updateAsk")}
       onConfirm={() => {
         close("updateAsk");
-        void updater.install();
+        void updater.install(mayRestart);
       }}
     />
   );
@@ -377,7 +388,7 @@ export default function App() {
   const confirmEl = removing && (
     <ConfirmDialog
       title={`Remove ${removing.name}?`}
-      message="This deletes the saved data source and its password from the macOS Keychain. The database itself is not touched."
+      message={`This deletes the saved data source and its password from the ${secretStore()}. The database itself is not touched.`}
       confirmLabel="Remove"
       onConfirm={() => remove(removing)}
       onCancel={() => close("remove")}
@@ -546,6 +557,7 @@ export default function App() {
           onConnect={(c) => void connectConfig(c)}
           onDisconnect={disconnect}
           onRefresh={refresh}
+          onSchemaLoaded={(id, placeholder, read) => setConns((cs) => cs.map((c) => (c.id === id ? { ...c, schema: withSchema(c.schema, placeholder, read) } : c)))}
           onEdit={(c) => show("connect", { editing: c })}
           onRemove={(c) => show("remove", c)}
           onAdd={() => show("connect", { editing: null })}
@@ -559,7 +571,7 @@ export default function App() {
               </button>
             </div>
           )}
-          <TabStrip tabs={tabs} activeKey={activeKey} onSelect={setActiveKey} onClose={closeTabs} />
+          <TabStrip tabs={tabs} activeKey={activeKey} onSelect={setActiveKey} onClose={closeTabs} colorOf={(t) => ("connId" in t ? sourceColor(conns.find((c) => c.id === t.connId)?.config) : undefined)} />
           <TabPages
             tabs={tabs}
             activeKey={activeKey}
@@ -598,6 +610,7 @@ export default function App() {
         tab={activeTab}
         status={status}
         onInstallUpdate={() => show("updateAsk", true)}
+        onRestartUpdate={() => void updater.restart(mayRestart)}
         onUpdateProblem={() => show("settings", { at: "updates" })}
       />
       {updateEl}

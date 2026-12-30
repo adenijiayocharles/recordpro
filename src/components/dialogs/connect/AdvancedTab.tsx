@@ -9,7 +9,7 @@ interface Props {
   startupRefused: boolean;
 }
 
-/** Advanced: timeouts, read-only and production flags, history, reconnecting and the session setup SQL. */
+/** Advanced: timeouts, the read-only flag, history, reconnecting and the session setup SQL. */
 export function AdvancedTab({ cfg, patchAdv, startupRefused }: Props) {
   const server = cfg.driver !== "sqlite";
   const mongo = cfg.driver === "mongodb";
@@ -51,10 +51,6 @@ export function AdvancedTab({ cfg, patchAdv, startupRefused }: Props) {
         <label className="check">
           <input type="checkbox" checked={cfg.advanced.read_only} onChange={(e) => patchAdv({ read_only: e.target.checked })} />
           {mongo ? "Read-only: refuse changes to documents and indexes" : redis ? "Read-only: refuse commands that change keys" : "Read-only: refuse statements that change data"}
-        </label>
-        <label className="check">
-          <input type="checkbox" checked={cfg.advanced.production} onChange={(e) => patchAdv({ production: e.target.checked })} />
-          Production: ask before anything that changes data{mongo || redis ? "" : " or structure"}
         </label>
         <label className="check">
           <input type="checkbox" checked={cfg.advanced.record_history} onChange={(e) => patchAdv({ record_history: e.target.checked })} />

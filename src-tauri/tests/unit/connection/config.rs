@@ -221,3 +221,13 @@ fn only_unprotected_remote_servers_are_flagged() {
     lite.driver = Driver::Sqlite;
     assert!(!lite.is_unprotected_remote(), "a file has no network");
 }
+
+#[test]
+fn a_data_source_saved_without_a_colour_has_none_and_one_picked_is_kept() {
+    let old: AdvancedConfig = serde_json::from_str(r#"{"production":true}"#).unwrap();
+    assert_eq!((old.color.as_str(), old.production), ("", true));
+    let mut c = pg();
+    c.advanced.color = "red".into();
+    let back: ConnectionConfig = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+    assert_eq!(back.advanced.color, "red");
+}

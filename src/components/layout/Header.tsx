@@ -1,3 +1,4 @@
+import { sourceColor, tint } from "@/lib/app/sourceColor";
 import { Icon, PATHS } from "@/components/common/Icon";
 import { connDetail, type Conn } from "@/lib/types";
 import { Button } from "@/components/common/ui";
@@ -29,7 +30,7 @@ export function Header({ conn, onRun, onSettings, onSearch }: Props) {
     <header className="header">
       <Logo />
       {conn && (
-        <span className="chip" title={detail}>
+        <span className={"chip" + tint(sourceColor(conn.config)).className} title={detail} style={tint(sourceColor(conn.config)).style}>
           <span className="dot dot-ok" />
           {conn.config.name}
           {conn.config.advanced.production && (

@@ -82,6 +82,8 @@ pub struct AdvancedConfig {
     pub read_only: bool,
     /// A production data source: any statement that changes data or structure asks first.
     pub production: bool,
+    /// The colour that marks this source in the window; blank for none.
+    pub color: String,
     /// Test a pooled connection before using it, so a dropped one is replaced.
     pub reconnect: bool,
     /// Ping the server every 30 seconds so idle connections are not closed.
@@ -106,6 +108,7 @@ impl Default for AdvancedConfig {
             time_zone: None,
             read_only: false,
             production: false,
+            color: String::new(),
             reconnect: true,
             keep_alive: false,
             on_connect: String::new(),

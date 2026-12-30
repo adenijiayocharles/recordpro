@@ -373,18 +373,7 @@ pub const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
 /// `~` and `~/` at the start of a path mean the home folder.
 pub fn expand_path(path: &str) -> PathBuf {
-    let path = path.trim();
-    let rest = if path == "~" {
-        Some("")
-    } else {
-        path.strip_prefix("~/")
-    };
-    if let Some(rest) = rest
-        && let Some(home) = std::env::var_os("HOME")
-    {
-        return Path::new(&home).join(rest);
-    }
-    PathBuf::from(path)
+    crate::platform::expand_home(path.trim())
 }
 
 /// File types the app writes: exports, saved DDL, document dumps and diagrams.
@@ -412,10 +401,13 @@ pub fn check_data_path(path: &Path, allowed: &[&str]) -> AppResult<()> {
     // The app's own data (connections.json, history) and the user's Library
     // are not places an export belongs.
     let in_library =
-        std::env::var_os("HOME").is_some_and(|h| path.starts_with(Path::new(&h).join("Library")));
-    let app_data = path
-        .components()
-        .any(|c| matches!(c, Component::Normal(n) if n == "com.recordpro.app" || n == "AppData"));
+        crate::platform::home_dir().is_some_and(|h| path.starts_with(h.join("Library")));
+    // Without case: neither macOS nor Windows tells `AppData` from `appdata`.
+    let named = |name: &str| {
+        path.components()
+            .any(|c| matches!(c, Component::Normal(n) if n.eq_ignore_ascii_case(name)))
+    };
+    let app_data = named("com.recordpro.app") || (named("AppData") && !in_temp_folder(path));
     if in_library || app_data {
         return Err(AppError::Invalid(
             "Choose a folder such as Documents or Downloads, not the Library or the app's own data"
@@ -436,6 +428,19 @@ pub fn check_data_path(path: &Path, allowed: &[&str]) -> AppResult<()> {
         )));
     }
     Ok(())
+}
+
+/// Whether the path stays inside the temporary folder, which on Windows is
+/// under `AppData`. A `..` could lead back out, so it never counts.
+fn in_temp_folder(path: &Path) -> bool {
+    let temp = std::env::temp_dir();
+    let climbs = path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir));
+    // Also by its real name: a checked path has had links and short names resolved.
+    !climbs
+        && (path.starts_with(&temp)
+            || std::fs::canonicalize(&temp).is_ok_and(|real| path.starts_with(real)))
 }
 
 /// A file written in pieces, so a large export never sits in memory. The

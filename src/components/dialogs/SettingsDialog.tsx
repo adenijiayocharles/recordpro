@@ -1,9 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Dialog } from "@/components/dialogs/Dialog";
 import { ACTIONS, FIXED, bindingFor, bindingFromEvent, conflict, show, type ActionId } from "@/lib/app/keymap";
-import { ACCENTS, APP_FONTS, DEFAULTS, getSettings, saveSettings, type Settings } from "@/lib/app/settings";
+import { ACCENTS, DEFAULTS, ZOOMS, getSettings, saveSettings, useSettings, type Settings } from "@/lib/app/settings";
+import { appFonts, editorFonts } from "@/lib/app/fonts";
 import { Button, Select, TextInput } from "@/components/common/ui";
 import { appVersion, updater, useUpdate } from "@/lib/app/updater";
+import { isWindows } from "@/lib/app/platform";
+import { useFlash } from "@/lib/hooks/useFlash";
 
 type Section = "appearance" | "editor" | "data" | "keymap" | "queries" | "updates" | "drivers";
 const SECTIONS: { id: Section; label: string }[] = [
@@ -42,11 +45,14 @@ function Check({ label, checked, onChange }: { label: string; checked: boolean; 
 type Choice = readonly [string, string];
 
 /** Settings are a draft until Apply or OK, so Cancel throws every change away. */
-const APP_FONT_CHOICES = (Object.keys(APP_FONTS) as (keyof typeof APP_FONTS)[]).map((f) => [f, f === "System" ? "System (SF Pro)" : f] as [keyof typeof APP_FONTS, string]);
 
 export function SettingsDialog({ onClose, onInstall, section: first }: { onClose: () => void; onInstall: () => void; section?: Section }) {
   const [draft, setDraft] = useState<Settings>(getSettings);
   const [section, setSection] = useState<Section>(first ?? "appearance");
+  // The File menu can ask for a section while this is already open.
+  useEffect(() => {
+    if (first) setSection(first);
+  }, [first]);
   const update = useUpdate();
   const [version, setVersion] = useState("");
   useEffect(() => {
@@ -54,6 +60,11 @@ export function SettingsDialog({ onClose, onInstall, section: first }: { onClose
   }, []);
   const [recording, setRecording] = useState<ActionId | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
+  // What the last button did, shown only while the form is still as that button left it.
+  const [done, flashDone] = useFlash<{ text: string; draft: Settings }>(3000);
+  // The View menu zooms while this is open, and Apply must not put the old size back.
+  const { zoom } = useSettings();
+  useEffect(() => setDraft((d) => ({ ...d, zoom })), [zoom]);
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setDraft((d) => ({ ...d, [k]: v }));
 
   const number = (k: { [K in keyof Settings]: Settings[K] extends number ? K : never }[keyof Settings]) => (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -134,6 +145,9 @@ export function SettingsDialog({ onClose, onInstall, section: first }: { onClose
               <>
                 <h2>Appearance</h2>
                 <Row label="Theme">{pick("theme", [["dark", "Dark"], ["black", "True dark"], ["light", "Light"], ["system", "Match system"]])}</Row>
+                <Row label="Interface size" note="Everything in the window. Also in the View menu.">
+                  {pick("zoom", ZOOMS.map((z) => [String(z), `${z}%`] as const))}
+                </Row>
                 <Row label="Accent colour">
                   <div className="swatches" role="radiogroup" aria-label="Accent colour">
                     {ACCENTS.map((c) => (
@@ -144,8 +158,11 @@ export function SettingsDialog({ onClose, onInstall, section: first }: { onClose
                 <Row label="Density" note="The height of rows in the Database Explorer.">
                   {pick("density", [["compact", "Compact"], ["comfortable", "Comfortable"], ["roomy", "Roomy"]])}
                 </Row>
-                <Row label="App font">{pick("appFont", APP_FONT_CHOICES)}</Row>
-                <Row label="Editor font">{pick("editorFont", [["JetBrains Mono", "JetBrains Mono"], ["SF Mono", "SF Mono"], ["Menlo", "Menlo"]])}</Row>
+                <Row label="Open tables with" note="In the Database Explorer. Enter always opens.">
+                  {pick("openTableOn", [["single", "Single click"], ["double", "Double click"]])}
+                </Row>
+                <Row label="App font">{pick("appFont", appFonts())}</Row>
+                <Row label="Editor font">{pick("editorFont", editorFonts())}</Row>
                 <Row label="Size (px)">{num("editorSize", 10, 24, 90)}</Row>
                 <Row label="Line height (px)">{num("editorLine", 14, 40, 90)}</Row>
               </>
@@ -256,7 +273,7 @@ export function SettingsDialog({ onClose, onInstall, section: first }: { onClose
                     {keyError}
                   </div>
                 )}
-                <p className="set-foot">Click Change, then press the keys. A shortcut needs ⌘, Ctrl or Alt so it cannot stop a letter typing. Escape cancels.</p>
+                <p className="set-foot">Click Change, then press the keys. A shortcut needs {isWindows() ? "Ctrl or Alt" : "⌘, Ctrl or Alt"} so it cannot stop a letter typing. Escape cancels.</p>
                 <h3>Built in to the editor</h3>
                 <table className="set-table">
                   <tbody>
@@ -315,10 +332,11 @@ export function SettingsDialog({ onClose, onInstall, section: first }: { onClose
                       {update.phase === "available" && `Version ${update.version} is available.`}
                       {update.phase === "downloading" && `Downloading ${update.version}…`}
                       {update.phase === "installed" && `Version ${update.version} is installed. Restarting…`}
+                      {update.phase === "ready" && `Version ${update.version} is installed. Use Restart in the status bar when your work is saved.`}
                       {update.phase === "error" && `Could not update: ${update.message}`}
                     </span>
                     <span className="set-update-actions">
-                      <Button onClick={() => void updater.checkNow()} disabled={update.phase === "checking" || update.phase === "downloading" || update.phase === "installed"}>
+                      <Button onClick={() => void updater.checkNow()} disabled={update.phase === "checking" || update.phase === "downloading" || update.phase === "installed" || update.phase === "ready"}>
                         Check for updates
                       </Button>
                       {update.phase === "available" && (
@@ -361,11 +379,26 @@ export function SettingsDialog({ onClose, onInstall, section: first }: { onClose
           </div>
         </div>
         <div className="dialog-foot">
-          <Button onClick={() => setDraft(DEFAULTS)} style={{ marginRight: "auto" }}>
+          <Button
+            onClick={() => {
+              setDraft(DEFAULTS);
+              flashDone({ text: "Defaults filled in. Apply or OK saves them.", draft: DEFAULTS });
+            }}
+          >
             Reset to defaults
           </Button>
+          <span className="set-done" role="status">
+            {done?.draft === draft && done.text}
+          </span>
           <Button onClick={onClose}>Cancel</Button>
-          <Button onClick={() => saveSettings(draft)}>Apply</Button>
+          <Button
+            onClick={() => {
+              saveSettings(draft);
+              flashDone({ text: "Settings saved.", draft });
+            }}
+          >
+            Apply
+          </Button>
           <Button
             variant="primary"
             onClick={() => {

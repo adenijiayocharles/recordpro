@@ -18,6 +18,7 @@ use crate::storage::store::ConnectionStore;
 /// Everything the commands share.
 pub struct AppState {
     pub dir: PathBuf,
+    pub log: crate::storage::errorlog::ErrorLog,
     pub store: Arc<ConnectionStore>,
     pub secrets: Arc<dyn SecretStore>,
     pub history: History,
@@ -237,6 +238,19 @@ fn close_when_tunnel_dies(tunnel: &Tunnel, db: Db) {
     });
 }
 
+/// Through a tunnel a wrong driver, host or port is often only silence, which
+/// the pool reports as having no connection free. Say what that means.
+fn behind_tunnel(error: AppError, config: &ConnectionConfig) -> AppError {
+    match error {
+        AppError::Database(sqlx::Error::PoolTimedOut) => AppError::Tunnel(format!(
+            "the tunnel opened, but the database did not answer within {} s. Check the driver, host and port. \
+             The host is looked up from the SSH server: if the database runs on that server, use 127.0.0.1.",
+            config.advanced.connect_timeout_secs.max(1)
+        )),
+        other => other,
+    }
+}
+
 /// Connect to a data source, opening its SSH tunnel first when it has one.
 pub async fn open(
     config: &ConnectionConfig,
@@ -295,10 +309,28 @@ pub async fn open(
                 .await?,
             )
         }
-        Driver::Postgres => {
-            Db::Postgres(db::drivers::postgres::connect(config, password, port).await?)
-        }
-        Driver::Mysql => Db::MySql(db::drivers::mysql::connect(config, password, port).await?),
+        Driver::Postgres => Db::Postgres(
+            db::drivers::postgres::connect(config, password, port)
+                .await
+                .map_err(|e| {
+                    if port.is_some() {
+                        behind_tunnel(e, config)
+                    } else {
+                        e
+                    }
+                })?,
+        ),
+        Driver::Mysql => Db::MySql(
+            db::drivers::mysql::connect(config, password, port)
+                .await
+                .map_err(|e| {
+                    if port.is_some() {
+                        behind_tunnel(e, config)
+                    } else {
+                        e
+                    }
+                })?,
+        ),
         Driver::Mongodb => Db::Mongo(db::drivers::mongo::connect(config, password, port).await?),
         Driver::Redis => Db::Redis(std::sync::Arc::new(
             db::drivers::redisdb::connect(config, password, port).await?,

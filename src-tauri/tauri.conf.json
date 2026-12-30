@@ -39,6 +39,10 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": {
+      "../THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt",
+      "../LICENSE": "LICENSE"
+    },
     "category": "DeveloperTool",
     "shortDescription": "A desktop database IDE",
     "longDescription": "RecordPro is a desktop database IDE for SQLite, PostgreSQL, MySQL, MongoDB and Redis, with a SQL editor, a data grid, schema tools and import and export.",

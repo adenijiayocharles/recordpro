@@ -18,14 +18,16 @@ interface Props {
   /** The ORDER BY text matches the sort in force. */
   orderApplied: boolean;
   /** Rows matching the filter. */
-  total: number;
+  /** Null while still being counted, or if it could not be. */
+  total: number | null;
+  counting: boolean;
   onRun: () => void;
   onClearFilter: () => void;
   onClearOrder: () => void;
 }
 
 /** The WHERE and ORDER BY boxes above the grid, with Run and Clear. */
-export function DataFilterBar({ columns, filter, filterDraft, onFilterDraft, filterError, onStop, orderDraft, onOrderDraft, orderError, orderApplied, total, onRun, onClearFilter, onClearOrder }: Props) {
+export function DataFilterBar({ columns, filter, filterDraft, onFilterDraft, filterError, onStop, orderDraft, onOrderDraft, orderError, orderApplied, total, counting, onRun, onClearFilter, onClearOrder }: Props) {
   return (
     <div className="orderbar">
       <div className="order-field where-field">
@@ -64,7 +66,7 @@ export function DataFilterBar({ columns, filter, filterDraft, onFilterDraft, fil
       <Button type="button" disabled={filterDraft === "" && filter === ""} onClick={onClearFilter}>
         Clear
       </Button>
-      {filter && !filterError && <span className="dim filter-note">{formatCount(total)} {total === 1 ? "row matches" : "rows match"}</span>}
+      {filter && !filterError && <span className="dim filter-note">{total === null ? (counting ? "Counting matches…" : "") : `${formatCount(total)} ${total === 1 ? "row matches" : "rows match"}`}</span>}
       {(orderError ?? filterError) && <span className="filter-error" role="alert">{orderError ?? filterError}</span>}
     </div>
   );

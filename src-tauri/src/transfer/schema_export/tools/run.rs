@@ -30,6 +30,7 @@ pub fn command(tool: &Path, prefixes: &[&str]) -> Command {
         .stderr(Stdio::piped())
         // Cancelling drops the child, which must stop it.
         .kill_on_drop(true);
+    crate::platform::no_window(command.as_std_mut());
     command
 }
 

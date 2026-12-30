@@ -1,5 +1,10 @@
 use super::*;
 #[test]
+fn the_app_data_folder_is_refused_however_windows_spells_it() {
+    assert!(check_data_path(std::path::Path::new("/u/appdata/Roaming/x.csv"), &["csv"]).is_err());
+}
+
+#[test]
 fn only_data_files_outside_hidden_places_are_accepted() {
     let w = |p: &str| check_data_path(Path::new(p), WRITE_EXTENSIONS);
     assert!(w("/Users/a/Downloads/orders.CSV").is_ok());
@@ -60,13 +65,25 @@ fn a_visible_link_into_a_hidden_or_app_folder_is_refused() {
 
 #[test]
 fn the_library_and_the_apps_own_data_are_not_export_targets() {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/a".into());
+    let home = crate::platform::home_dir().unwrap();
     let lib = Path::new(&home).join("Library/Application Support/x/out.csv");
     assert!(check_data_path(&lib, WRITE_EXTENSIONS).is_err());
     let conns = Path::new("/data/com.recordpro.app/connections.json");
     assert!(check_data_path(conns, WRITE_EXTENSIONS).is_err());
     let ok = Path::new(&home).join("Documents/out.csv");
     assert!(check_data_path(&ok, WRITE_EXTENSIONS).is_ok());
+}
+
+/// Windows keeps its temporary folder inside `AppData`.
+#[test]
+fn the_temporary_folder_is_allowed_though_windows_keeps_it_in_app_data() {
+    let temp = std::env::temp_dir();
+    let inside = temp.join("AppData").join("x.csv");
+    assert!(check_data_path(&inside, WRITE_EXTENSIONS).is_ok());
+    let climbing = temp.join("..").join("AppData").join("x.csv");
+    assert!(check_data_path(&climbing, WRITE_EXTENSIONS).is_err());
+    let ours = temp.join("com.recordpro.app").join("x.csv");
+    assert!(check_data_path(&ours, WRITE_EXTENSIONS).is_err());
 }
 
 #[test]

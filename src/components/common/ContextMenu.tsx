@@ -1,3 +1,4 @@
+import { Icon, PATHS } from "@/components/common/Icon";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export type MenuItem =
@@ -37,6 +38,15 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
     const r = el.getBoundingClientRect();
     setPos({ x: Math.max(4, Math.min(x, window.innerWidth - r.width - 4)), y: Math.max(4, Math.min(y, window.innerHeight - r.height - 4)) });
   }, [x, y]);
+
+  // Where the focus was, to go back to: otherwise a keyboard user starts again from the top.
+  useLayoutEffect(() => {
+    const before = document.activeElement;
+    const menu = ref.current;
+    return () => {
+      if (menu?.contains(document.activeElement) && before instanceof HTMLElement && before.isConnected) before.focus();
+    };
+  }, []);
 
   useEffect(() => {
     ref.current?.focus();
@@ -137,7 +147,11 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
             >
               <span className="menu-label">{it.label}</span>
               {it.shortcut && <span className="menu-shortcut">{it.shortcut}</span>}
-              {it.submenu && <span className="menu-chevron" aria-hidden="true">›</span>}
+              {it.submenu && (
+                <span className="menu-chevron" aria-hidden="true">
+                  <Icon d={PATHS.chevron} size={12} width={2.2} />
+                </span>
+              )}
             </button>
             {open?.at === i && it.submenu && (
               <div

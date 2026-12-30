@@ -1,3 +1,4 @@
+import { SOURCE_COLORS } from "@/lib/app/sourceColor";
 import { useState } from "react";
 import type { ConnectionConfig } from "@/lib/api";
 import { Button, TextInput } from "@/components/common/ui";
@@ -5,6 +6,7 @@ import { PASSWORD_MASK, buildConnectionUrl } from "@/lib/app/connectionUrl";
 import { copyText } from "@/lib/app/clipboard";
 import { useFlash } from "@/lib/hooks/useFlash";
 import { SecretField, browseFile, num, type SecretState } from "@/components/dialogs/connect/fields";
+import { secretStore } from "@/lib/app/platform";
 
 /** What a URL for each database looks like, shown in the empty box. */
 const URL_EXAMPLE: Partial<Record<ConnectionConfig["driver"], string>> = {
@@ -63,6 +65,21 @@ export function GeneralTab({ cfg, patch, patchAdv, nameRef, onNameTyped, changeF
               onNameTyped();
             }}
           />
+        </label>
+
+        <div className="field">
+          Colour
+          <div className="swatches" role="radiogroup" aria-label="Colour">
+            {[{ id: "", label: "No colour", value: undefined }, ...SOURCE_COLORS].map((c) => (
+              <label key={c.id} className="swatch" title={c.label} style={{ background: c.value }}>
+                <input type="radio" name="source-color" aria-label={c.label} checked={cfg.advanced.color === c.id} onChange={() => patchAdv({ color: c.id })} />
+              </label>
+            ))}
+          </div>
+        </div>
+        <label className="check">
+          <input type="checkbox" checked={cfg.advanced.production} onChange={(e) => patchAdv({ production: e.target.checked })} />
+          Production: ask before anything that changes data{mongo || redis ? "" : " or structure"}
         </label>
 
         {cfg.driver === "sqlite" ? (
@@ -126,7 +143,7 @@ export function GeneralTab({ cfg, patch, patchAdv, nameRef, onNameTyped, changeF
                     else if (draft !== null && !urlProblem) setDraft(null);
                   }}
                 />
-                <Button type="button" disabled={!typed} title={typed ? undefined : "The password is hidden: it is saved in the Keychain, or not set"} onClick={() => setReveal((r) => !r)}>
+                <Button type="button" disabled={!typed} title={typed ? undefined : `The password is hidden: it is saved in the ${secretStore()}, or not set`} onClick={() => setReveal((r) => !r)}>
                   {reveal ? "Hide password" : "Show password"}
                 </Button>
                 <Button type="button" onClick={() => void copyText(draft ?? formUrl).then((ok) => flashCopied(ok))}>

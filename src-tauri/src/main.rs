@@ -2,5 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    recordpro_lib::run()
+    if !recordpro_lib::answer_askpass() {
+        recordpro_lib::run()
+    }
 }

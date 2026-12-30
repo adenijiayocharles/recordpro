@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
 use super::data_export::{Destination, ExportOutcome, deliver};
 use super::*;
 
@@ -24,9 +27,15 @@ async fn mongo_to_write(
 pub async fn mongo_find(
     id: String,
     request: FindRequest,
+    job: String,
     state: State<'_, AppState>,
 ) -> AppResult<FindResult> {
-    mongo(&state, &id).await?.find(&request).await
+    let stop = Arc::new(AtomicBool::new(false));
+    let _running = state.exports.start(job, stop.clone());
+    mongo(&state, &id)
+        .await?
+        .find_watched(&request, &stop)
+        .await
 }
 
 /// Add a document. Returns its `_id`.
@@ -125,11 +134,14 @@ pub async fn mongo_aggregate(
     database: String,
     collection: String,
     pipeline: String,
+    job: String,
     state: State<'_, AppState>,
 ) -> AppResult<AggregateResult> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let _running = state.exports.start(job, stop.clone());
     mongo(&state, &id)
         .await?
-        .aggregate(&database, &collection, &pipeline)
+        .aggregate_watched(&database, &collection, &pipeline, &stop)
         .await
 }
 
