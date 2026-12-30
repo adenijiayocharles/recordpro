@@ -61,10 +61,11 @@ pub async fn save_connection(
         secrets::check_password_stays(store.as_ref(), saved.as_ref(), &new, &secrets)?;
         secrets::check_ssh_secret_stays(store.as_ref(), saved.as_ref(), &new, &secrets)?;
         let id = new.id.clone();
+        crate::mcp::grant::revoke(store.as_ref(), saved.as_ref(), &new)?;
         secrets::save_with(store.as_ref(), &id, &secrets, || {
             connections.upsert(new.clone())
         })?;
-        crate::mcp::grant::update(store.as_ref(), saved.as_ref(), &new)
+        crate::mcp::grant::update(store.as_ref(), &new)
     })
     .await?;
     Ok(config)

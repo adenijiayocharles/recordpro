@@ -85,7 +85,7 @@ impl Fixture {
     /// As saving in the app does: the file, and the Keychain's grant.
     fn save(&self, config: &ConnectionConfig) {
         self.store.upsert(config.clone()).unwrap();
-        grant::update(self.secrets.as_ref(), None, config).unwrap();
+        grant::update(self.secrets.as_ref(), config).unwrap();
     }
 
     async fn call(&self, call: Call) -> Result<Value, Refusal> {
@@ -289,7 +289,7 @@ struct Swaps {
 impl Approver for Swaps {
     fn approve<'a>(&'a self, _: ApprovalRequest) -> BoxFuture<'a, Decision> {
         self.store.upsert(self.then.clone()).unwrap();
-        grant::update(self.secrets.as_ref(), None, &self.then).unwrap();
+        grant::update(self.secrets.as_ref(), &self.then).unwrap();
         Box::pin(async { Decision::Run })
     }
 }

@@ -50,16 +50,11 @@ pub(crate) fn fingerprint(c: &ConnectionConfig) -> String {
         .collect()
 }
 
-/// Call after the app saves a data source and its secrets. `before` is the
-/// source as it was saved until now.
-pub fn update(
-    store: &dyn SecretStore,
-    before: Option<&ConnectionConfig>,
-    config: &ConnectionConfig,
-) -> AppResult<()> {
+/// Call after the app saves a data source and its secrets.
+pub fn update(store: &dyn SecretStore, config: &ConnectionConfig) -> AppResult<()> {
     let account = ai_account(&config.id);
     if config.effective_ai_access() == AiAccess::Off {
-        return revoke(store, &account, before);
+        return Ok(());
     }
     let stored = Stored {
         settings: fingerprint(config),
@@ -72,23 +67,29 @@ pub fn update(
     store.set(&account, &text)
 }
 
-/// A grant left behind would come back with the old settings, so a failure to
-/// remove one is reported. A keychain that cannot even be read does not stop
-/// the save of a source that did not have access.
-fn revoke(
+/// Call before the app saves a data source: with access off, its grant is
+/// removed first. A grant left behind would come back with the old settings, so
+/// if it cannot be removed nothing is saved, and saving again tries again.
+/// `before` is the source as it is saved now. A keychain that cannot even be
+/// read does not stop the save of a source that did not have access.
+pub fn revoke(
     store: &dyn SecretStore,
-    account: &str,
     before: Option<&ConnectionConfig>,
+    config: &ConnectionConfig,
 ) -> AppResult<()> {
-    let Err(why) = store.delete(account) else {
+    if config.effective_ai_access() != AiAccess::Off {
+        return Ok(());
+    }
+    let account = ai_account(&config.id);
+    let Err(why) = store.delete(&account) else {
         return Ok(());
     };
     let had = before.is_some_and(|c| c.effective_ai_access() != AiAccess::Off);
-    match store.get(account) {
+    match store.get(&account) {
         Ok(None) => Ok(()),
         Err(_) if !had => Ok(()),
         _ => Err(AppError::Invalid(format!(
-            "The data source was saved with AI access off, but its grant could not be removed from the keychain: {why}. Save it again."
+            "Nothing was saved: AI access could not be removed from the keychain: {why}"
         ))),
     }
 }

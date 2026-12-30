@@ -49,7 +49,7 @@ async fn folder() -> App {
         .upsert(config.clone())
         .unwrap();
     let secrets = Arc::new(MemoryStore::default());
-    crate::mcp::grant::update(secrets.as_ref(), None, &config).unwrap();
+    crate::mcp::grant::update(secrets.as_ref(), &config).unwrap();
     App {
         secrets,
         dir,

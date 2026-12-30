@@ -253,3 +253,77 @@ async fn saving_with_ai_access_grants_it_and_saving_with_it_off_takes_it_back() 
     let account = crate::storage::secrets::ai_account(&saved.id);
     assert!(h.secrets.get(&account).unwrap().is_none());
 }
+
+/// A keychain that, once locked, neither reads nor deletes the AI grant.
+#[derive(Default)]
+struct Locks {
+    inner: MemoryStore,
+    locked: std::sync::atomic::AtomicBool,
+}
+
+impl Locks {
+    fn check(&self, account: &str) -> AppResult<()> {
+        let locked = self.locked.load(std::sync::atomic::Ordering::SeqCst);
+        if locked && account.ends_with(":ai") {
+            return Err(AppError::Invalid("the keychain is locked".into()));
+        }
+        Ok(())
+    }
+}
+
+impl SecretStore for Locks {
+    fn get(&self, account: &str) -> AppResult<Option<crate::storage::secrets::Secret>> {
+        self.check(account)?;
+        self.inner.get(account)
+    }
+    fn set(&self, account: &str, value: &str) -> AppResult<()> {
+        self.inner.set(account, value)
+    }
+    fn delete(&self, account: &str) -> AppResult<()> {
+        self.check(account)?;
+        self.inner.delete(account)
+    }
+}
+
+#[tokio::test]
+async fn access_is_not_saved_as_off_until_its_grant_is_gone() {
+    let h = Harness::new().await;
+    let keychain = Arc::new(Locks::default());
+    let app = test::mock_app();
+    app.manage(AppState {
+        log: crate::storage::errorlog::ErrorLog::new(h.dir.join("errors2.log"), "0".into()),
+        store: h.state().store.clone(),
+        secrets: keychain.clone(),
+        history: History::open_memory().await.unwrap(),
+        history_set_aside: None,
+        conns: Default::default(),
+        exports: Default::default(),
+        dir: h.dir.clone(),
+    });
+    let mut config = server("localhost");
+    config.advanced.ai_access = crate::connection::config::AiAccess::Allow;
+    let saved = save_connection(config, typed("pw"), app.state())
+        .await
+        .unwrap();
+    let mut off = saved.clone();
+    off.advanced.ai_access = crate::connection::config::AiAccess::Off;
+
+    keychain
+        .locked
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    for attempt in 1..=2 {
+        let refused = save_connection(off.clone(), Secrets::default(), app.state()).await;
+        assert!(refused.is_err(), "attempt {attempt}");
+        let kept = h.state().store.get(&saved.id).unwrap();
+        assert_eq!(kept.advanced.ai_access, saved.advanced.ai_access);
+    }
+
+    keychain
+        .locked
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    save_connection(off, Secrets::default(), app.state())
+        .await
+        .unwrap();
+    let account = crate::storage::secrets::ai_account(&saved.id);
+    assert!(keychain.get(&account).unwrap().is_none());
+}
