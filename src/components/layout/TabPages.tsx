@@ -2,7 +2,7 @@ import { lazy, Suspense, type ReactNode } from "react";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { HistoryView } from "@/components/console/HistoryView";
 import { TableView } from "@/components/table/TableView";
-import type { ConnectionConfig, HistoryEntry } from "@/lib/api";
+import type { ConnectionConfig, HistoryEntry, RoutineKind } from "@/lib/api";
 import type { Conn, Status, Tab, TableViewMode } from "@/lib/types";
 
 // Screens that are not needed to start working load when they are first opened.
@@ -11,6 +11,8 @@ const CompareView = lazy(() => import("@/components/schema/CompareView").then((m
 const RedisView = lazy(() => import("@/components/redis/RedisView").then((m) => ({ default: m.RedisView })));
 const CollectionView = lazy(() => import("@/components/mongo/CollectionView").then((m) => ({ default: m.CollectionView })));
 const DiagramView = lazy(() => import("@/components/schema/DiagramView").then((m) => ({ default: m.DiagramView })));
+
+const RoutineView = lazy(() => import("@/components/routines/RoutineView").then((m) => ({ default: m.RoutineView })));
 
 const noop = () => undefined;
 
@@ -48,10 +50,12 @@ interface Props {
   /** Saved data sources, for history entries. */
   saved: ConnectionConfig[];
   registerRun: (fn: (() => void) | null) => void;
+  onRoutineSaved: (key: string, kind: RoutineKind, name: string) => void;
+  onDropRoutine: (conn: Conn, schema: string, kind: RoutineKind, name: string) => void;
 }
 
 /** Every open tab's page, shown or hidden. */
-export function TabPages({ tabs, activeKey, conns, sqlConns, importTick, onStatus, onTableView, onColumnRequestDone, onOpenTable, onOpenConsole, onOpenHistory, onOpenFromHistory, onRefresh, onTxn, onUnsaved, saved, registerRun }: Props) {
+export function TabPages({ tabs, activeKey, conns, sqlConns, importTick, onStatus, onTableView, onColumnRequestDone, onOpenTable, onOpenConsole, onOpenHistory, onOpenFromHistory, onRefresh, onTxn, onUnsaved, saved, registerRun, onRoutineSaved, onDropRoutine }: Props) {
   return (
     <>
       {tabs.map((t) => {
@@ -86,6 +90,20 @@ export function TabPages({ tabs, activeKey, conns, sqlConns, importTick, onStatu
                 onTxn={(open) => onTxn(t.key, open)}
                 onOpenInEditor={(sql) => onOpenConsole(conn, sql, false)}
                 registerRun={registerRun}
+              />,
+            );
+          case "routine":
+            return pane(
+              <RoutineView
+                conn={conn}
+                schema={t.schema}
+                routineKind={t.routineKind}
+                name={t.name}
+                active={active}
+                onUnsaved={(dirty) => onUnsaved(t.key, dirty)}
+                onSaved={(kind, name) => onRoutineSaved(t.key, kind, name)}
+                onDrop={(kind, name) => onDropRoutine(conn, t.schema, kind, name)}
+                onRefresh={() => onRefresh(conn)}
               />,
             );
           case "diagram":

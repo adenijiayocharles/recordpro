@@ -3129,3 +3129,9 @@ textarea.json-input.layered {
 .menu-item:active:not([aria-disabled="true"]) {
   filter: brightness(0.9);
 }
+
+/* A function or procedure's tab: its buttons, any banner, then the code, then results. */
+.routine { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.routine > .banner { margin: 8px 12px 0; display: flex; align-items: center; gap: 12px; }
+.routine-editor { flex: 1 1 60%; min-height: 0; display: flex; flex-direction: column; }
+.routine-editor > * { flex: 1; min-height: 0; }

@@ -1,7 +1,9 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { api, type TableAction } from "@/lib/api";
+import { routineKey } from "@/lib/db/routines";
 import { afterClose, afterDrop, afterSchemaDrop, afterTableAction, tabConnId } from "@/lib/app/tabs";
 import type { ColumnActionName, Conn, Tab, TableViewMode } from "@/lib/types";
+import type { RoutineKind } from "@/lib/api";
 
 /** A question that has to be answered before work is thrown away. */
 export interface PendingClose {
@@ -30,6 +32,8 @@ export function useTabs(onActiveChanged: () => void) {
   const compares = useRef(0);
   const filters = useRef(0);
   const columnAsks = useRef(0);
+  const routines = useRef(0);
+  const runAsks = useRef(0);
 
   const activeTab = tabs.find((t) => t.key === activeKey) ?? null;
   /** For work that finishes later and must see the tabs as they are by then. */
@@ -63,6 +67,24 @@ export function useTabs(onActiveChanged: () => void) {
   };
 
   const clearColumnRequest = (key: string) => setTabs((ts) => ts.map((t) => (t.kind === "table" && t.key === key ? { ...t, columnRequest: undefined } : t)));
+
+  /** `name` is null for a new one. `run` opens the run form, and again if the tab is already open. */
+  const openRoutine = (conn: Conn, schema: string, routineKind: RoutineKind, name: string | null, run?: boolean) => {
+    const key = name === null ? `routine:new:${++routines.current}` : routineKey(conn.id, schema, routineKind, name);
+    const asked = run ? ++runAsks.current : undefined;
+    setTabs((ts) => ts.map((t) => (t.kind === "routine" && t.key === key && asked ? { ...t, run: asked } : t)));
+    openTab({ key, kind: "routine", connId: conn.id, schema, routineKind, name, title: name ?? `new ${routineKind}`, run: asked });
+  };
+
+  /** A new routine's tab becomes the tab of what was saved. */
+  const routineSaved = (oldKey: string, routineKind: RoutineKind, name: string) => {
+    const old = latest.current.tabs.find((t) => t.key === oldKey);
+    if (!old || old.kind !== "routine" || old.name !== null) return;
+    const key = routineKey(old.connId, old.schema, routineKind, name);
+    unsaved.current.delete(oldKey);
+    setTabs((ts) => ts.filter((t) => t.key !== key).map((t) => (t.key === oldKey ? { ...old, key, routineKind, name, title: name } : t)));
+    setActiveKey((active) => (active === oldKey ? key : active));
+  };
 
   const openDiagram = (conn: Conn, schema: string, focus?: string) => {
     const key = `diagram:${conn.id}/${schema}`;
@@ -198,7 +220,13 @@ export function useTabs(onActiveChanged: () => void) {
     }
   };
 
+  /** A dropped routine's tab goes, whatever it held. */
+  const routineDropped = (connId: string, schema: string, routineKind: RoutineKind, name: string) => closeNow([routineKey(connId, schema, routineKind, name)]);
+
   return {
+    openRoutine,
+    routineSaved,
+    routineDropped,
     applySchemaDrop,
     applyTableAction,
     tabs,

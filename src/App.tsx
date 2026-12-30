@@ -36,6 +36,7 @@ import { useKeyboardMenu } from "@/lib/hooks/useKeyboardMenu";
 import { useShortcuts } from "@/lib/hooks/useShortcuts";
 import { secretStore } from "@/lib/app/platform";
 
+const DropRoutineDialog = lazy(() => import("@/components/routines/DropRoutineDialog").then((m) => ({ default: m.DropRoutineDialog })));
 const NewViewDialog = lazy(() => import("@/components/dialogs/NewViewDialog").then((m) => ({ default: m.NewViewDialog })));
 const DropSchemaDialog = lazy(() => import("@/components/dialogs/DropSchemaDialog").then((m) => ({ default: m.DropSchemaDialog })));
 const NewSchemaDialog = lazy(() => import("@/components/dialogs/NewSchemaDialog").then((m) => ({ default: m.NewSchemaDialog })));
@@ -46,7 +47,7 @@ const ImportDialog = lazy(() => import("@/components/dialogs/ImportDialog").then
 
 export default function App() {
   const { open: dialogs, show, close } = useDialogs();
-  const { connect: dialog, settings, remove: removing, importData: importing, newTable: creating, newView: creatingView, newSchema: creatingSchema, dropSchema: droppingSchema, exportSchema: scripting, tableAction: acting, exportData: exporting, production: prodAsk } = dialogs;
+  const { connect: dialog, settings, remove: removing, importData: importing, newTable: creating, newView: creatingView, newSchema: creatingSchema, dropSchema: droppingSchema, exportSchema: scripting, tableAction: acting, exportData: exporting, production: prodAsk, dropRoutine: droppingRoutine } = dialogs;
   const [saved, setSaved] = useState<ConnectionConfig[]>([]);
   const [conns, setConns] = useState<Conn[]>([]);
   const update = useUpdate();
@@ -78,6 +79,9 @@ export default function App() {
     openDiagram,
     openCollection,
     openRedis,
+    openRoutine,
+    routineSaved,
+    routineDropped,
     openCompare,
     openConsole,
     openHistory,
@@ -449,6 +453,20 @@ export default function App() {
       />
     </Suspense>
   );
+  const dropRoutineEl = droppingRoutine && (
+    <Suspense fallback={null}>
+      <DropRoutineDialog
+        {...droppingRoutine}
+        onClose={() => close("dropRoutine")}
+        onDone={() => {
+          const { conn, schema, routineKind, name } = droppingRoutine;
+          close("dropRoutine");
+          routineDropped(conn.id, schema, routineKind, name);
+          void refresh(conn);
+        }}
+      />
+    </Suspense>
+  );
   const exportSchemaEl = scripting && (
     <Suspense fallback={null}>
       <ExportSchemaDialog conn={scripting.conn} schema={scripting.schema} onClose={() => close("exportSchema")} />
@@ -554,6 +572,8 @@ export default function App() {
           onTableAction={(conn, schema, table, action) => show("tableAction", { conn, schema, table, action })}
           onExport={(conn, schema, table) => show("exportData", { conn, source: { kind: "table", schema, table, columns: conn.schema.schemas.find((s) => s.name === schema)?.tables.find((t) => t.name === table)?.columns.map((c) => c.name) ?? [] } })}
           onOpenConsole={openConsole}
+          onOpenRoutine={openRoutine}
+          onDropRoutine={(conn, schema, routineKind, name) => show("dropRoutine", { conn, schema, routineKind, name })}
           onConnect={(c) => void connectConfig(c)}
           onDisconnect={disconnect}
           onRefresh={refresh}
@@ -590,6 +610,8 @@ export default function App() {
             onUnsaved={setUnsaved}
             saved={saved}
             registerRun={registerRun}
+            onRoutineSaved={routineSaved}
+            onDropRoutine={(conn, schema, routineKind, name) => show("dropRoutine", { conn, schema, routineKind, name })}
           />
           {!activeTab && (
             <div className="main-empty">
@@ -622,6 +644,7 @@ export default function App() {
       {newViewEl}
       {newSchemaEl}
       {exportSchemaEl}
+      {dropRoutineEl}
       {tableActionEl}
       {dropSchemaEl}
       {/* Over any dialog that led to the question. */}

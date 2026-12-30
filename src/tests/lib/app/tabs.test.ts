@@ -103,3 +103,10 @@ describe("dropping a schema", () => {
     expect(afterSchemaDrop(open, "t2", "a", "main")).toMatchObject({ activeKey: "t2", activeChanged: false });
   });
 });
+
+describe("routine tabs and a dropped database", () => {
+  it("closes them with it", () => {
+    const routine: Tab = { key: "r", kind: "routine", connId: "a", schema: "main", routineKind: "function", name: "f", title: "f" };
+    expect(afterSchemaDrop([routine, history], "r", "a", "main").rest).toEqual([history]);
+  });
+});
