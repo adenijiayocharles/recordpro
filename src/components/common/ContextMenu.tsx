@@ -1,3 +1,4 @@
+import { Icon, PATHS } from "@/components/common/Icon";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export type MenuItem =
@@ -146,7 +147,11 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
             >
               <span className="menu-label">{it.label}</span>
               {it.shortcut && <span className="menu-shortcut">{it.shortcut}</span>}
-              {it.submenu && <span className="menu-chevron" aria-hidden="true">›</span>}
+              {it.submenu && (
+                <span className="menu-chevron" aria-hidden="true">
+                  <Icon d={PATHS.chevron} size={12} width={2.2} />
+                </span>
+              )}
             </button>
             {open?.at === i && it.submenu && (
               <div

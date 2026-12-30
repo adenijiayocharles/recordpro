@@ -1,5 +1,5 @@
 //! The native menu bar. Everything the web page can do on its own is sent to it as a `menu` event
-//! carrying the item's id (`new-source`, `open-file`, `import`, `settings`, `close-tab`); the rest
+//! carrying the item's id (see `IDS`); the rest
 //! are the system's own items (Cut, Copy, Hide, Quit...), labelled with the app's name.
 
 use tauri::menu::{AboutMetadata, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -9,7 +9,17 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 pub const APP_NAME: &str = "RecordPro";
 
 /// The ids the page understands, in one place so the two sides agree.
-pub const IDS: [&str; 5] = ["new-source", "open-file", "import", "settings", "close-tab"];
+pub const IDS: [&str; 9] = [
+    "new-source",
+    "open-file",
+    "import",
+    "settings",
+    "update",
+    "close-tab",
+    "zoom-in",
+    "zoom-out",
+    "zoom-reset",
+];
 
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let item = |id: &str, label: &str, accelerator: Option<&str>| {
@@ -21,6 +31,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let import = item("import", "Import Connections…", None)?;
     // No accelerator: the Settings shortcut can be changed in Settings, and the page owns it.
     let settings = item("settings", "Settings…", None)?;
+    let update = item("update", "Update and Restart…", None)?;
     let close_tab = item("close-tab", "Close Tab", Some("CmdOrCtrl+W"))?;
     // Not the system's own Close Window, which takes Cmd+W for itself and would close the window
     // instead of the tab. This one goes through the window's normal close, so the app can still ask
@@ -45,6 +56,8 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &new_source,
             &open_file,
             &import,
+            &sep()?,
+            &update,
             &sep()?,
             &close_tab,
             &close_window,
@@ -71,11 +84,20 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &PredefinedMenuItem::select_all(app, None)?,
         ],
     )?;
+    let zoom_in = item("zoom-in", "Zoom In", Some("CmdOrCtrl+="))?;
+    let zoom_out = item("zoom-out", "Zoom Out", Some("CmdOrCtrl+-"))?;
+    let zoom_reset = item("zoom-reset", "Actual Size", Some("CmdOrCtrl+0"))?;
     let view = Submenu::with_items(
         app,
         "View",
         true,
-        &[&PredefinedMenuItem::fullscreen(app, None)?],
+        &[
+            &zoom_reset,
+            &zoom_in,
+            &zoom_out,
+            &sep()?,
+            &PredefinedMenuItem::fullscreen(app, None)?,
+        ],
     )?;
     let window = Submenu::with_items(
         app,

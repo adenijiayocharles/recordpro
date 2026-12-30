@@ -19,6 +19,8 @@ fn the_window_gets_only_the_permissions_it_uses() {
             "core:default",
             // Closing the window after asking about unsaved work.
             "core:window:allow-destroy",
+            // The Interface size setting and the View menu's zoom.
+            "core:webview:allow-set-webview-zoom",
             "dialog:allow-open",
             "dialog:allow-save",
             "updater:allow-check",

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createUpdater, type Found } from "@/lib/app/updater";
+import { createUpdater, updateFromMenu, type Found } from "@/lib/app/updater";
 
 const found = (version = "0.2.0", install?: Found["install"]): Found => ({
   version,
@@ -201,5 +201,42 @@ describe("an installer that closes the app", () => {
     await u.install(async () => true);
     expect(u.getState()).toEqual({ phase: "error", message: "blocked" });
     expect(relaunch).not.toHaveBeenCalled();
+  });
+});
+
+describe("Update and Restart in the File menu", () => {
+  const ui = () => ({ ask: vi.fn(), showStatus: vi.fn(), mayRestart: vi.fn(async () => false) });
+  const found = { version: "9.9.9", notes: null, install: async () => {} };
+
+  it("checks first, showing where the answer appears, and asks before installing what it finds", async () => {
+    const check = vi.fn(async () => found);
+    const u = createUpdater({ check, relaunch: async () => {} });
+    const screen = ui();
+    await updateFromMenu(u, screen);
+    expect(screen.showStatus).toHaveBeenCalled();
+    expect(screen.ask).toHaveBeenCalled();
+    // Asked again with the update already known, it goes straight to the question.
+    const again = ui();
+    await updateFromMenu(u, again);
+    expect(again.showStatus).not.toHaveBeenCalled();
+    expect(again.ask).toHaveBeenCalled();
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks nothing when there is nothing newer", async () => {
+    const screen = ui();
+    await updateFromMenu(createUpdater({ check: async () => null, relaunch: async () => {} }), screen);
+    expect(screen.showStatus).toHaveBeenCalled();
+    expect(screen.ask).not.toHaveBeenCalled();
+  });
+
+  it("restarts into an update already installed", async () => {
+    const u = createUpdater({ check: async () => found, relaunch: async () => {} });
+    await u.checkNow();
+    await u.install(async () => false);
+    const screen = ui();
+    await updateFromMenu(u, screen);
+    expect(screen.mayRestart).toHaveBeenCalled();
+    expect(screen.ask).not.toHaveBeenCalled();
   });
 });

@@ -1,3 +1,4 @@
+import { Icon, PATHS } from "@/components/common/Icon";
 import { forwardRef, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { dateText, monthGrid, splitPicked, type PickerKind } from "@/lib/grid/datePick";
@@ -70,9 +71,13 @@ export const DatePicker = forwardRef<HTMLDivElement, Props>(function DatePicker(
       {kind !== "time" && (
         <>
           <div className="dp-head">
-            <button type="button" aria-label="Previous month" onClick={() => step(-1)}>‹</button>
+            <button type="button" aria-label="Previous month" onClick={() => step(-1)}>
+              <Icon d={PATHS.chevronLeft} size={14} width={2.2} />
+            </button>
             <b>{MONTHS[view.m]} {view.y}</b>
-            <button type="button" aria-label="Next month" onClick={() => step(1)}>›</button>
+            <button type="button" aria-label="Next month" onClick={() => step(1)}>
+              <Icon d={PATHS.chevron} size={14} width={2.2} />
+            </button>
           </div>
           <div className="dp-grid" role="grid">
             {DAYS.map((d) => (

@@ -10,6 +10,7 @@ export const PATHS = {
   close: "M6 6l12 12M18 6 6 18",
   check: "m5 12 5 5 9-10",
   chevron: "M9 6l6 6-6 6",
+  chevronLeft: "M15 6l-6 6 6 6",
   prev: "M15 6l-6 6 6 6",
   next: "M9 6l6 6-6 6",
   reload: "M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5",

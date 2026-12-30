@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatCount } from "@/lib/grid/format";
 import { api, errorMessage, type ColumnInfo, type CompareResult } from "@/lib/api";
-import { changeText, defaultKey, sharedColumns } from "@/lib/db/compareView";
+import { defaultKey, sharedColumns, shownValue } from "@/lib/db/compareView";
 import type { Conn, Status } from "@/lib/types";
 import { Icon, PATHS } from "@/components/common/Icon";
 import { Button, Select } from "@/components/common/ui";
@@ -31,15 +31,18 @@ function columnsOf(conns: Conn[], p: Pick): ColumnInfo[] {
   return conns.find((c) => c.id === p.connId)?.schema.schemas.find((s) => s.name === p.schema)?.tables.find((t) => t.name === p.table)?.columns ?? [];
 }
 
-function Side({ title, conns, value, onChange, rows }: { title: string; conns: Conn[]; value: Pick; onChange: (p: Pick) => void; rows: number | null }) {
+type Letter = "A" | "B";
+type Kind = CompareResult["rows"][number]["kind"];
+
+function Side({ letter, conns, value, onChange, rows }: { letter: Letter; conns: Conn[]; value: Pick; onChange: (p: Pick) => void; rows: number | null }) {
   const conn = conns.find((c) => c.id === value.connId);
   const schemas = conn?.schema.schemas ?? [];
   const tables = schemas.find((s) => s.name === value.schema)?.tables ?? [];
   return (
-    <div className="cmp-side">
-      <span className="export-label">{title}</span>
+    <div className="cmp-side" role="group" aria-label={`Table ${letter}`}>
+      <span className={"cmp-tag " + letter.toLowerCase()}>{letter}</span>
       <Select
-        aria-label={`${title} data source`}
+        aria-label={`${letter} data source`}
         value={value.connId}
         onChange={(e) => {
           const c = conns.find((x) => x.id === e.target.value);
@@ -52,29 +55,70 @@ function Side({ title, conns, value, onChange, rows }: { title: string; conns: C
           </option>
         ))}
       </Select>
-      <div className="cmp-pair">
-        {schemas.length > 1 && (
-          <Select
-            aria-label={`${title} schema`}
-            value={value.schema}
-            onChange={(e) => onChange({ ...value, schema: e.target.value, table: schemas.find((s) => s.name === e.target.value)?.tables[0]?.name ?? "" })}
-          >
-            {schemas.map((s) => (
-              <option key={s.name} value={s.name}>
-                {s.name}
-              </option>
-            ))}
-          </Select>
-        )}
-        <Select aria-label={`${title} table`} value={value.table} onChange={(e) => onChange({ ...value, table: e.target.value })}>
-          {tables.map((t) => (
-            <option key={t.name} value={t.name}>
-              {t.name}
+      {schemas.length > 1 && (
+        <Select
+          aria-label={`${letter} schema`}
+          value={value.schema}
+          onChange={(e) => onChange({ ...value, schema: e.target.value, table: schemas.find((s) => s.name === e.target.value)?.tables[0]?.name ?? "" })}
+        >
+          {schemas.map((s) => (
+            <option key={s.name} value={s.name}>
+              {s.name}
             </option>
           ))}
         </Select>
-      </div>
-      <span className="dim">{rows === null ? " " : `${formatCount(rows)} rows`}</span>
+      )}
+      <Select aria-label={`${letter} table`} value={value.table} onChange={(e) => onChange({ ...value, table: e.target.value })}>
+        {tables.map((t) => (
+          <option key={t.name} value={t.name}>
+            {t.name}
+          </option>
+        ))}
+      </Select>
+      {rows !== null && <span className="cmp-rows">{formatCount(rows)} rows</span>}
+    </div>
+  );
+}
+
+/** The columns rows are matched on: a button that opens a list of ticks. */
+function KeyPicker({ columns, chosen, onToggle }: { columns: ColumnInfo[]; chosen: string[]; onToggle: (name: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  // Not on blur: the Mac's web view does not focus a clicked checkbox, so the list would shut first.
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => {
+      if (!box.current?.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("mousedown", away, true);
+    return () => window.removeEventListener("mousedown", away, true);
+  }, [open]);
+  const ticked = (name: string) => chosen.some((k) => k.toLowerCase() === name.toLowerCase());
+  return (
+    <div
+      className="cmp-key"
+      ref={box}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") setOpen(false);
+      }}
+    >
+      <span className="cmp-label">Match on</span>
+      <button type="button" className="cmp-key-button" aria-label={`Match rows on: ${chosen.join(", ") || "nothing"}`} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <span className="ellipsis">{chosen.join(", ") || "Choose columns"}</span>
+        <Icon d={PATHS.chevron} size={12} width={2.4} />
+      </button>
+      {open && (
+        <div className="cmp-key-list" role="group" aria-label="Match rows on">
+          {columns.map((c) => (
+            <label key={c.name} className="check">
+              <input type="checkbox" checked={ticked(c.name)} onChange={() => onToggle(chosen.find((k) => k.toLowerCase() === c.name.toLowerCase()) ?? c.name)} />
+              {c.name}
+              {c.primary_key && <span className="dim"> (primary key)</span>}
+            </label>
+          ))}
+          {columns.length === 0 && <span className="dim">The tables share no column names</span>}
+        </div>
+      )}
     </div>
   );
 }
@@ -95,6 +139,7 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [direction, setDirection] = useState<"lr" | "rl">("lr");
+  const [only, setOnly] = useState<Kind | null>(null);
   const [copied, flashCopy] = useFlash<"Copied" | "Copy failed">();
 
   const lcols = columnsOf(conns, left);
@@ -131,10 +176,6 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
   const lconn = conns.find((c) => c.id === left.connId);
   const rconn = conns.find((c) => c.id === right.connId);
   const name = (p: Pick, c?: Conn) => `${c?.config.name ?? p.connId}.${p.table}`;
-  // Two tables in one data source need their table names to be told apart.
-  const sameSource = left.connId === right.connId;
-  const lname = sameSource ? left.table : lconn?.config.name;
-  const rname = sameSource ? right.table : rconn?.config.name;
   const same = left.connId === right.connId && left.schema === right.schema && left.table === right.table;
 
   const run = async () => {
@@ -143,7 +184,10 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
     setError(null);
     try {
       const found = await api.compareTables({ id: left.connId, schema: left.schema, table: left.table }, { id: right.connId, schema: right.schema, table: right.table }, key, name(left, lconn), name(right, rconn));
-      if (mine === asked.current) setResult(found);
+      if (mine === asked.current) {
+        setResult(found);
+        setOnly(null);
+      }
     } catch (e) {
       if (mine !== asked.current) return;
       setResult(null);
@@ -167,6 +211,17 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
     setKey((k) => (k.includes(n) ? k.filter((x) => x !== n) : [...k, n]));
   };
   const cell = (v: string | null | undefined) => (v === null || v === undefined ? <span className="null">NULL</span> : v === "" ? <span className="dim">(empty)</span> : v);
+  const changed = direction === "lr" ? right : left;
+  const rows = result?.rows.filter((r) => only === null || r.kind === only) ?? [];
+  const skipped = result ? [...result.left_only_columns, ...result.right_only_columns] : [];
+  const filters: [Kind | null, string, number][] = result
+    ? [
+        [null, "All differences", total],
+        ["changed", "Changed", result.changed],
+        ["only_left", "Only in A", result.only_left],
+        ["only_right", "Only in B", result.only_right],
+      ]
+    : [];
 
   if (conns.length === 0) {
     return (
@@ -178,36 +233,17 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
 
   return (
     <div className="cmp">
-      <div className="cmp-head">
+      <div className="cmp-bar">
         <h1>Data compare</h1>
-        <div className="grow" />
-        <Button type="button" onClick={swap} disabled={busy}>
-          Swap sides
-        </Button>
-        <Button type="button" variant="primary" onClick={() => void run()} disabled={busy || same || key.length === 0 || !left.table || !right.table}>
+        <Side letter="A" conns={conns} value={left} onChange={setLeft} rows={result?.left_rows ?? null} />
+        <button type="button" className="icon-btn bordered" aria-label="Swap sides" onClick={swap} disabled={busy}>
+          <Icon d={PATHS.compare} size={16} />
+        </button>
+        <Side letter="B" conns={conns} value={right} onChange={setRight} rows={result?.right_rows ?? null} />
+        <KeyPicker columns={shared} chosen={key} onToggle={toggleKey} />
+        <Button type="button" variant="primary" className="cmp-run" onClick={() => void run()} disabled={busy || same || key.length === 0 || !left.table || !right.table}>
           {busy ? "Comparing…" : result ? "Compare again" : "Compare"}
         </Button>
-      </div>
-
-      <div className="cmp-sides">
-        <Side title="Left" conns={conns} value={left} onChange={setLeft} rows={result?.left_rows ?? null} />
-        <span className="cmp-arrow" aria-hidden="true">
-          <Icon d={PATHS.compare} size={20} />
-        </span>
-        <Side title="Right" conns={conns} value={right} onChange={setRight} rows={result?.right_rows ?? null} />
-        <div className="cmp-key">
-          <span className="export-label">Match rows on</span>
-          <div className="cmp-key-list" role="group" aria-label="Match rows on">
-            {shared.map((c) => (
-              <label key={c.name} className="check">
-                <input type="checkbox" checked={key.some((k) => k.toLowerCase() === c.name.toLowerCase())} onChange={() => toggleKey(key.find((k) => k.toLowerCase() === c.name.toLowerCase()) ?? c.name)} />
-                {c.name}
-                {c.primary_key && <span className="dim"> (primary key)</span>}
-              </label>
-            ))}
-            {shared.length === 0 && <span className="dim">The tables share no column names</span>}
-          </div>
-        </div>
       </div>
 
       {same && <div className="banner error">Pick two different tables.</div>}
@@ -217,89 +253,112 @@ export function CompareView({ conns, initial, active, onStatus, onOpenInEditor }
         </div>
       )}
 
+      {!result && !error && !same && (
+        <div className="main-empty">
+          <strong>{busy ? "Comparing…" : key.length === 0 ? "Choose what to match rows on" : "Ready to compare"}</strong>
+          <span>{key.length === 0 ? "Pick the columns that identify the same row in both tables." : "Pick the two tables, then press Compare."}</span>
+        </div>
+      )}
+
       {result && (
         <>
-          <div className="cmp-pills">
-            <span className="pill grey">{formatCount(result.identical)} identical</span>
-            <span className="pill blue">{formatCount(result.changed)} changed</span>
-            <span className="pill green">{formatCount(result.only_left)} only in {lname}</span>
-            <span className="pill red">{formatCount(result.only_right)} only in {rname}</span>
-            {(result.left_only_columns.length > 0 || result.right_only_columns.length > 0) && (
-              <span className="dim cmp-cols">
-                Compared {result.columns.length} shared columns. Not compared: {[...result.left_only_columns, ...result.right_only_columns].join(", ")}
+          <div className="cmp-filters">
+            {filters.map(([kind, label, n]) => (
+              <button key={label} type="button" className={"cmp-filter " + (kind ?? "all")} aria-pressed={only === kind} onClick={() => setOnly(kind)}>
+                {label} <b>{formatCount(n)}</b>
+              </button>
+            ))}
+            <span className="cmp-note">{formatCount(result.identical)} rows identical</span>
+            {skipped.length > 0 && (
+              <span className="cmp-note">
+                Compared {result.columns.length} shared columns. Not compared: {skipped.join(", ")}
               </span>
             )}
           </div>
 
-          <div className="cmp-table-wrap">
-            {result.rows.length === 0 ? (
-              <div className="main-empty">
-                <strong>No differences</strong>
-                <span>Every row matches on the {result.columns.length} shared columns.</span>
-              </div>
-            ) : (
-              <table className="t cmp-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Diff</th>
-                    {result.columns.map((c) => (
-                      <th key={c} scope="col">
-                        {c}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {result.rows.map((r, i) => (
-                    <tr key={i} className={"cmp-row " + r.kind}>
-                      <td>
-                        <span className={"pill " + (r.kind === "changed" ? "blue" : r.kind === "only_left" ? "green" : "red")}>
-                          {r.kind === "changed" ? "changed" : r.kind === "only_left" ? `only ${lname}` : `only ${rname}`}
-                        </span>
-                      </td>
-                      {result.columns.map((c, ci) => (
-                        <td key={c} className={"mono" + (r.differs[ci] ? " cmp-diff" : "")}>
-                          {r.kind === "changed" && r.differs[ci] ? changeText(r.left?.[ci] ?? null, r.right?.[ci] ?? null) : cell((r.left ?? r.right)?.[ci])}
-                        </td>
+          <div className="cmp-body">
+            <div className="cmp-table-wrap">
+              {total === 0 ? (
+                <div className="main-empty">
+                  <strong>No differences</strong>
+                  <span>Every row matches on the {result.columns.length} shared columns.</span>
+                </div>
+              ) : rows.length === 0 ? (
+                <div className="main-empty">
+                  <strong>None to list</strong>
+                  <span>There are none of these among the differences shown. The script still covers them.</span>
+                </div>
+              ) : (
+                <table className="cmp-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Difference</th>
+                      {result.columns.map((c) => (
+                        <th key={c} scope="col">
+                          {c}
+                        </th>
                       ))}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {rows.map((r, i) => (
+                      <tr key={i} className={"cmp-row " + r.kind}>
+                        <td>
+                          <span className={"cmp-tag " + (r.kind === "changed" ? "changed" : r.kind === "only_left" ? "a" : "b")}>
+                            {r.kind === "changed" ? "Changed" : r.kind === "only_left" ? "Only in A" : "Only in B"}
+                          </span>
+                        </td>
+                        {result.columns.map((c, ci) => (
+                          <td key={c} className={"mono" + (r.differs[ci] ? " cmp-diff" : "")}>
+                            {r.kind === "changed" && r.differs[ci] ? (
+                              <>
+                                <span className="cmp-a">{shownValue(r.left?.[ci] ?? null)}</span>
+                                <span className="dim"> → </span>
+                                <span className="cmp-b">{shownValue(r.right?.[ci] ?? null)}</span>
+                              </>
+                            ) : (
+                              cell((r.left ?? r.right)?.[ci])
+                            )}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            {script && total > 0 && (
+              <aside className="cmp-script" aria-label="Sync">
+                <h2>Sync script</h2>
+                <div className="cmp-directions" role="group" aria-label="Direction">
+                  <button type="button" className="cmp-filter" aria-pressed={direction === "lr"} onClick={() => setDirection("lr")}>
+                    Make B match A
+                  </button>
+                  <button type="button" className="cmp-filter" aria-pressed={direction === "rl"} onClick={() => setDirection("rl")}>
+                    Make A match B
+                  </button>
+                </div>
+                <span className="cmp-note">
+                  Changes {scriptConn?.config.name} · {changed.schema}.{changed.table}
+                </span>
+                <pre className="export-preview cmp-sql" aria-label="Sync script">
+                  {script.text}
+                </pre>
+                <div className="cmp-script-actions">
+                  <Button type="button" variant="primary" disabled={!scriptConn} onClick={() => scriptConn && onOpenInEditor(scriptConn, script.text)}>
+                    Open in editor
+                  </Button>
+                  <Button type="button" onClick={() => void copyText(script.text).then((ok) => flashCopy(ok ? "Copied" : "Copy failed"))}>
+                    {copied ?? "Copy"}
+                  </Button>
+                </div>
+                <span className="cmp-note">Nothing runs until you open it in a console and run it yourself.</span>
+              </aside>
             )}
           </div>
 
-          {script && total > 0 && (
-            <div className="cmp-script">
-              <div className="cmp-script-head">
-                <span className="export-label">Sync script</span>
-                <div className="segmented" role="tablist" aria-label="Direction">
-                  <button type="button" role="tab" aria-selected={direction === "lr"} className={"seg" + (direction === "lr" ? " active" : "")} onClick={() => setDirection("lr")}>
-                    {lname} → {rname}
-                  </button>
-                  <button type="button" role="tab" aria-selected={direction === "rl"} className={"seg" + (direction === "rl" ? " active" : "")} onClick={() => setDirection("rl")}>
-                    {rname} → {lname}
-                  </button>
-                </div>
-                <div className="grow" />
-                <Button
-                  type="button"
-                  onClick={() => void copyText(script.text).then((ok) => flashCopy(ok ? "Copied" : "Copy failed"))}
-                >
-                  {copied ?? "Copy"}
-                </Button>
-                <Button type="button" disabled={!scriptConn} onClick={() => scriptConn && onOpenInEditor(scriptConn, script.text)}>
-                  Open in editor
-                </Button>
-              </div>
-              <pre className="export-preview cmp-sql" aria-label="Sync script">
-                {script.text}
-              </pre>
-              <p className="dim">This is text only. Nothing runs until you open it in a console and run it yourself.</p>
-            </div>
-          )}
-
-          <div className="cmp-foot dim">
+          <div className="cmp-foot">
             Compared {formatCount(result.left_rows)} and {formatCount(result.right_rows)} rows in {(result.elapsed_ms / 1000).toFixed(1)} s
             {total > 0 && ` · Showing ${formatCount(result.shown)} of ${formatCount(total)} differences`}
           </div>

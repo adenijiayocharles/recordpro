@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ColumnInfo } from "@/lib/api";
-import { changeText, defaultKey, sharedColumns } from "@/lib/db/compareView";
+import { defaultKey, shownValue, sharedColumns } from "@/lib/db/compareView";
 
 const col = (name: string, primary_key = false): ColumnInfo => ({ name, data_type: "text", not_null: false, primary_key, foreign_key: false });
 
@@ -16,8 +16,7 @@ describe("compare helpers", () => {
     expect(defaultKey([col("a")], [col("a")])).toEqual([]);
   });
 
-  it("writes changes with NULL and empty text visible", () => {
-    expect(changeText("1", "2")).toBe("1 → 2");
-    expect(changeText(null, "")).toBe("NULL → ''");
+  it("writes NULL and empty text out", () => {
+    expect([shownValue("1"), shownValue(null), shownValue("")]).toEqual(["1", "NULL", "''"]);
   });
 });
