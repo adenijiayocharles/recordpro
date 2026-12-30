@@ -8,6 +8,7 @@ pub mod drivers;
 pub mod edit;
 pub mod query_error;
 pub mod quote;
+pub mod routines;
 pub mod sample;
 pub mod watch;
 pub mod words;
