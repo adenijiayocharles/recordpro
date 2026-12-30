@@ -3135,3 +3135,8 @@ textarea.json-input.layered {
 .routine > .banner { margin: 8px 12px 0; display: flex; align-items: center; gap: 12px; }
 .routine-editor { flex: 1 1 60%; min-height: 0; display: flex; flex-direction: column; }
 .routine-editor > * { flex: 1; min-height: 0; }
+.routine-results { flex: 1 1 40%; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.routine-results .grid-wrap { flex: 1; min-height: 0; }
+.routine-param { display: flex; align-items: flex-end; gap: 12px; }
+.routine-param .field { flex: 1; min-width: 0; }
+.routine-param .check { height: var(--control-h); }

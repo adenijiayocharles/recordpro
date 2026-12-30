@@ -100,6 +100,7 @@ export function TabPages({ tabs, activeKey, conns, sqlConns, importTick, onStatu
                 routineKind={t.routineKind}
                 name={t.name}
                 active={active}
+                run={t.run}
                 onUnsaved={(dirty) => onUnsaved(t.key, dirty)}
                 onSaved={(kind, name) => onRoutineSaved(t.key, kind, name)}
                 onDrop={(kind, name) => onDropRoutine(conn, t.schema, kind, name)}
