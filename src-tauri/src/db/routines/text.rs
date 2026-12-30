@@ -109,8 +109,8 @@ fn tokens(sql: &str, single: bool, double: bool) -> AppResult<Vec<Token>> {
             || (rest.starts_with("--") && rest[2..].chars().next().is_none_or(|c| c <= ' '));
         if line_comment {
             at += rest.find('\n').unwrap_or(rest.len());
-        } else if rest.starts_with("/*") {
-            at += rest[2..].find("*/").ok_or_else(unclosed)? + 4;
+        } else if let Some(comment) = rest.strip_prefix("/*") {
+            at += comment.find("*/").ok_or_else(unclosed)? + 4;
         } else if matches!(c, '`' | '\'' | '"') {
             let escapes = match c {
                 '\'' => single,

@@ -1,11 +1,14 @@
 //! Routines on MySQL and MariaDB.
 
-use sqlx::mysql::MySqlPool;
+use sqlx::mysql::{MySqlConnection, MySqlPool};
 use sqlx::{AssertSqlSafe, Row};
 
-use super::{ParamMode, Parameter, RoutineDetail, RoutineInfo, RoutineKind};
+use super::text::{check_routine, or_replace, with_name};
+use super::{ParamMode, Parameter, RoutineDetail, RoutineInfo, RoutineKind, SaveOutcome, SavePlan};
+use crate::connection::config::Driver;
 use crate::db::detail::mysql::text;
 use crate::db::drivers::mysql::quote_ident;
+use crate::db::quote::literal;
 use crate::error::{AppError, AppResult};
 
 fn kind_of(word: &str) -> RoutineKind {
@@ -109,6 +112,8 @@ pub async fn detail(
         });
     }
     Ok(RoutineDetail {
+        name,
+        kind,
         definition: text(&show, 2)?,
         sql_mode: text(&show, 1)?.unwrap_or_default(),
         charset: text(&show, 3)?.unwrap_or_default(),
@@ -116,6 +121,338 @@ pub async fn detail(
         parameters,
         returns,
     })
+}
+
+// ---- saving and dropping ----
+
+fn invalid(why: impl Into<String>) -> AppError {
+    AppError::Invalid(why.into())
+}
+
+fn qualified(schema: &str, name: &str) -> String {
+    format!("{}.{}", quote_ident(schema), quote_ident(name))
+}
+
+/// One statement, sent as written.
+async fn send(conn: &mut MySqlConnection, sql: &str) -> Result<(), String> {
+    sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
+        .execute(conn)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+async fn single(conn: &mut MySqlConnection, sql: &'static str) -> AppResult<String> {
+    let row = sqlx::raw_sql(sql).fetch_one(conn).await?;
+    Ok(text(&row, 0)?.unwrap_or_default())
+}
+
+/// The `GRANT`s that give back the permissions held on one routine.
+pub(super) async fn grants(
+    pool: &MySqlPool,
+    schema: &str,
+    name: &str,
+    kind: RoutineKind,
+) -> AppResult<Vec<String>> {
+    let rows = sqlx::query(
+        "SELECT CAST(User AS CHAR), CAST(Host AS CHAR), CAST(Proc_priv AS CHAR) FROM mysql.procs_priv \
+         WHERE Db = ? AND Routine_name = ? AND Routine_type = ? ORDER BY User, Host",
+    )
+    .bind(schema)
+    .bind(name)
+    .bind(kind.sql())
+    .fetch_all(pool)
+    .await?;
+    let mut out = Vec::new();
+    for r in &rows {
+        let held = text(r, 2)?.unwrap_or_default().to_uppercase();
+        let has = |p: &str| held.split(',').any(|h| h == p);
+        let privileges: Vec<&str> = ["EXECUTE", "ALTER ROUTINE"]
+            .into_iter()
+            .filter(|p| has(p))
+            .collect();
+        let option = has("GRANT");
+        if privileges.is_empty() && !option {
+            continue;
+        }
+        out.push(format!(
+            "GRANT {} ON {} {} TO {}@{}{}",
+            if privileges.is_empty() {
+                "USAGE".to_string()
+            } else {
+                privileges.join(", ")
+            },
+            kind.sql(),
+            qualified(schema, name),
+            literal(Driver::Mysql, &text(r, 0)?.unwrap_or_default()),
+            literal(Driver::Mysql, &text(r, 1)?.unwrap_or_default()),
+            if option { " WITH GRANT OPTION" } else { "" },
+        ));
+    }
+    Ok(out)
+}
+
+/// What a save works out before it changes anything.
+struct Prepared {
+    /// The routine as the server has it now, for an edit.
+    current: Option<RoutineDetail>,
+    /// The name as the server has it, or as written for a new routine.
+    name: String,
+    kind: RoutineKind,
+    mariadb: bool,
+    grants: Vec<String>,
+    grants_unknown: bool,
+    header: super::text::Header,
+}
+
+async fn prepare(
+    conn: &mut MySqlConnection,
+    pool: &MySqlPool,
+    schema: &str,
+    sql: &str,
+    original: Option<&RoutineDetail>,
+) -> AppResult<Prepared> {
+    let current = match original {
+        Some(o) => Some(detail(pool, schema, &o.name, o.kind).await?),
+        None => None,
+    };
+    let sql_mode = match &current {
+        Some(c) => c.sql_mode.clone(),
+        None => single(conn, "SELECT @@sql_mode").await?,
+    };
+    let header = check_routine(sql, &sql_mode)?;
+    if header.schema.as_deref().is_some_and(|s| s != schema) {
+        return Err(invalid(format!("The routine has to be in {schema}")));
+    }
+    let name = match (&current, original) {
+        (Some(current), Some(original)) => {
+            if header.kind != current.kind || !header.name.eq_ignore_ascii_case(&current.name) {
+                return Err(invalid(
+                    "A save cannot rename a routine or change its kind. Make a new one instead",
+                ));
+            }
+            if current.definition.is_none() {
+                return Err(invalid(
+                    "The server does not let this user see the code, so it could not be put back if the save failed",
+                ));
+            }
+            if current.definition != original.definition {
+                return Err(invalid(
+                    "The routine was changed on the server after you opened it. Open it again",
+                ));
+            }
+            current.name.clone()
+        }
+        _ => {
+            if listed(pool, schema, &header.name, header.kind)
+                .await?
+                .is_some()
+            {
+                return Err(invalid(format!("{} already exists", header.name)));
+            }
+            header.name.clone()
+        }
+    };
+    let kind = header.kind;
+    let mariadb = single(conn, "SELECT VERSION()").await?.contains("MariaDB");
+    let (grants, grants_unknown) = match &current {
+        Some(_) => match grants(pool, schema, &name, kind).await {
+            Ok(grants) => (grants, false),
+            Err(_) => (Vec::new(), true),
+        },
+        None => (Vec::new(), false),
+    };
+    Ok(Prepared {
+        current,
+        name,
+        kind,
+        mariadb,
+        grants,
+        grants_unknown,
+        header,
+    })
+}
+
+impl Prepared {
+    /// What replaces the routine, in order.
+    fn statements(&self, schema: &str, sql: &str) -> Vec<String> {
+        match &self.current {
+            Some(_) if self.mariadb => vec![or_replace(sql, &self.header)],
+            Some(_) => vec![
+                format!("DROP {} {}", self.kind.sql(), qualified(schema, &self.name)),
+                sql.to_string(),
+            ],
+            None => vec![sql.to_string()],
+        }
+    }
+}
+
+/// A character set or collation name, safe to write into SQL.
+fn plain(name: &str) -> AppResult<&str> {
+    if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        Ok(name)
+    } else {
+        Err(invalid(format!(
+            "The server named an odd character set: {name}"
+        )))
+    }
+}
+
+/// Puts `conn` on the database and under the settings the routine was written in.
+async fn settle(
+    conn: &mut MySqlConnection,
+    schema: &str,
+    sql: &str,
+    current: Option<&RoutineDetail>,
+) -> AppResult<()> {
+    let mut script = vec![
+        format!("USE {}", quote_ident(schema)),
+        // A running routine holds its own lock, which should not be waited on for long.
+        "SET SESSION lock_wait_timeout = 10".to_string(),
+    ];
+    if let Some(c) = current {
+        script.push(format!(
+            "SET SESSION sql_mode = {}",
+            literal(Driver::Mysql, &c.sql_mode)
+        ));
+        let charset = plain(&c.charset)?;
+        // The text goes out as UTF-8, which another character set would misread.
+        if !charset.starts_with("utf8") && !sql.is_ascii() {
+            return Err(invalid(format!(
+                "This routine was written in {charset}, so it can only be saved while it holds plain ASCII"
+            )));
+        }
+        script.push(format!(
+            "SET NAMES {charset} COLLATE {}",
+            plain(&c.collation)?
+        ));
+    }
+    for statement in script {
+        send(conn, &statement).await.map_err(invalid)?;
+    }
+    Ok(())
+}
+
+/// Creates the routine under another name and drops it again, so that a mistake
+/// or a missing permission shows before the real one is touched.
+async fn trial(
+    conn: &mut MySqlConnection,
+    schema: &str,
+    sql: &str,
+    prepared: &Prepared,
+) -> AppResult<()> {
+    let name = format!(
+        "rp_try_{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..16]
+    );
+    send(conn, &with_name(sql, &prepared.header, &name))
+        .await
+        .map_err(invalid)?;
+    let drop = format!("DROP {} {}", prepared.kind.sql(), qualified(schema, &name));
+    send(conn, &drop).await.map_err(|e| {
+        invalid(format!(
+            "Nothing was changed, but the test copy {name} could not be removed: {e}"
+        ))
+    })
+}
+
+pub(super) fn outcome(
+    create: Result<(), String>,
+    restore: Option<Result<(), String>>,
+    definition: String,
+    warnings: Vec<String>,
+) -> SaveOutcome {
+    match (create, restore) {
+        (Ok(()), _) => SaveOutcome::Saved { warnings },
+        (Err(error), Some(Ok(()))) => SaveOutcome::Restored { error },
+        (Err(error), _) => SaveOutcome::Lost { error, definition },
+    }
+}
+
+/// What saving would do, without doing it.
+pub async fn save_plan(
+    pool: &MySqlPool,
+    schema: &str,
+    sql: &str,
+    original: Option<&RoutineDetail>,
+) -> AppResult<SavePlan> {
+    let mut conn = pool.acquire().await?;
+    let prepared = prepare(&mut conn, pool, schema, sql, original).await?;
+    Ok(SavePlan {
+        statements: prepared.statements(schema, sql),
+        grants: prepared.grants,
+        grants_unknown: prepared.grants_unknown,
+    })
+}
+
+/// Replaces a routine, or creates it when `original` is `None`. MySQL cannot
+/// replace one in place, so the old one is dropped first and put back if the new
+/// one fails. `conn` is changed by this and should be closed afterwards.
+pub async fn save(
+    conn: &mut MySqlConnection,
+    pool: &MySqlPool,
+    schema: &str,
+    sql: &str,
+    original: Option<&RoutineDetail>,
+    accept_grant_loss: bool,
+) -> AppResult<SaveOutcome> {
+    let prepared = prepare(conn, pool, schema, sql, original).await?;
+    if prepared.grants_unknown && !accept_grant_loss {
+        return Err(invalid(
+            "This user cannot see the permissions granted on the routine, so saving may remove them. Accept that to save",
+        ));
+    }
+    settle(conn, schema, sql, prepared.current.as_ref()).await?;
+    let statements = prepared.statements(schema, sql);
+    let Some(current) = &prepared.current else {
+        send(conn, sql).await.map_err(invalid)?;
+        return Ok(SaveOutcome::Saved {
+            warnings: Vec::new(),
+        });
+    };
+    let definition = current.definition.clone().unwrap_or_default();
+    trial(conn, schema, sql, &prepared).await?;
+    let (create, restore) = match statements.as_slice() {
+        [drop, create] => {
+            // Failing here changes nothing.
+            send(conn, drop).await.map_err(invalid)?;
+            match send(conn, create).await {
+                Ok(()) => (Ok(()), None),
+                Err(e) => (Err(e), Some(send(conn, &definition).await)),
+            }
+        }
+        // `OR REPLACE` leaves the old one in place when it fails.
+        replace => match send(conn, &replace[0]).await {
+            Ok(()) => (Ok(()), None),
+            Err(e) => (Err(e), Some(Ok(()))),
+        },
+    };
+    let mut warnings = Vec::new();
+    if create.is_ok() || matches!(restore, Some(Ok(()))) {
+        for grant in &prepared.grants {
+            if let Err(e) = send(conn, grant).await {
+                warnings.push(format!("{grant}: {e}"));
+            }
+        }
+    }
+    Ok(outcome(create, restore, definition, warnings))
+}
+
+pub async fn drop_routine(
+    pool: &MySqlPool,
+    schema: &str,
+    name: &str,
+    kind: RoutineKind,
+) -> AppResult<()> {
+    let name = listed(pool, schema, name, kind)
+        .await?
+        .ok_or_else(|| invalid(format!("{name} is no longer there")))?;
+    let mut conn = pool.acquire().await?.detach();
+    send(&mut conn, "SET SESSION lock_wait_timeout = 10")
+        .await
+        .map_err(invalid)?;
+    let sql = format!("DROP {} {}", kind.sql(), qualified(schema, &name));
+    send(&mut conn, &sql).await.map_err(invalid)
 }
 
 #[cfg(test)]

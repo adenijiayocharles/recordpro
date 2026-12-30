@@ -34,6 +34,8 @@ export interface RoutineParameter {
 }
 
 export interface RoutineDetail {
+  name: string;
+  kind: RoutineKind;
   /** Null when the server does not let this user see the code. */
   definition: string | null;
   sql_mode: string;
@@ -42,6 +44,17 @@ export interface RoutineDetail {
   parameters: RoutineParameter[];
   returns: string | null;
 }
+
+export interface RoutineSavePlan {
+  statements: string[];
+  grants: string[];
+  grants_unknown: boolean;
+}
+
+export type RoutineSaveOutcome =
+  | { outcome: "saved"; warnings: string[] }
+  | { outcome: "restored"; error: string }
+  | { outcome: "lost"; error: string; definition: string };
 
 export type ExportKind = "tables" | "views" | "materialized_views" | "functions" | "triggers" | "events" | "types" | "sequences" | "grants";
 
@@ -593,6 +606,10 @@ export const api = {
   cancelExport: (job: string) => invoke<void>("cancel_export", { job }),
   listRoutines: (id: string, schema: string) => invoke<RoutineInfo[]>("list_routines", { id, schema }),
   routineDetail: (id: string, schema: string, name: string, kind: RoutineKind) => invoke<RoutineDetail>("routine_detail", { id, schema, name, kind }),
+  previewRoutineSave: (id: string, schema: string, sql: string, original: RoutineDetail | null) => invoke<RoutineSavePlan>("preview_routine_save", { id, schema, sql, original }),
+  saveRoutine: (id: string, schema: string, sql: string, original: RoutineDetail | null, acceptGrantLoss: boolean) =>
+    write(id, `save a routine in ${schema}`, (confirmed) => invoke<RoutineSaveOutcome>("save_routine", { id, schema, sql, original, acceptGrantLoss, confirmed })),
+  dropRoutine: (id: string, schema: string, name: string, kind: RoutineKind) => write(id, `drop ${kind} ${name}`, (confirmed) => invoke<void>("drop_routine", { id, schema, name, kind, confirmed })),
   listCharsets: (id: string) => invoke<Charset[]>("list_charsets", { id }),
   previewNewSchema: (id: string, name: string, encoding: Encoding) => invoke<Planned[]>("preview_new_schema", { id, name, encoding }),
   createSchema: (id: string, name: string, encoding: Encoding) => write(id, `create ${name}`, (confirmed) => invoke<ApplyReport>("create_schema", { id, name, encoding, confirmed })),

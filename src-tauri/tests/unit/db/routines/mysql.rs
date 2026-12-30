@@ -1,11 +1,12 @@
 use sqlx::AssertSqlSafe;
-use sqlx::mysql::MySqlPool;
+use sqlx::mysql::{MySqlConnection, MySqlPool};
 
 use super::*;
 use crate::connection::config::{ConnectionConfig, Driver};
 use crate::db::drivers::mysql::connect;
-use crate::db::routines::ParamMode;
 use crate::db::routines::text::check_routine;
+use crate::db::routines::{ParamMode, SaveOutcome};
+use crate::error::AppResult;
 
 // These need a real server (RECORDPRO_TEST_MYSQL_HOST and friends); without one they pass trivially.
 
@@ -112,4 +113,235 @@ async fn live_a_hidden_definition_is_none() {
     assert_eq!(read.parameters.len(), 3);
     limited.close().await;
     run(&pool, "DROP USER rp_exec").await;
+}
+
+async fn session(pool: &MySqlPool) -> MySqlConnection {
+    pool.acquire().await.unwrap().detach()
+}
+
+async fn read(pool: &MySqlPool, db: &str, name: &str) -> RoutineDetail {
+    detail(pool, db, name, RoutineKind::Procedure)
+        .await
+        .unwrap()
+}
+
+async fn save_as(
+    pool: &MySqlPool,
+    db: &str,
+    sql: &str,
+    original: Option<&RoutineDetail>,
+) -> AppResult<SaveOutcome> {
+    save(&mut session(pool).await, pool, db, sql, original, false).await
+}
+
+async fn leftovers(pool: &MySqlPool, db: &str) -> usize {
+    let listed = list(pool, db).await.unwrap();
+    listed
+        .iter()
+        .filter(|r| r.name.starts_with("rp_try_"))
+        .count()
+}
+
+#[test]
+fn restore_outcomes() {
+    let old = || "CREATE …".to_string();
+    assert!(matches!(
+        outcome(Ok(()), None, old(), vec!["w".into()]),
+        SaveOutcome::Saved { warnings } if warnings == ["w"]
+    ));
+    assert!(matches!(
+        outcome(Err("bad".into()), Some(Ok(())), old(), vec![]),
+        SaveOutcome::Restored { error } if error == "bad"
+    ));
+    for restore in [Some(Err("worse".to_string())), None] {
+        assert!(matches!(
+            outcome(Err("bad".into()), restore, old(), vec![]),
+            SaveOutcome::Lost { definition, .. } if definition == "CREATE …"
+        ));
+    }
+}
+
+#[tokio::test]
+async fn live_edit_replaces_the_body_and_keeps_settings() {
+    let Some((pool, db)) = live().await else {
+        return;
+    };
+    run(&pool, "DROP PROCEDURE IF EXISTS `rp we``ird`").await;
+    let mut conn = session(&pool).await;
+    for sql in [
+        "SET SESSION sql_mode = 'ANSI_QUOTES'",
+        "SET NAMES utf8mb4 COLLATE utf8mb4_bin",
+        "CREATE PROCEDURE `rp we``ird`() SELECT 'before'",
+    ] {
+        sqlx::raw_sql(sql).execute(&mut conn).await.unwrap();
+    }
+    let original = read(&pool, &db, "rp we`ird").await;
+    let sql = original
+        .definition
+        .as_deref()
+        .unwrap()
+        .replace("'before'", "'after; END'");
+    let saved = save_as(&pool, &db, &sql, Some(&original)).await.unwrap();
+    assert!(matches!(saved, SaveOutcome::Saved { .. }), "{saved:?}");
+
+    let now = read(&pool, &db, "rp we`ird").await;
+    assert_eq!(now.definition.as_deref(), Some(sql.as_str()));
+    assert_eq!(now.sql_mode, original.sql_mode);
+    assert_eq!(now.collation, original.collation);
+    assert_eq!(leftovers(&pool, &db).await, 0);
+    run(&pool, "DROP PROCEDURE `rp we``ird`").await;
+}
+
+#[tokio::test]
+async fn live_a_bad_edit_leaves_the_original() {
+    let Some((pool, db)) = live().await else {
+        return;
+    };
+    let original = read(&pool, &db, "rp_read").await;
+    let sql = original
+        .definition
+        .clone()
+        .unwrap()
+        .replace("SELECT a", "SELEC a");
+    let error = save_as(&pool, &db, &sql, Some(&original))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("syntax"), "{error}");
+    assert_eq!(
+        read(&pool, &db, "rp_read").await.definition,
+        original.definition
+    );
+    assert_eq!(leftovers(&pool, &db).await, 0);
+}
+
+#[tokio::test]
+async fn live_a_changed_routine_is_not_overwritten() {
+    let Some((pool, db)) = live().await else {
+        return;
+    };
+    let original = read(&pool, &db, "rp_read").await;
+    run(&pool, "DROP PROCEDURE rp_read").await;
+    run(&pool, "CREATE PROCEDURE rp_read() SELECT 'theirs'").await;
+    let sql = original.definition.clone().unwrap();
+    let error = save_as(&pool, &db, &sql, Some(&original))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("changed"), "{error}");
+    let now = read(&pool, &db, "rp_read").await.definition.unwrap();
+    assert!(now.contains("theirs"));
+}
+
+#[tokio::test]
+async fn live_a_new_routine_is_created_once_and_dropped() {
+    let Some((pool, db)) = live().await else {
+        return;
+    };
+    run(&pool, "DROP PROCEDURE IF EXISTS rp_new").await;
+    let sql = "CREATE PROCEDURE rp_new()\nBEGIN\n  SELECT 1;\nEND";
+    save_as(&pool, &db, sql, None).await.unwrap();
+    let again = save_as(&pool, &db, sql, None).await.unwrap_err();
+    assert!(again.to_string().contains("already"), "{again}");
+    let elsewhere = save_as(&pool, &db, "CREATE PROCEDURE mysql.rp_new() SELECT 1", None).await;
+    assert!(elsewhere.is_err());
+    drop_routine(&pool, &db, "rp_new", RoutineKind::Procedure)
+        .await
+        .unwrap();
+    assert!(
+        detail(&pool, &db, "rp_new", RoutineKind::Procedure)
+            .await
+            .is_err()
+    );
+    assert!(
+        drop_routine(&pool, &db, "rp_new", RoutineKind::Procedure)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn live_save_keeps_grants() {
+    let Some((pool, db)) = live().await else {
+        return;
+    };
+    for sql in [
+        "DROP USER IF EXISTS rp_grantee".to_string(),
+        "CREATE USER rp_grantee IDENTIFIED BY 'rp-grantee-1'".to_string(),
+        format!("GRANT EXECUTE ON PROCEDURE `{db}`.rp_read TO rp_grantee WITH GRANT OPTION"),
+    ] {
+        run(&pool, &sql).await;
+    }
+    let original = read(&pool, &db, "rp_read").await;
+    let sql = original.definition.clone().unwrap().replace("x;y", "z");
+    let plan = save_plan(&pool, &db, &sql, Some(&original)).await.unwrap();
+    assert!(!plan.grants_unknown);
+    assert!(
+        plan.grants.iter().any(|g| g.contains("rp_grantee")),
+        "{plan:?}"
+    );
+    assert_eq!(plan.statements.len(), 2);
+    let saved = save_as(&pool, &db, &sql, Some(&original)).await.unwrap();
+    assert!(
+        matches!(&saved, SaveOutcome::Saved { warnings } if warnings.is_empty()),
+        "{saved:?}"
+    );
+    let after = grants(&pool, &db, "rp_read", RoutineKind::Procedure)
+        .await
+        .unwrap();
+    let kept = after.iter().find(|g| g.contains("rp_grantee")).unwrap();
+    assert!(
+        kept.contains("EXECUTE") && kept.ends_with("WITH GRANT OPTION"),
+        "{kept}"
+    );
+    run(&pool, "DROP USER rp_grantee").await;
+}
+
+#[tokio::test]
+async fn live_a_function_the_user_may_not_create_leaves_the_original() {
+    let Some((pool, db)) = live().await else {
+        return;
+    };
+    for sql in [
+        "DROP USER IF EXISTS rp_writer".to_string(),
+        "CREATE USER rp_writer IDENTIFIED BY 'rp-writer-1'".to_string(),
+        format!("GRANT ALL ON `{db}`.* TO rp_writer"),
+        "GRANT SHOW_ROUTINE ON *.* TO rp_writer".to_string(),
+    ] {
+        run(&pool, &sql).await;
+    }
+    let (mut cfg, _) = config().unwrap();
+    cfg.user = "rp_writer".into();
+    let limited = connect(&cfg, Some("rp-writer-1"), None).await.unwrap();
+    let original = detail(&limited, &db, "rp_double", RoutineKind::Function)
+        .await
+        .unwrap();
+    let sql = original
+        .definition
+        .clone()
+        .unwrap()
+        .replace("n * 2", "n * 3");
+    let plan = save_plan(&limited, &db, &sql, Some(&original))
+        .await
+        .unwrap();
+    assert!(plan.grants_unknown, "this user cannot read the grant table");
+    let refused = save_as(&limited, &db, &sql, Some(&original))
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("permissions"), "{refused}");
+    let tried = save(
+        &mut session(&limited).await,
+        &limited,
+        &db,
+        &sql,
+        Some(&original),
+        true,
+    )
+    .await;
+    assert!(tried.is_err(), "{tried:?}");
+    let now = detail(&pool, &db, "rp_double", RoutineKind::Function)
+        .await
+        .unwrap();
+    assert_eq!(now.definition, original.definition);
+    assert_eq!(leftovers(&pool, &db).await, 0);
+    limited.close().await;
+    run(&pool, "DROP USER rp_writer").await;
 }

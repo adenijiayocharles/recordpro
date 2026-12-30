@@ -47,6 +47,8 @@ pub struct Parameter {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoutineDetail {
+    pub name: String,
+    pub kind: RoutineKind,
     /// `None` when the server does not let this user see the code.
     pub definition: Option<String>,
     /// The settings it was written under, which a save keeps.
@@ -56,4 +58,25 @@ pub struct RoutineDetail {
     pub parameters: Vec<Parameter>,
     /// The type a function returns.
     pub returns: Option<String>,
+}
+
+/// What saving a routine will run, and what it may cost.
+#[derive(Debug, Clone, Serialize)]
+pub struct SavePlan {
+    pub statements: Vec<String>,
+    /// Permissions on the routine itself, granted again afterwards.
+    pub grants: Vec<String>,
+    /// This user may not see them, so they may be lost.
+    pub grants_unknown: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum SaveOutcome {
+    /// `warnings` are permissions that could not be granted again.
+    Saved { warnings: Vec<String> },
+    /// The new code failed and the old code is back.
+    Restored { error: String },
+    /// Both failed, so the routine is gone. `definition` is what it was.
+    Lost { error: String, definition: String },
 }

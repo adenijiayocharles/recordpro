@@ -234,3 +234,50 @@ async fn a_count_is_asked_apart_from_the_page_and_follows_the_filter() {
     assert_eq!(count(Some("id = 1")).await.unwrap(), 1);
     assert!(count(Some("nonsense =")).await.is_err());
 }
+
+#[tokio::test]
+async fn routines_are_only_changed_where_changes_are_allowed() {
+    use crate::commands::routines::{drop_routine, save_routine};
+    use crate::db::routines::RoutineKind;
+    let h = Harness::new().await;
+    for (production, read_only, schema, confirmed, why) in [
+        (true, false, "shop", false, "production"),
+        (false, true, "shop", true, "read-only"),
+        (false, false, "mysql", true, "server's own"),
+        (false, false, "shop", true, "not available"),
+    ] {
+        let id = h
+            .open(AdvancedConfig {
+                production,
+                read_only,
+                ..AdvancedConfig::default()
+            })
+            .await;
+        let saved = save_routine(
+            id.clone(),
+            schema.into(),
+            "CREATE PROCEDURE p() SELECT 1".into(),
+            None,
+            false,
+            confirmed,
+            h.state(),
+        )
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(saved.contains(why), "{saved}");
+        let dropped = drop_routine(
+            id,
+            schema.into(),
+            "p".into(),
+            RoutineKind::Procedure,
+            confirmed,
+            h.state(),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(dropped.contains(why), "{dropped}");
+    }
+}
