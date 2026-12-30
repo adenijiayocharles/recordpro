@@ -1,3 +1,4 @@
+import { visible } from "@/lib/app/visible";
 import { useEffect, useState } from "react";
 import { formatCount } from "@/lib/grid/format";
 import { useSettings } from "@/lib/app/settings";
@@ -87,7 +88,7 @@ export function HistoryView({ conns, saved, active, onOpen }: Props) {
                 <span className="history-meta">
                   <span className={"dot small " + (e.status === "ok" ? "dot-ok" : "dot-bad")} />
                   {e.connection} · {when(e.ts_ms)}
-                  {e.client && ` · via ${e.client}`}
+                  {e.client && ` · via ${visible(e.client)}`}
                 </span>
               </button>
             </li>

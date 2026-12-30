@@ -456,3 +456,105 @@ async fn only_so_many_queries_run_at_once() {
     let refused = f.query("shop", COUNT).await.unwrap_err();
     assert!(refused.0.contains("Too many"), "{refused:?}");
 }
+
+/// A PostgreSQL source on a port where something listens and never answers,
+/// left with its host as its name, as a blank name is saved.
+async fn silent_server(f: &Fixture) -> tokio::net::TcpListener {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut c = ConnectionConfig::sqlite("down".into(), "127.0.0.1".into(), String::new());
+    c.driver = Driver::Postgres;
+    c.file = None;
+    c.host = "127.0.0.1".into();
+    c.port = listener.local_addr().unwrap().port();
+    c.user = "zed".into();
+    c.database = "shopdb".into();
+    c.advanced.ai_access = AiAccess::Allow;
+    c.advanced.connect_timeout_secs = 5;
+    f.save(&c);
+    listener
+}
+
+#[tokio::test]
+async fn a_name_that_is_the_host_is_not_told_and_a_dead_source_holds_up_nothing_else() {
+    let f = Fixture::new(Decision::Run).await;
+    f.source("shop", AiAccess::Allow, 1).await;
+    let _listener = silent_server(&f).await;
+    let listed = f.call(Call::ListSources).await.unwrap().to_string();
+    assert!(!listed.contains("127.0.0.1"), "{listed}");
+    let dead = f.query("down", "SELECT 1");
+    tokio::pin!(dead);
+    tokio::select! {
+        _ = &mut dead => panic!("the silent server answered"),
+        _ = tokio::time::sleep(Duration::from_millis(300)) => {}
+    }
+    tokio::time::timeout(Duration::from_secs(2), f.query("shop", COUNT))
+        .await
+        .expect("held up by the dead source")
+        .unwrap();
+    let why = dead.await.unwrap_err().0;
+    assert!(!why.contains("127.0.0.1"), "{why}");
+}
+
+#[tokio::test]
+async fn what_is_refused_or_fails_before_running_is_still_reported() {
+    let mut f = Fixture::new(Decision::Run).await;
+    let watching = Arc::new(Watching::default());
+    f.service.approver = watching.clone();
+    f.source("shop", AiAccess::Allow, 1).await;
+    let _listener = silent_server(&f).await;
+    f.query("shop", "DROP TABLE t").await.unwrap_err();
+    f.query("down", "SELECT 1").await.unwrap_err();
+    let seen: Vec<_> = watching
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|a| (a.sql.clone().unwrap_or_default(), a.status))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("DROP TABLE t".into(), Status::Refused),
+            ("SELECT 1".into(), Status::Failed),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_call_stops_waiting_and_stops_running() {
+    let mut f = Fixture::new(Decision::Run).await;
+    let broker = Arc::new(crate::mcp::approval::Broker::new(Box::new(|| {})));
+    f.service.approver = broker.clone();
+    f.source("asks", AiAccess::Ask, 1).await;
+    f.source("shop", AiAccess::Allow, 1).await;
+    for (source, sql) in [("asks", COUNT), ("shop", ENDLESS)] {
+        let cancel = CancellationToken::new();
+        let call = f.service.handle_until(
+            "s",
+            "c",
+            Call::RunQuery {
+                source: source.into(),
+                sql: sql.into(),
+            },
+            cancel.clone(),
+        );
+        let (answer, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(call, async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                cancel.cancel();
+            })
+        })
+        .await
+        .expect("not cancelled");
+        assert!(answer.is_err(), "{source}");
+        assert!(broker.waiting().is_empty(), "{source} still asks");
+        assert!(broker.running().is_empty(), "{source} still runs");
+    }
+}
+
+#[test]
+fn a_long_database_error_is_cut() {
+    let c = ConnectionConfig::sqlite("s".into(), "s".into(), String::new());
+    let why = said(&"é".repeat(100_000), &c).0;
+    assert!(why.len() < 4100, "{}", why.len());
+}

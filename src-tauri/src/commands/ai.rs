@@ -45,14 +45,16 @@ impl AiHub {
     }
 
     pub async fn stop(&self, stopped: bool) -> AppResult<()> {
-        paths::set_stopped(&self.dir, stopped)?;
+        let written = paths::set_stopped(&self.dir, stopped);
+        // What is under way stops whether or not the choice could be kept.
         if stopped {
             self.broker.refuse_all();
             if let Some(service) = self.service.get() {
                 service.cancel_all();
             }
         }
-        Ok(())
+        self.broker.notify();
+        written.map_err(|e| AppError::Invalid(format!("The choice could not be saved: {e}")))
     }
 }
 

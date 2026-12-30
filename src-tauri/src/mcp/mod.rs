@@ -28,15 +28,25 @@ pub fn run_stdio() -> Result<(), String> {
             history,
             std::sync::Arc::new(service::Unattended),
         );
+        let service = std::sync::Arc::new(service);
         let local = server::Local {
-            service: std::sync::Arc::new(service),
+            service: service.clone(),
             session: uuid::Uuid::new_v4().to_string(),
         };
         let handler = std::sync::Arc::new(socket::Relay::new(dir, local));
-        tokio::select! {
+        let served = tokio::select! {
             served = server::serve(tokio::io::stdin(), tokio::io::stdout(), handler) => served,
             () = told_to_stop() => Ok(()),
-        }
+        };
+        // A statement left running on the server is stopped before leaving.
+        service.cancel_all();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !service.idle() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        served
     });
     // An `ssh` tunnel must not outlive this process.
     crate::cleanup::LEFT.run();

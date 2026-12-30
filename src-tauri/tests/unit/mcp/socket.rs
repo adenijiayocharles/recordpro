@@ -219,3 +219,39 @@ fn a_pipe_name_cannot_be_guessed_and_is_read_from_the_private_folder() {
     std::fs::write(dir.path().join("mcp.pipe"), r"\\elsewhere\pipe\x").unwrap();
     assert_eq!(read_pipe_name(dir.path()), None);
 }
+
+#[tokio::test]
+async fn cancelling_reaches_the_app_and_so_does_hanging_up() {
+    let app = folder().await;
+    let broker = Arc::new(crate::mcp::approval::Broker::new(Box::new(|| {})));
+    listen(app.dir.path(), service(&app, broker.clone()).await)
+        .await
+        .unwrap();
+    let forwarder = Arc::new(connect(app.dir.path()).await.unwrap());
+    let ask = |cancel: CancellationToken| {
+        let forwarder = forwarder.clone();
+        tokio::spawn(async move { forwarder.call_until("c", run_query(), cancel).await })
+    };
+    async fn until(what: impl Fn() -> bool) {
+        for _ in 0..200 {
+            if what() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("it never happened");
+    }
+    let cancel = CancellationToken::new();
+    let asking = ask(cancel.clone());
+    until(|| broker.waiting().len() == 1).await;
+    cancel.cancel();
+    until(|| broker.waiting().is_empty()).await;
+    assert!(asking.await.unwrap().is_err());
+
+    let asking = ask(CancellationToken::new());
+    until(|| broker.waiting().len() == 1).await;
+    asking.abort();
+    let _ = asking.await;
+    drop(forwarder);
+    until(|| broker.waiting().is_empty()).await;
+}

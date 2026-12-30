@@ -9,7 +9,8 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 
 use super::Refusal;
 use super::grant::{self, Grant};
@@ -49,6 +50,8 @@ pub enum Call {
 /// A query waiting for the user's yes.
 #[derive(Debug, Clone, Serialize)]
 pub struct ApprovalRequest {
+    /// Fingerprint of the source's settings, so a yes does not outlast them.
+    pub settings: String,
     /// One connection from an assistant.
     pub session: String,
     /// What the assistant calls itself, which is not checked.
@@ -121,15 +124,18 @@ pub struct Service {
     history: History,
     approver: Arc<dyn Approver>,
     conns: Connections,
-    /// The saved settings each open connection was made with.
-    opened: tokio::sync::Mutex<HashMap<String, ConnectionConfig>>,
+    /// The saved settings each open connection was made with. One lock a source,
+    /// so that one slow server does not hold up the others.
+    opened: Mutex<HashMap<String, Arc<Opened>>>,
     /// The stop switch of each query that is running.
     jobs: Mutex<Jobs>,
     /// How many queries may run at once.
     running: Semaphore,
 }
 
-type Jobs = HashMap<String, watch::Sender<bool>>;
+type Opened = tokio::sync::Mutex<Option<ConnectionConfig>>;
+
+type Jobs = HashMap<String, CancellationToken>;
 
 const MAX_RUNNING: usize = 8;
 
@@ -158,6 +164,19 @@ impl Service {
     }
 
     pub async fn handle(&self, session: &str, client: &str, call: Call) -> Result<Value, Refusal> {
+        self.handle_until(session, client, call, CancellationToken::new())
+            .await
+    }
+
+    /// As `handle`, for a caller that can give up: cancelling takes a waiting
+    /// query off the list and stops a running one.
+    pub async fn handle_until(
+        &self,
+        session: &str,
+        client: &str,
+        call: Call,
+        cancel: CancellationToken,
+    ) -> Result<Value, Refusal> {
         self.not_stopped()?;
         let client = clean(client);
         match call {
@@ -208,10 +227,12 @@ impl Service {
                 Ok(told)
             }
             Call::RunQuery { source, sql } => {
-                self.query(session, &client, &source, &sql, false).await
+                self.query(session, &client, &source, &sql, false, cancel)
+                    .await
             }
             Call::ExplainQuery { source, sql } => {
-                self.query(session, &client, &source, &sql, true).await
+                self.query(session, &client, &source, &sql, true, cancel)
+                    .await
             }
         }
     }
@@ -234,19 +255,27 @@ impl Service {
     /// Stop a query. One that has not started yet never does.
     pub fn cancel(&self, job: &str) {
         if let Some(stop) = self.jobs().get(job) {
-            stop.send_replace(true);
+            stop.cancel();
         }
     }
 
     /// Stop every query.
     pub fn cancel_all(&self) {
-        for stop in self.jobs().values() {
-            stop.send_replace(true);
-        }
+        self.jobs().values().for_each(CancellationToken::cancel);
+    }
+
+    /// Whether no query is running.
+    pub fn idle(&self) -> bool {
+        self.jobs().is_empty()
     }
 
     fn jobs(&self) -> MutexGuard<'_, Jobs> {
         self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn opened(&self, id: &str) -> Arc<Opened> {
+        let mut opened = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
+        opened.entry(id.into()).or_default().clone()
     }
 
     /// Run `work`, which is the query `job` on `source`, unless it is stopped.
@@ -254,21 +283,17 @@ impl Service {
         &self,
         source: &str,
         job: &str,
-        mut stop: watch::Receiver<bool>,
+        stop: CancellationToken,
         work: impl Future<Output = Result<T, Refusal>>,
     ) -> Result<T, Refusal> {
         let stopped = || Refusal::new("Stopped in RecordPro");
-        if *stop.borrow() {
+        if stop.is_cancelled() {
             return Err(stopped());
         }
         tokio::pin!(work);
-        // Wrapped, so that the guard `wait_for` returns is not kept.
-        let asked = async move {
-            let _ = stop.wait_for(|stop| *stop).await;
-        };
         tokio::select! {
             outcome = &mut work => outcome,
-            _ = asked => loop {
+            () = stop.cancelled() => loop {
                 // Asked again and again: the query may still be opening its
                 // connection, where there is nothing to cancel yet.
                 let _ = self.conns.cancel(source, job).await;
@@ -332,7 +357,7 @@ impl Service {
                 _ => c.database.clone(),
             };
             sources.push(
-                json!({ "id": c.id, "name": c.name, "driver": c.driver, "database": database }),
+                json!({ "id": c.id, "name": shown_name(&c), "driver": c.driver, "database": database }),
             );
         }
         Ok(json!({ "sources": sources }))
@@ -341,27 +366,28 @@ impl Service {
     /// Make sure there is a connection made with the source's settings as they
     /// are now, and return them.
     async fn connected(&self, id: &str) -> Result<ConnectionConfig, Refusal> {
-        let mut opened = self.opened.lock().await;
+        let slot = self.opened(id);
+        let mut opened = slot.lock().await;
         let (config, grant) = match self.source(id).await {
             Ok(found) => found,
             Err(gone) => {
-                if opened.remove(id).is_some() {
+                if opened.take().is_some() {
                     self.conns.remove(id).await;
                 }
                 return Err(gone);
             }
         };
-        if opened.get(id) == Some(&config) && self.conns.get(id).await.is_ok() {
+        if opened.as_ref() == Some(&config) && self.conns.get(id).await.is_ok() {
             return Ok(config);
         }
-        if opened.remove(id).is_some() {
+        if opened.take().is_some() {
             self.conns.remove(id).await;
         }
+        let name = shown_name(&config);
         // The reason can name the host or the user, so none is given.
         let failed = || {
             Refusal::new(format!(
-                "Could not connect to {}. Open it in RecordPro to see why.",
-                config.name
+                "Could not connect to {name}. Open it in RecordPro to see why."
             ))
         };
         // Read-only whatever the source says, which opens a SQLite file that way.
@@ -376,8 +402,61 @@ impl Service {
         .await
         .map_err(|_| failed())?;
         self.conns.insert(id.to_string(), conn).await;
-        opened.insert(id.to_string(), config.clone());
+        *opened = Some(config.clone());
         Ok(config)
+    }
+
+    /// Everything that must hold before a query runs, the user's yes included.
+    /// Returns the settings it runs with.
+    async fn allowed(
+        &self,
+        session: &str,
+        client: &str,
+        config: ConnectionConfig,
+        sql: &str,
+        cancel: &CancellationToken,
+    ) -> Result<ConnectionConfig, (Status, Refusal)> {
+        let refused = |why| (Status::Refused, why);
+        let failed = |why| (Status::Failed, why);
+        // Nobody is asked to approve what would be refused anyway.
+        query::check(sql).map_err(refused)?;
+        if config.effective_ai_access() == AiAccess::Ask {
+            let request = ApprovalRequest {
+                settings: grant::fingerprint(&config),
+                session: session.into(),
+                client: client.into(),
+                source_id: config.id.clone(),
+                source: config.name.clone(),
+                production: config.advanced.production,
+                sql: sql.into(),
+            };
+            let decision = tokio::select! {
+                decision = self.approver.approve(request) => decision,
+                () = cancel.cancelled() => {
+                    return Err(refused(Refusal::new("The query was cancelled")));
+                }
+            };
+            match decision {
+                Decision::Run => {}
+                Decision::Refuse => {
+                    return Err(refused(Refusal::new("The user did not allow this query")));
+                }
+                Decision::Unavailable => {
+                    return Err(refused(Refusal::new("Open RecordPro to approve this")));
+                }
+            }
+            // Waiting takes a while, and the user may have stopped it all.
+            self.not_stopped().map_err(refused)?;
+        }
+        // The yes was for the source as it was then.
+        let now = self.connected(&config.id).await.map_err(failed)?;
+        if now != config {
+            return Err(failed(Refusal::new(
+                "The data source changed while this waited. Try again.",
+            )));
+        }
+        self.not_stopped().map_err(refused)?;
+        Ok(now)
     }
 
     async fn query(
@@ -387,10 +466,9 @@ impl Service {
         id: &str,
         sql: &str,
         explain: bool,
+        cancel: CancellationToken,
     ) -> Result<Value, Refusal> {
         let (config, _) = self.source(id).await?;
-        // Nobody is asked to approve what would be refused anyway.
-        query::check(sql)?;
         let action = if explain {
             "explain_query"
         } else {
@@ -398,39 +476,15 @@ impl Service {
         };
         let mut entry = activity(client, &config, action, Status::Running);
         entry.sql = Some(sql.into());
-        if config.effective_ai_access() == AiAccess::Ask {
-            let request = ApprovalRequest {
-                session: session.into(),
-                client: client.into(),
-                source_id: id.into(),
-                source: config.name.clone(),
-                production: config.advanced.production,
-                sql: sql.into(),
-            };
-            let decision = self.approver.approve(request).await;
-            if decision != Decision::Run {
-                entry.status = Status::Refused;
-                self.approver.activity(entry.clone());
+        // Whatever ends it before it runs is shown too.
+        let config = match self.allowed(session, client, config, sql, &cancel).await {
+            Ok(config) => config,
+            Err((status, why)) => {
+                entry.status = status;
+                self.approver.activity(entry);
+                return Err(why);
             }
-            match decision {
-                Decision::Run => {}
-                Decision::Refuse => return Err(Refusal::new("The user did not allow this query")),
-                Decision::Unavailable => {
-                    return Err(Refusal::new("Open RecordPro to approve this"));
-                }
-            }
-            // Waiting takes a while, and the user may have stopped it all.
-            self.not_stopped()?;
-        }
-        // The yes was for the source as it was then.
-        let allowed = config;
-        let config = self.connected(id).await?;
-        if config != allowed {
-            return Err(Refusal::new(
-                "The data source changed while this waited. Try again.",
-            ));
-        }
-        self.not_stopped()?;
+        };
         let Ok(_permit) = self.running.try_acquire() else {
             entry.status = Status::Refused;
             self.approver.activity(entry);
@@ -439,8 +493,8 @@ impl Service {
             ));
         };
         // Listed before it is reported, so that whoever hears of it can stop it.
-        let (stop, stopped) = watch::channel(false);
-        self.jobs().insert(entry.id.clone(), stop);
+        let stop = cancel.child_token();
+        self.jobs().insert(entry.id.clone(), stop.clone());
         let started = std::time::Instant::now();
         self.approver.activity(entry.clone());
         let work = async {
@@ -461,7 +515,7 @@ impl Service {
             self.not_stopped()?;
             outcome
         };
-        let outcome = self.stoppable(id, &entry.id, stopped, work).await;
+        let outcome = self.stoppable(id, &entry.id, stop, work).await;
         self.jobs().remove(&entry.id);
         entry.status = if outcome.is_ok() {
             Status::Ok
@@ -486,7 +540,10 @@ impl Service {
                     ok: outcome.is_ok(),
                     duration_ms: started.elapsed().as_millis() as u64,
                     rows: outcome.as_ref().ok().and_then(|(_, rows)| *rows),
-                    message: outcome.as_ref().err().map(|r| r.0.as_str()),
+                    message: outcome
+                        .as_ref()
+                        .err()
+                        .map(|r| &r.0[..r.0.floor_char_boundary(MAX_ERROR)]),
                     client: Some(client),
                 })
                 .await;
@@ -522,8 +579,34 @@ fn clean(name: &str) -> String {
     }
 }
 
+/// The source's name as an assistant is told it. A name left blank is saved as
+/// the host, and one can hold the host or be the user.
+fn shown_name(c: &ConnectionConfig) -> String {
+    let name = c.name.to_lowercase();
+    let holds = |host: &str| !host.is_empty() && name.contains(&host.to_lowercase());
+    let is = |user: &str| !user.is_empty() && name == user.to_lowercase();
+    if holds(&c.host) || holds(&c.ssh.host) || is(&c.user) || is(&c.ssh.user) {
+        let driver = match c.driver {
+            Driver::Postgres => "PostgreSQL",
+            Driver::Mysql => "MySQL",
+            Driver::Sqlite => "SQLite",
+            _ => "Data",
+        };
+        return format!("{driver} source {}", c.database).trim().to_string();
+    }
+    c.name.clone()
+}
+
+/// A database can repeat a whole value in its error, which has no size limit.
+const MAX_ERROR: usize = 4000;
+
 fn said(message: &str, config: &ConnectionConfig) -> Refusal {
-    Refusal::new(redact(message, config))
+    let mut why = redact(message, config);
+    if why.len() > MAX_ERROR {
+        why.truncate(why.floor_char_boundary(MAX_ERROR));
+        why.push('…');
+    }
+    Refusal::new(why)
 }
 
 /// Take the source's host, users and machines out of a database's message.

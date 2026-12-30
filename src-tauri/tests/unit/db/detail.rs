@@ -413,3 +413,14 @@ fn functions_that_run_text_as_sql_are_refused() {
         assert!(read_only_violation(sql).is_some(), "{sql}");
     }
 }
+
+#[test]
+fn functions_that_hold_server_resources_are_refused() {
+    for sql in [
+        "SELECT pg_copy_logical_replication_slot('a', 'b')",
+        "SELECT pg_backup_start('x')",
+        "SELECT pg_stat_reset()",
+    ] {
+        assert!(read_only_violation(sql).is_some(), "{sql}");
+    }
+}

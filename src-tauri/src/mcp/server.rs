@@ -13,6 +13,7 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData, ServerHandler, ServiceExt};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_util::sync::CancellationToken;
 
 use super::Refusal;
 use super::service::{Call, Service};
@@ -20,6 +21,16 @@ use super::service::{Call, Service};
 /// Whatever answers the calls: this process, or the open app.
 pub trait Handler: Send + Sync {
     fn call<'a>(&'a self, client: &'a str, call: Call) -> BoxFuture<'a, Result<Value, Refusal>>;
+
+    /// As `call`, for a caller that can give up.
+    fn call_until<'a>(
+        &'a self,
+        client: &'a str,
+        call: Call,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<Value, Refusal>> {
+        self.call(client, call)
+    }
 }
 
 /// This process answering for one assistant.
@@ -32,6 +43,18 @@ pub struct Local {
 impl Handler for Local {
     fn call<'a>(&'a self, client: &'a str, call: Call) -> BoxFuture<'a, Result<Value, Refusal>> {
         Box::pin(self.service.handle(&self.session, client, call))
+    }
+
+    fn call_until<'a>(
+        &'a self,
+        client: &'a str,
+        call: Call,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<Value, Refusal>> {
+        Box::pin(
+            self.service
+                .handle_until(&self.session, client, call, cancel),
+        )
     }
 }
 
@@ -124,7 +147,7 @@ impl ServerHandler for Mcp {
                     .client_info()
                     .map(|c| c.name.to_string())
                     .unwrap_or_default();
-                match self.0.call(&client, call).await {
+                match self.0.call_until(&client, call, context.ct.clone()).await {
                     Ok(value) => CallToolResult::structured(value),
                     Err(Refusal(why)) => failed(why),
                 }

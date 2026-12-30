@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/common/ui";
-import { api } from "@/lib/api";
+import { api, errorMessage } from "@/lib/api";
 import { copyText } from "@/lib/app/clipboard";
 import { useAiActivity } from "@/lib/hooks/useAiActivity";
 import { useFlash } from "@/lib/hooks/useFlash";
@@ -42,7 +42,7 @@ export function AiSettings() {
         <li>With Allow, any program running as you could query that source through RecordPro without its password. Ask does not have this problem.</li>
       </ul>
       <p className="set-foot">The strongest protection is a database user that can only read. Use one for any source an assistant can reach.</p>
-      <Button onClick={() => void api.aiStop(!stopped)}>{stopped ? "Turn AI access back on" : "Stop all AI access"}</Button>
+      <Button onClick={() => void api.aiStop(!stopped).catch((e) => flash(errorMessage(e)))}>{stopped ? "Turn AI access back on" : "Stop all AI access"}</Button>
     </>
   );
 }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls = vi.hoisted(() => ({ aiDecide: vi.fn(() => Promise.resolve()), aiCancel: vi.fn(() => Promise.resolve()), aiStop: vi.fn(() => Promise.resolve()) }));
 vi.mock("@/lib/api", async (real) => ({ ...(await real<typeof import("@/lib/api")>()), api: calls }));
@@ -14,9 +14,14 @@ const panel = (state: Partial<AiState>, onOpen = vi.fn()) => {
   render(<AiPanel state={{ stopped: false, waiting: [], activity: [], ...state }} onOpen={onOpen} onClose={() => {}} />);
   return onOpen;
 };
+/** Let the hold on the approving buttons pass. */
+const settle = () => act(() => void vi.advanceTimersByTime(1000));
+const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
 const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 
+beforeEach(() => void vi.useFakeTimers());
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   vi.clearAllMocks();
 });
@@ -25,6 +30,7 @@ describe("AiPanel", () => {
   it("shows the whole waiting statement and sends each answer", () => {
     panel({ waiting: [waiting()] });
     expect(screen.getByTestId("ai-sql-w1").textContent).toBe("SELECT status,\n  count(*)\nFROM orders");
+    settle();
     press("Run once");
     press("Allow until it disconnects");
     press("Refuse");
@@ -61,5 +67,48 @@ describe("AiPanel", () => {
     panel({ stopped: true });
     press("Turn AI access back on");
     expect(calls.aiStop).toHaveBeenLastCalledWith(false);
+  });
+
+  it("shows one request at a time and holds the yes buttons when it changes", () => {
+    const state = (list: AiWaiting[]) => <AiPanel state={{ stopped: false, waiting: list, activity: [] }} onOpen={() => {}} onClose={() => {}} />;
+    const { rerender } = render(state([waiting(), waiting({ id: "w2", sql: "SELECT 2" })]));
+    expect(screen.queryByTestId("ai-sql-w2")).toBeNull();
+    expect(screen.getByText("1 more waiting")).toBeTruthy();
+    expect(button("Run once").disabled).toBe(true);
+    expect(button("Refuse").disabled).toBe(false);
+    settle();
+    expect(button("Run once").disabled).toBe(false);
+    rerender(state([waiting({ id: "w2", sql: "SELECT 2" })]));
+    expect(button("Run once").disabled).toBe(true);
+    expect(button("Allow until it disconnects").disabled).toBe(true);
+  });
+
+  it("does not take a yes until the end of a long statement has been in view", () => {
+    const height = vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(900);
+    const shown = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(200);
+    panel({ waiting: [waiting()] });
+    settle();
+    expect(button("Run once").disabled).toBe(true);
+    expect(screen.getByText(/Scroll to the end to allow it/)).toBeTruthy();
+    const box = screen.getByTestId("ai-sql-w1");
+    Object.defineProperty(box, "scrollTop", { value: 700 }); // jsdom has no layout, so it cannot scroll
+    fireEvent.scroll(box);
+    expect(button("Run once").disabled).toBe(false);
+    height.mockRestore();
+    shown.mockRestore();
+  });
+
+  it("does not let blank space push part of a statement away", () => {
+    panel({ waiting: [waiting({ sql: "SELECT 1\n\n\n\n\n\nUNION" + " ".repeat(300) + "SELECT 2" })] });
+    expect(screen.getByTestId("ai-sql-w1").textContent).toBe("SELECT 1\n[5 blank lines]\nUNION [300 spaces] SELECT 2");
+    expect(screen.getByText("7 lines")).toBeTruthy();
+  });
+
+  it("says when stopping could not be saved", async () => {
+    calls.aiStop.mockImplementationOnce(() => Promise.reject({ code: "io", message: "The choice could not be saved" }));
+    panel({});
+    press("Stop all AI access");
+    await act(async () => {});
+    expect(screen.getByRole("alert").textContent).toContain("could not be saved");
   });
 });

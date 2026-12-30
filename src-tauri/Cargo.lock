@@ -3642,6 +3642,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.25",
  "tokio",
+ "tokio-util",
  "uuid",
  "zeroize",
 ]

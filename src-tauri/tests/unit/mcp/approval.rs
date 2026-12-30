@@ -21,6 +21,7 @@ fn request(session: &str, source: &str, production: bool) -> ApprovalRequest {
         source: source.into(),
         production,
         sql: "SELECT 1".into(),
+        settings: "as saved".into(),
     }
 }
 
@@ -181,4 +182,25 @@ fn a_running_query_is_never_pushed_off_the_list() {
     }
     assert_eq!(broker.running(), [("s".to_string(), "long".to_string())]);
     assert_eq!(broker.history().len(), 200);
+}
+
+#[tokio::test]
+async fn a_request_given_up_on_leaves_the_list() {
+    let (broker, _) = broker();
+    let asking = ask(&broker, request("a", "shop", false)).await;
+    asking.abort();
+    let _ = asking.await;
+    assert!(broker.waiting().is_empty());
+}
+
+#[tokio::test]
+async fn a_session_grant_ends_when_the_source_changes() {
+    let (broker, _) = broker();
+    let asking = ask(&broker, request("a", "shop", false)).await;
+    broker.decide(&first(&broker), Answer::Session);
+    asking.await.unwrap();
+    let mut moved = request("a", "shop", false);
+    moved.settings = "elsewhere".into();
+    let again = ask(&broker, moved).await;
+    assert!(!again.is_finished());
 }

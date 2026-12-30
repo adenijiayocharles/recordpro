@@ -27,7 +27,7 @@ pub struct Grant {
 /// Everything that decides where the login goes, what runs on arrival, and what
 /// the assistant may do. Listed field by field, so that a setting added later
 /// does not end every grant.
-fn fingerprint(c: &ConnectionConfig) -> String {
+pub(crate) fn fingerprint(c: &ConnectionConfig) -> String {
     let settings = serde_json::json!([
         c.id,
         c.driver,
@@ -54,7 +54,9 @@ fn fingerprint(c: &ConnectionConfig) -> String {
 pub fn update(store: &dyn SecretStore, config: &ConnectionConfig) -> AppResult<()> {
     let account = ai_account(&config.id);
     if config.effective_ai_access() == AiAccess::Off {
-        return store.delete(&account);
+        // A leftover no longer matches anyway: the fingerprint holds the choice.
+        let _ = store.delete(&account);
+        return Ok(());
     }
     let stored = Stored {
         settings: fingerprint(config),

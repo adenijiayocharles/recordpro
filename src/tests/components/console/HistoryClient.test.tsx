@@ -8,7 +8,7 @@ vi.mock("@/lib/api", async () => {
   return {
     ...actual,
     api: {
-      historyList: vi.fn(() => Promise.resolve([{ ...entry, client: "claude-code" }, { ...entry, id: 2, client: null }])),
+      historyList: vi.fn(() => Promise.resolve([{ ...entry, client: "claude-code\u202e" }, { ...entry, id: 2, client: null }])),
       historySetAside: vi.fn(() => Promise.resolve(null)),
     },
   };
@@ -22,7 +22,7 @@ describe("History of AI queries", () => {
     render(<HistoryView conns={[]} saved={[]} active onOpen={() => undefined} />);
     await screen.findAllByRole("option");
     const [theirs, mine] = screen.getAllByRole("option");
-    expect(theirs.textContent).toContain("via claude-code");
+    expect(theirs.textContent).toContain("via claude-code\\u{202e}");
     expect(mine.textContent).not.toContain("via");
   });
 });

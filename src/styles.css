@@ -3145,3 +3145,5 @@ textarea.json-input.layered {
 .ai-risks { margin: 0; padding-left: 18px; }
 .ai-risks li { margin-bottom: 6px; }
 .set-pane h3 { margin: 18px 0 8px; font-size: 12px; font-weight: 600; }
+.ai-problem { margin: 0; padding: 0 20px 8px; color: var(--k-ff9e64); }
+.ai-ask p.dim { font-size: 12px; }

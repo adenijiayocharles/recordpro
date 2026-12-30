@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, oneshot};
+use tokio_util::sync::CancellationToken;
 
 use super::Refusal;
 use super::server::{Handler, Local};
@@ -22,8 +23,11 @@ use crate::error::{AppError, AppResult};
 #[derive(Serialize, Deserialize)]
 struct Request {
     id: u64,
+    #[serde(default)]
     client: String,
-    call: Call,
+    /// Left out to give up on the call with this `id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    call: Option<Call>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -50,18 +54,36 @@ where
     let (read, write) = tokio::io::split(stream);
     let write = Arc::new(Mutex::new(write));
     let mut lines = BufReader::new(read).lines();
+    // What is under way for this process; hanging up cancels all of it.
+    let gone = CancellationToken::new();
+    let under_way: Arc<std::sync::Mutex<HashMap<u64, CancellationToken>>> = Default::default();
     while let Ok(Some(text)) = lines.next_line().await {
         let Ok(request) = serde_json::from_str::<Request>(&text) else {
             break;
         };
+        let mut jobs = under_way.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(call) = request.call else {
+            if let Some(cancel) = jobs.get(&request.id) {
+                cancel.cancel();
+            }
+            continue;
+        };
+        let cancel = gone.child_token();
+        jobs.insert(request.id, cancel.clone());
+        drop(jobs);
+        let under_way = under_way.clone();
         let (service, write, session) = (service.clone(), write.clone(), session.clone());
         // Left to finish even if the connection closes, so that a running
         // statement is stopped and tidied up as usual.
         tokio::spawn(async move {
-            let (ok, err) = match service
-                .handle(&session, &request.client, request.call)
-                .await
-            {
+            let answered = service
+                .handle_until(&session, &request.client, call, cancel)
+                .await;
+            under_way
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&request.id);
+            let (ok, err) = match answered {
                 Ok(value) => (Some(value), None),
                 Err(Refusal(why)) => (None, Some(why)),
             };
@@ -75,6 +97,7 @@ where
             }
         });
     }
+    gone.cancel();
     service.session_ended(&session);
 }
 
@@ -220,7 +243,12 @@ impl Forwarder {
             .is_none()
     }
 
-    async fn send(&self, client: &str, call: Call) -> Result<Value, Refusal> {
+    async fn send(
+        &self,
+        client: &str,
+        call: Call,
+        cancel: CancellationToken,
+    ) -> Result<Value, Refusal> {
         // Nothing is sent again: the app may have run it before it went.
         let lost =
             || Refusal::new("RecordPro closed while this was running. It was not run again.");
@@ -235,20 +263,30 @@ impl Forwarder {
         let request = Request {
             id,
             client: client.into(),
-            call,
+            call: Some(call),
         };
-        let bytes = line(&request).ok_or_else(lost)?;
-        self.write
-            .lock()
-            .await
-            .write_all(&bytes)
-            .await
-            .map_err(|_| lost())?;
-        let reply = from.await.map_err(|_| lost())?;
+        self.write(&request).await.ok_or_else(lost)?;
+        tokio::pin!(from);
+        let reply = tokio::select! {
+            reply = &mut from => reply,
+            () = cancel.cancelled() => {
+                let stop = Request { id, client: String::new(), call: None };
+                self.write(&stop).await.ok_or_else(lost)?;
+                from.await
+            }
+        }
+        .map_err(|_| lost())?;
         match reply.err {
             Some(why) => Err(Refusal(why)),
             None => Ok(reply.ok.unwrap_or(Value::Null)),
         }
+    }
+}
+
+impl Forwarder {
+    async fn write(&self, request: &Request) -> Option<()> {
+        let bytes = line(request)?;
+        self.write.lock().await.write_all(&bytes).await.ok()
     }
 }
 
@@ -261,7 +299,16 @@ impl Drop for Forwarder {
 
 impl Handler for Forwarder {
     fn call<'a>(&'a self, client: &'a str, call: Call) -> BoxFuture<'a, Result<Value, Refusal>> {
-        Box::pin(self.send(client, call))
+        Box::pin(self.send(client, call, CancellationToken::new()))
+    }
+
+    fn call_until<'a>(
+        &'a self,
+        client: &'a str,
+        call: Call,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<Value, Refusal>> {
+        Box::pin(self.send(client, call, cancel))
     }
 }
 
@@ -318,10 +365,19 @@ impl Relay {
 
 impl Handler for Relay {
     fn call<'a>(&'a self, client: &'a str, call: Call) -> BoxFuture<'a, Result<Value, Refusal>> {
+        self.call_until(client, call, CancellationToken::new())
+    }
+
+    fn call_until<'a>(
+        &'a self,
+        client: &'a str,
+        call: Call,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<Value, Refusal>> {
         Box::pin(async move {
             match self.app().await {
-                Some(app) => app.call(client, call).await,
-                None => self.local.call(client, call).await,
+                Some(app) => app.call_until(client, call, cancel).await,
+                None => self.local.call_until(client, call, cancel).await,
             }
         })
     }

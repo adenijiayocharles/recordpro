@@ -60,3 +60,24 @@ fn turning_access_off_or_removing_the_source_takes_the_grant_away() {
     remove_all(&store, "s").unwrap();
     assert!(store.get(&ai_account("s")).unwrap().is_none());
 }
+
+struct NoDelete(MemoryStore);
+
+impl SecretStore for NoDelete {
+    fn get(&self, account: &str) -> AppResult<Option<Secret>> {
+        self.0.get(account)
+    }
+    fn set(&self, account: &str, value: &str) -> AppResult<()> {
+        self.0.set(account, value)
+    }
+    fn delete(&self, _: &str) -> AppResult<()> {
+        Err(AppError::Invalid("no keychain".into()))
+    }
+}
+
+#[test]
+fn a_source_without_ai_access_saves_when_the_keychain_cannot_be_reached() {
+    let mut c = server();
+    c.advanced.ai_access = AiAccess::Off;
+    update(&NoDelete(MemoryStore::default()), &c).unwrap();
+}

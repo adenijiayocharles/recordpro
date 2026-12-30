@@ -39,6 +39,7 @@ pub struct Waiting {
 
 struct Pending {
     session: String,
+    settings: String,
     shown: Waiting,
     answer: oneshot::Sender<Answer>,
 }
@@ -46,8 +47,8 @@ struct Pending {
 #[derive(Default)]
 struct Inner {
     waiting: Vec<Pending>,
-    /// (session, source) pairs that no longer need asking.
-    grants: HashSet<(String, String)>,
+    /// (session, source, its settings) that no longer need asking.
+    grants: HashSet<(String, String, String)>,
     activity: VecDeque<Activity>,
 }
 
@@ -102,13 +103,20 @@ impl Broker {
             };
             let pending = inner.waiting.remove(at);
             if answer == Answer::Session && !pending.shown.production {
-                inner
-                    .grants
-                    .insert((pending.session.clone(), pending.shown.source_id.clone()));
+                inner.grants.insert((
+                    pending.session.clone(),
+                    pending.shown.source_id.clone(),
+                    pending.settings.clone(),
+                ));
             }
             pending
         };
         let _ = pending.answer.send(answer);
+        (self.changed)();
+    }
+
+    /// Tell the window to look again.
+    pub fn notify(&self) {
         (self.changed)();
     }
 
@@ -128,7 +136,11 @@ impl Broker {
         let id = uuid::Uuid::new_v4().to_string();
         {
             let mut inner = self.inner();
-            let key = (request.session.clone(), request.source_id.clone());
+            let key = (
+                request.session.clone(),
+                request.source_id.clone(),
+                request.settings.clone(),
+            );
             // The source may have been marked production since the grant.
             if !request.production && inner.grants.contains(&key) {
                 return Decision::Run;
@@ -138,6 +150,7 @@ impl Broker {
             }
             inner.waiting.push(Pending {
                 session: request.session,
+                settings: request.settings,
                 shown: Waiting {
                     id: id.clone(),
                     client: request.client,
@@ -150,14 +163,30 @@ impl Broker {
             });
         }
         (self.changed)();
+        // Taken off the list however this ends, also when the asker gives up.
+        let _listed = Listed { broker: self, id };
         match tokio::time::timeout(ANSWER_WITHIN, answered).await {
             Ok(Ok(Answer::Once | Answer::Session)) => Decision::Run,
-            Ok(_) => Decision::Refuse,
-            Err(_) => {
-                self.inner().waiting.retain(|p| p.shown.id != id);
-                (self.changed)();
-                Decision::Refuse
-            }
+            _ => Decision::Refuse,
+        }
+    }
+}
+
+struct Listed<'a> {
+    broker: &'a Broker,
+    id: String,
+}
+
+impl Drop for Listed<'_> {
+    fn drop(&mut self) {
+        let removed = {
+            let mut inner = self.broker.inner();
+            let before = inner.waiting.len();
+            inner.waiting.retain(|p| p.shown.id != self.id);
+            inner.waiting.len() != before
+        };
+        if removed {
+            (self.broker.changed)();
         }
     }
 }
@@ -171,7 +200,7 @@ impl Approver for Broker {
         {
             let mut inner = self.inner();
             inner.waiting.retain(|p| p.session != session);
-            inner.grants.retain(|(s, _)| s != session);
+            inner.grants.retain(|(s, _, _)| s != session);
         }
         (self.changed)();
     }
