@@ -3,6 +3,7 @@ mod commands;
 mod connection;
 mod db;
 mod error;
+mod mcp;
 mod menu;
 mod platform;
 mod storage;
