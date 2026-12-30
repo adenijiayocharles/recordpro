@@ -31,6 +31,21 @@ pub fn answer_askpass() -> bool {
     connection::tunnel::answer_askpass()
 }
 
+/// An assistant runs the app with `--mcp` to use it as an MCP server. Serves it
+/// and returns true when this run is for that.
+pub fn answer_mcp() -> bool {
+    if !std::env::args().skip(1).any(|a| a == "--mcp") {
+        return false;
+    }
+    if let Err(why) = mcp::run_stdio() {
+        // Standard output carries the protocol, so this goes to the error log
+        // the assistant keeps.
+        eprintln!("RecordPro: {why}");
+        std::process::exit(1);
+    }
+    true
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()

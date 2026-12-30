@@ -65,7 +65,7 @@ async fn many_middling_cells_still_fit() {
     let (conns, _dir) = sqlite(&[]).await;
     // Too small to be cut one by one, too many to send.
     let cell = "printf('%.*c', 1000, 'x')";
-    let columns = vec![cell; 10].join(", ");
+    let columns = [cell; 10].join(", ");
     let sql = format!(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100) SELECT {columns} FROM n"
     );

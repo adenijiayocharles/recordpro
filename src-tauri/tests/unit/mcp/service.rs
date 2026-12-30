@@ -162,19 +162,20 @@ async fn a_refused_query_does_not_run_and_a_write_is_never_asked_about() {
     f.source("shop", AiAccess::Ask, 1).await;
     assert!(f.query("shop", COUNT).await.is_err());
     assert!(f.query("shop", "DELETE FROM t").await.is_err());
-    let asked = f.approver.asked.lock().unwrap();
-    assert_eq!(asked.len(), 1);
-    let one = &asked[0];
-    assert_eq!(
-        (
-            one.client.as_str(),
-            one.source_id.as_str(),
-            one.sql.as_str(),
-            one.production
-        ),
-        ("claude-code", "shop", COUNT, false)
-    );
-    drop(asked);
+    {
+        let asked = f.approver.asked.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        let one = &asked[0];
+        assert_eq!(
+            (
+                one.client.as_str(),
+                one.source_id.as_str(),
+                one.sql.as_str(),
+                one.production
+            ),
+            ("claude-code", "shop", COUNT, false)
+        );
+    }
     assert!(f.history().await.is_empty());
 }
 
