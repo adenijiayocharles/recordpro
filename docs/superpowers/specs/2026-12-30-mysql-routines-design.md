@@ -37,6 +37,8 @@ procedures cannot be seen. Users can browse, read, edit, run, create and drop th
   Run and Drop stay available.
 - Unsaved edits are covered by the existing close and disconnect prompts.
 - The text must be a single `CREATE` of the same kind and name in the same database.
+  A body of several statements has to sit between `BEGIN` and `END`, and a name such as
+  `begin` or `end` needs backticks, so that nothing after the routine can run with it.
 
 ## Saving an edit
 
@@ -63,6 +65,7 @@ MySQL has no atomic replace: a call made between the drop and the create fails.
 - Procedures: `CALL` on a fresh connection, with session variables for `OUT` and `INOUT`,
   read back afterwards. Functions: `SELECT name(…)`.
 - Each result set has its own tab, with the usual row and size limits. Output values have one more.
+- A result with no rows cannot be told apart from the end of the call, so it is not shown.
 - Stop and the source's query time limit work. The run is written to History.
 - A run is not wrapped in a transaction: what the routine does stays done.
 

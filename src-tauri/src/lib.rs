@@ -94,6 +94,7 @@ pub fn run() {
             commands::routines::preview_routine_save,
             commands::routines::save_routine,
             commands::routines::drop_routine,
+            commands::routines::run_routine,
             commands::schema::table_ddl,
             commands::schema::schema_relations,
             commands::schema::explain_query,

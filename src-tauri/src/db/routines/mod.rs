@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::db::{QueryError, QueryResult};
+
 pub mod mysql;
 pub mod text;
 
@@ -79,4 +81,16 @@ pub enum SaveOutcome {
     Restored { error: String },
     /// Both failed, so the routine is gone. `definition` is what it was.
     Lost { error: String, definition: String },
+}
+
+/// What running a routine gave back.
+#[derive(Debug, Clone, Serialize)]
+pub struct RoutineRun {
+    /// Each result that had rows, in order.
+    pub results: Vec<QueryResult>,
+    /// The `OUT` and `INOUT` values, as one row.
+    pub output: Option<QueryResult>,
+    /// There were more results than are shown.
+    pub more_results: bool,
+    pub error: Option<QueryError>,
 }

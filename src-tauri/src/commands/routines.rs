@@ -1,6 +1,9 @@
 use super::*;
+use crate::db::Session;
 use crate::db::drivers::mysql::is_system;
+use crate::db::routines::RoutineRun;
 use crate::db::routines::{self, RoutineDetail, RoutineInfo, RoutineKind, SaveOutcome, SavePlan};
+use crate::storage::history::NewEntry;
 use sqlx::mysql::MySqlPool;
 
 // ---- functions and stored procedures (MySQL and MariaDB) ----
@@ -98,4 +101,72 @@ pub async fn drop_routine(
     let conn = state.conns.get(&id).await?;
     may_change(&conn, &schema, confirmed)?;
     routines::mysql::drop_routine(mysql_pool(&conn)?, &schema, &name, kind).await
+}
+
+/// Runs a routine on a connection of its own, which `cancel_query` with the same
+/// `console` stops.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn run_routine(
+    id: String,
+    schema: String,
+    name: String,
+    kind: RoutineKind,
+    args: Vec<Option<String>>,
+    console: String,
+    confirmed: bool,
+    state: State<'_, AppState>,
+) -> AppResult<RoutineRun> {
+    let conn = state.conns.get(&id).await?;
+    may_change(&conn, &schema, confirmed)?;
+    let routine = routines::mysql::detail(mysql_pool(&conn)?, &schema, &name, kind).await?;
+    let call =
+        routines::mysql::run_statements(&schema, &routine.name, kind, &routine.parameters, &args)?;
+    let limit = Duration::from_secs(conn.config.advanced.query_timeout_secs.max(1));
+    let started = std::time::Instant::now();
+    let session = state.conns.session(&id, &console).await?;
+    let work = async {
+        match &mut *session.lock().await {
+            Session::MySql(c) => {
+                Ok(routines::mysql::execute(c, &call, conn.config.advanced.fetch_size).await)
+            }
+            _ => Err(crate::db::not_sql()),
+        }
+    };
+    let ran = tokio::time::timeout(limit, work).await;
+    if ran.is_err() {
+        // Dropping our side does not stop it on the server.
+        let _ = state.conns.cancel(&id, &console).await;
+    }
+    state.conns.end_session(&id, &console).await;
+    let ran = match ran {
+        Ok(ran) => ran?,
+        Err(_) => RoutineRun {
+            results: Vec::new(),
+            output: None,
+            more_results: false,
+            error: Some(QueryError::plain(format!(
+                "The routine was stopped after the {} s time limit",
+                limit.as_secs()
+            ))),
+        },
+    };
+    if conn.config.advanced.record_history {
+        let rows = ran.results.iter().map(|r| r.rows.len() as u64).sum();
+        // A failure to write history must never hide what the routine did.
+        let _ = state
+            .history
+            .add(NewEntry {
+                connection_id: &id,
+                connection: &conn.config.name,
+                database: &schema,
+                sql: &call.call,
+                ok: ran.error.is_none(),
+                duration_ms: started.elapsed().as_millis() as u64,
+                rows: Some(rows),
+                message: ran.error.as_ref().map(|e| e.message.as_str()),
+            })
+            .await;
+    }
+    Ok(ran)
 }

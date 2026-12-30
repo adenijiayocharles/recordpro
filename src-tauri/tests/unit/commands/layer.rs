@@ -237,7 +237,7 @@ async fn a_count_is_asked_apart_from_the_page_and_follows_the_filter() {
 
 #[tokio::test]
 async fn routines_are_only_changed_where_changes_are_allowed() {
-    use crate::commands::routines::{drop_routine, save_routine};
+    use crate::commands::routines::{drop_routine, run_routine, save_routine};
     use crate::db::routines::RoutineKind;
     let h = Harness::new().await;
     for (production, read_only, schema, confirmed, why) in [
@@ -267,6 +267,21 @@ async fn routines_are_only_changed_where_changes_are_allowed() {
         .unwrap()
         .to_string();
         assert!(saved.contains(why), "{saved}");
+        let ran = run_routine(
+            id.clone(),
+            schema.into(),
+            "p".into(),
+            RoutineKind::Procedure,
+            vec![],
+            "routine".into(),
+            confirmed,
+            h.state(),
+        )
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(ran.contains(why), "{ran}");
         let dropped = drop_routine(
             id,
             schema.into(),

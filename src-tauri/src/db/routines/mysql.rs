@@ -1,13 +1,20 @@
 //! Routines on MySQL and MariaDB.
 
+use futures_util::StreamExt;
 use sqlx::mysql::{MySqlConnection, MySqlPool};
-use sqlx::{AssertSqlSafe, Row};
+use sqlx::{AssertSqlSafe, Either, Executor, Row};
 
 use super::text::{check_routine, or_replace, with_name};
-use super::{ParamMode, Parameter, RoutineDetail, RoutineInfo, RoutineKind, SaveOutcome, SavePlan};
+use super::{
+    ParamMode, Parameter, RoutineDetail, RoutineInfo, RoutineKind, RoutineRun, SaveOutcome,
+    SavePlan,
+};
 use crate::connection::config::Driver;
+use crate::db::QueryResult;
 use crate::db::detail::mysql::text;
-use crate::db::drivers::mysql::quote_ident;
+use crate::db::drivers::mysql::{
+    SHOWN, quote_ident, result_columns, row_values, run_on, to_query_error,
+};
 use crate::db::quote::literal;
 use crate::error::{AppError, AppResult};
 
@@ -453,6 +460,183 @@ pub async fn drop_routine(
         .map_err(invalid)?;
     let sql = format!("DROP {} {}", kind.sql(), qualified(schema, &name));
     send(&mut conn, &sql).await.map_err(invalid)
+}
+
+// ---- running ----
+
+/// The statements that run a routine.
+#[derive(Debug)]
+pub struct Call {
+    /// Gives `INOUT` variables their values.
+    pub setup: Vec<String>,
+    pub call: String,
+    /// Reads the `OUT` and `INOUT` values back.
+    pub outputs: Option<String>,
+}
+
+/// `value` written as SQL for a parameter of this type.
+fn argument(p: &Parameter, value: Option<&str>) -> AppResult<String> {
+    let Some(value) = value else {
+        return Ok("NULL".into());
+    };
+    let wrong = |what: &str| Err(invalid(format!("{} takes {what}", p.name)));
+    match p.data_type.as_str() {
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "decimal"
+        | "numeric" | "float" | "double" | "real" | "year" | "bit" => {
+            let number = value.trim();
+            // Only the characters of a number, and one that reads as one.
+            let plain = number
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b"+-.eE".contains(&b));
+            if plain && number.parse::<f64>().is_ok() {
+                Ok(number.to_string())
+            } else {
+                wrong("a number")
+            }
+        }
+        "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" => {
+            match value.trim().strip_prefix("0x") {
+                Some(hex) if hex.len() % 2 == 0 && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                    Ok(format!("X'{hex}'"))
+                }
+                _ => wrong("bytes written as 0x…"),
+            }
+        }
+        _ => Ok(literal(Driver::Mysql, value)),
+    }
+}
+
+/// `args` holds a value, or `None` for NULL, for each `IN` and `INOUT`
+/// parameter in order.
+pub fn run_statements(
+    schema: &str,
+    name: &str,
+    kind: RoutineKind,
+    params: &[Parameter],
+    args: &[Option<String>],
+) -> AppResult<Call> {
+    let taken = params.iter().filter(|p| p.mode != ParamMode::Out).count();
+    if args.len() != taken {
+        return Err(invalid(
+            "The routine's parameters have changed. Open it again",
+        ));
+    }
+    let mut args = args.iter();
+    let (mut setup, mut given, mut outputs) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, p) in params.iter().enumerate() {
+        let value = match p.mode {
+            ParamMode::Out => None,
+            _ => Some(argument(p, args.next().and_then(|a| a.as_deref()))?),
+        };
+        match (p.mode, value) {
+            (ParamMode::In, Some(value)) => given.push(value),
+            (_, value) => {
+                let variable = format!("@rp_p{i}");
+                if let Some(value) = value {
+                    setup.push(format!("SET {variable} = {value}"));
+                }
+                outputs.push(format!("{variable} AS {}", quote_ident(&p.name)));
+                given.push(variable);
+            }
+        }
+    }
+    let routine = format!("{}({})", qualified(schema, name), given.join(", "));
+    Ok(Call {
+        setup,
+        call: match kind {
+            RoutineKind::Procedure => format!("CALL {routine}"),
+            RoutineKind::Function => format!("SELECT {routine} AS {}", quote_ident(name)),
+        },
+        outputs: (!outputs.is_empty()).then(|| format!("SELECT {}", outputs.join(", "))),
+    })
+}
+
+const MAX_RESULTS: usize = 20;
+
+fn empty_result() -> QueryResult {
+    QueryResult {
+        columns: Vec::new(),
+        rows: Vec::new(),
+        truncated: false,
+        pageable: false,
+        affected: None,
+        elapsed_ms: 0,
+    }
+}
+
+/// Runs a routine and reads all it sends. Rows past a limit are thrown away
+/// rather than left unread, which would stop the routine part way.
+pub async fn execute(conn: &mut MySqlConnection, call: &Call, fetch_size: usize) -> RoutineRun {
+    let started = std::time::Instant::now();
+    let mut run = RoutineRun {
+        results: Vec::new(),
+        output: None,
+        more_results: false,
+        error: None,
+    };
+    for statement in &call.setup {
+        if let Err(error) = run_on(conn, statement, 1).await {
+            run.error = Some(error);
+            return run;
+        }
+    }
+    let mut current = empty_result();
+    let mut bytes = 0usize;
+    {
+        let mut stream = sqlx::raw_sql(AssertSqlSafe(call.call.clone())).fetch_many(&mut *conn);
+        while let Some(item) = stream.next().await {
+            match item {
+                // The end of a result, or of the whole call, which holds no rows.
+                Ok(Either::Left(_)) => {
+                    if current.columns.is_empty() {
+                        continue;
+                    }
+                    current.elapsed_ms = started.elapsed().as_millis() as u64;
+                    let done = std::mem::replace(&mut current, empty_result());
+                    if run.results.len() < MAX_RESULTS {
+                        run.results.push(done);
+                    } else {
+                        run.more_results = true;
+                    }
+                }
+                Ok(Either::Right(row)) => {
+                    if current.columns.is_empty() {
+                        current.columns = result_columns(&row);
+                    }
+                    if run.results.len() >= MAX_RESULTS
+                        || current.rows.len() >= fetch_size
+                        || bytes > crate::db::MAX_RESULT_BYTES
+                    {
+                        current.truncated = true;
+                        continue;
+                    }
+                    let values = row_values(&row, SHOWN);
+                    bytes += crate::db::row_bytes(&values);
+                    current.rows.push(values);
+                }
+                Err(e) => {
+                    let mut error = to_query_error(e, &call.call);
+                    // The position is in a statement the user did not write.
+                    error.position = None;
+                    run.error = Some(error);
+                    break;
+                }
+            }
+        }
+    }
+    // Rows cut off by an error still count.
+    if !current.columns.is_empty() && run.results.len() < MAX_RESULTS {
+        run.results.push(current);
+    }
+    if run.error.is_none()
+        && let Some(outputs) = &call.outputs
+    {
+        match run_on(conn, outputs, 1).await {
+            Ok(result) => run.output = Some(result),
+            Err(error) => run.error = Some(error),
+        }
+    }
+    run
 }
 
 #[cfg(test)]

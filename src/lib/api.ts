@@ -56,6 +56,13 @@ export type RoutineSaveOutcome =
   | { outcome: "restored"; error: string }
   | { outcome: "lost"; error: string; definition: string };
 
+export interface RoutineRun {
+  results: QueryResult[];
+  output: QueryResult | null;
+  more_results: boolean;
+  error: QueryError | null;
+}
+
 export type ExportKind = "tables" | "views" | "materialized_views" | "functions" | "triggers" | "events" | "types" | "sequences" | "grants";
 
 export interface ExportInfo {
@@ -610,6 +617,8 @@ export const api = {
   saveRoutine: (id: string, schema: string, sql: string, original: RoutineDetail | null, acceptGrantLoss: boolean) =>
     write(id, `save a routine in ${schema}`, (confirmed) => invoke<RoutineSaveOutcome>("save_routine", { id, schema, sql, original, acceptGrantLoss, confirmed })),
   dropRoutine: (id: string, schema: string, name: string, kind: RoutineKind) => write(id, `drop ${kind} ${name}`, (confirmed) => invoke<void>("drop_routine", { id, schema, name, kind, confirmed })),
+  runRoutine: (id: string, schema: string, name: string, kind: RoutineKind, args: (string | null)[], console: string) =>
+    write(id, `run ${kind} ${name}`, (confirmed) => invoke<RoutineRun>("run_routine", { id, schema, name, kind, args, console, confirmed })),
   listCharsets: (id: string) => invoke<Charset[]>("list_charsets", { id }),
   previewNewSchema: (id: string, name: string, encoding: Encoding) => invoke<Planned[]>("preview_new_schema", { id, name, encoding }),
   createSchema: (id: string, name: string, encoding: Encoding) => write(id, `create ${name}`, (confirmed) => invoke<ApplyReport>("create_schema", { id, name, encoding, confirmed })),
