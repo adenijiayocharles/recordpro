@@ -8,6 +8,7 @@ use tauri::{Manager, State, test};
 use super::connections::*;
 use super::query::*;
 use super::schema::apply_changes;
+use super::schema_export::password_for;
 use super::*;
 use crate::connection::config::AdvancedConfig;
 use crate::storage::history::History;
@@ -108,6 +109,23 @@ async fn a_saved_password_is_not_carried_to_another_server() {
     save_connection(moved, typed("pw"), h.state())
         .await
         .unwrap();
+}
+
+#[test]
+fn a_password_saved_for_another_server_is_not_given_to_an_open_connection() {
+    let store = MemoryStore::default();
+    let open = server("old.example.com");
+    store.set(&db_account(&open.id), "new-secret").unwrap();
+    // Saved again for another server, while the connection to the old one stays open.
+    let mut saved = open.clone();
+    saved.host = "new.example.com".into();
+    let refused = password_for(&store, Some(&saved), &open).unwrap_err();
+    assert!(refused.to_string().contains("connect again"), "{refused}");
+    // The same server under another name or colour is still given it.
+    let mut renamed = open.clone();
+    renamed.name = "other".into();
+    let given = password_for(&store, Some(&renamed), &open).unwrap();
+    assert!(given.is_some());
 }
 
 #[tokio::test]

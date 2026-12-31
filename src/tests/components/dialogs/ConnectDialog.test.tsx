@@ -24,6 +24,30 @@ const noop = () => undefined;
 const saveStub = () => Promise.resolve({ id: "x", error: null });
 
 describe("ConnectDialog", () => {
+  it("can save an edited source without connecting it", async () => {
+    const onSave = vi.fn(saveStub);
+    const editing = { ...blankConfig("postgres"), id: "pg0", name: "prod", host: "localhost" };
+    render(<ConnectDialog editing={editing} connected onClose={noop} onSave={onSave} />);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(onSave).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), false);
+    cleanup();
+    render(<ConnectDialog editing={editing} connected onClose={noop} onSave={onSave} />);
+    await userEvent.click(screen.getByRole("button", { name: "Save & reconnect" }));
+    expect(onSave).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), true);
+    cleanup();
+    render(<ConnectDialog editing={null} connected={false} onClose={noop} onSave={onSave} />);
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
+  it("offers only the databases that can be connected", () => {
+    render(<ConnectDialog editing={null} connected={false} onClose={noop} onSave={saveStub} />);
+    for (const name of ["MySQL", "PostgreSQL", "SQLite", "MongoDB", "Redis"]) {
+      expect(screen.getByRole("button", { name: new RegExp(`^${name}`) })).toBeTruthy();
+    }
+    expect(screen.queryByText("SQL Server")).toBeNull();
+    expect(screen.queryByText("ClickHouse")).toBeNull();
+  });
+
   it("shows the General fields for a server and switches to the other tabs", async () => {
     render(<ConnectDialog editing={null} connected={false} onClose={noop} onSave={saveStub} />);
     expect(screen.getByRole("dialog", { name: "New data source" })).toBeTruthy();
@@ -50,7 +74,7 @@ describe("ConnectDialog", () => {
     expect((screen.getByRole("radio", { name: "No colour" }) as HTMLInputElement).checked).toBe(true);
     await userEvent.click(screen.getByRole("radio", { name: "Red" }));
     await userEvent.click(screen.getByRole("checkbox", { name: /Production: ask before anything/ }));
-    await userEvent.click(screen.getByRole("button", { name: /^(Save|OK|Connect)/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Save & connect" }));
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     const saved = (onSave.mock.calls[0] as unknown[])[0] as { advanced: { color: string; production: boolean } };
     expect([saved.advanced.color, saved.advanced.production]).toEqual(["red", true]);

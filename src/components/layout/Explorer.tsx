@@ -143,13 +143,14 @@ export function Explorer(props: Props) {
       return true;
     });
   };
-  // Asking only for what is open keeps connecting as fast as it was.
+  // Routines are read as soon as a source is shown, without holding up its tables. The
+  // rest, and the server's own databases, are asked for only when opened.
   useEffect(() => {
     for (const conn of conns) {
       if (hasServerObjects(conn) && (overrides.get(serverKey(conn)) ?? false)) server.ensure(conn.id, originOf(conn.schema), () => api.serverObjects(conn.id));
       for (const s of conn.schema.schemas) {
         if (overrides.get(`${conn.id}/${s.name}`)) readSystem(conn, s);
-        if (conn.config.driver === "mysql" && ROUTINE_FOLDERS.some((f) => overrides.get(`${conn.id}/${s.name}/${f.label}`)))
+        if (conn.config.driver === "mysql" && (!isSystemSchema(conn.config.driver, s.name) || (overrides.get(`${conn.id}/${s.name}`) ?? s.name === conn.schema.database)))
           code.ensure(`${conn.id}/${s.name}`, originOf(conn.schema), () => api.listRoutines(conn.id, s.name));
       }
     }
