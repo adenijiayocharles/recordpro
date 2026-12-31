@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use super::Refusal;
 use super::server::{Handler, Local};
 use super::service::{Call, Service};
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
 
 /// One line each way. `id` pairs a reply with its request, since a query can be
 /// waiting for approval while other calls go through.
@@ -115,7 +115,7 @@ pub async fn listen(dir: &Path, service: Arc<Service>) -> AppResult<()> {
     // A crash leaves the file behind. One that answers belongs to another
     // copy of the app, which keeps it.
     if tokio::net::UnixStream::connect(&path).await.is_ok() {
-        return Err(AppError::Invalid(
+        return Err(crate::error::AppError::Invalid(
             "Another RecordPro is already answering assistants".into(),
         ));
     }

@@ -6,7 +6,7 @@ use crate::storage::secrets::MemoryStore;
 use crate::storage::store::ConnectionStore;
 use serde_json::json;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Holds every approval until the connection asking for it is gone.
 #[derive(Default)]
@@ -125,7 +125,7 @@ async fn the_app_hears_when_an_assistant_goes_away() {
 async fn a_stale_socket_file_is_replaced() {
     let app = folder().await;
     std::fs::write(app.dir.path().join("mcp.sock"), "").unwrap();
-    let started = Instant::now();
+    let started = std::time::Instant::now();
     assert!(connect(app.dir.path()).await.is_none());
     assert!(started.elapsed() < Duration::from_secs(1));
     listen(app.dir.path(), service(&app, app.slow.clone()).await)
