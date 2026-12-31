@@ -1,12 +1,16 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { api, type TableAction } from "@/lib/api";
+import { routineKey } from "@/lib/db/routines";
 import { afterClose, afterDrop, afterSchemaDrop, afterTableAction, tabConnId } from "@/lib/app/tabs";
 import type { ColumnActionName, Conn, Tab, TableViewMode } from "@/lib/types";
+import type { RoutineKind } from "@/lib/api";
 
 /** A question that has to be answered before work is thrown away. */
 export interface PendingClose {
   txn: boolean;
   edits: boolean;
+  /** A routine is running, and closing stops it. */
+  running: boolean;
   run: () => void;
   cancel?: () => void;
 }
@@ -25,11 +29,15 @@ export function useTabs(onActiveChanged: () => void) {
   const openTxns = useRef(new Set<string>());
   /** Table tabs with edits or structure changes that have not been applied. */
   const unsaved = useRef(new Set<string>());
+  /** Routine tabs with a run that has not ended, and how to stop it. */
+  const running = useRef(new Map<string, () => Promise<unknown>>());
   const [pendingClose, setPendingClose] = useState<PendingClose | null>(null);
   const consoles = useRef(0);
   const compares = useRef(0);
   const filters = useRef(0);
   const columnAsks = useRef(0);
+  const routines = useRef(0);
+  const runAsks = useRef(0);
 
   const activeTab = tabs.find((t) => t.key === activeKey) ?? null;
   /** For work that finishes later and must see the tabs as they are by then. */
@@ -63,6 +71,24 @@ export function useTabs(onActiveChanged: () => void) {
   };
 
   const clearColumnRequest = (key: string) => setTabs((ts) => ts.map((t) => (t.kind === "table" && t.key === key ? { ...t, columnRequest: undefined } : t)));
+
+  /** `name` is null for a new one. `run` opens the run form, and again if the tab is already open. */
+  const openRoutine = (conn: Conn, schema: string, routineKind: RoutineKind, name: string | null, run?: boolean) => {
+    const key = name === null ? `routine:new:${++routines.current}` : routineKey(conn.id, schema, routineKind, name);
+    const asked = run ? ++runAsks.current : undefined;
+    setTabs((ts) => ts.map((t) => (t.kind === "routine" && t.key === key && asked ? { ...t, run: asked } : t)));
+    openTab({ key, kind: "routine", connId: conn.id, schema, routineKind, name, title: name ?? `new ${routineKind}`, run: asked });
+  };
+
+  /** A new routine's tab becomes the tab of what was saved. */
+  const routineSaved = (oldKey: string, routineKind: RoutineKind, name: string) => {
+    const old = latest.current.tabs.find((t) => t.key === oldKey);
+    if (!old || old.kind !== "routine" || old.name !== null) return;
+    const key = routineKey(old.connId, old.schema, routineKind, name);
+    unsaved.current.delete(oldKey);
+    setTabs((ts) => ts.filter((t) => t.key !== key).map((t) => (t.key === oldKey ? { ...old, key, routineKind, name, title: name } : t)));
+    setActiveKey((active) => (active === oldKey ? key : active));
+  };
 
   const openDiagram = (conn: Conn, schema: string, focus?: string) => {
     const key = `diagram:${conn.id}/${schema}`;
@@ -104,10 +130,20 @@ export function useTabs(onActiveChanged: () => void) {
 
   const openHistory = () => openTab(HISTORY_TAB);
 
+  const stopRuns = (keys: Iterable<string>) => {
+    const stops = [...keys].flatMap((k) => {
+      const stop = running.current.get(k);
+      running.current.delete(k);
+      return stop ? [stop().catch(() => undefined)] : [];
+    });
+    return Promise.all(stops);
+  };
+
   const closeNow = (keys: string[], keep?: string) => {
     const gone = new Set(keys);
     if (gone.size === 0) return;
     const { tabs, activeKey } = latest.current;
+    void stopRuns(gone);
     gone.forEach((k) => (openTxns.current.delete(k), unsaved.current.delete(k)));
     for (const t of tabs) {
       // Closing a console closes its pinned connection, rolling back anything left open.
@@ -125,7 +161,10 @@ export function useTabs(onActiveChanged: () => void) {
   const guard = (keys: string[], run: () => void, cancel?: () => void) => {
     const txn = keys.some((k) => openTxns.current.has(k));
     const edits = keys.some((k) => unsaved.current.has(k));
-    if (txn || edits) setPendingClose({ txn, edits, run, cancel });
+    const busy = keys.filter((k) => running.current.has(k));
+    // Stopped before anything else, while the connection is still there to do it.
+    const go = busy.length ? () => void stopRuns(busy).then(run) : run;
+    if (txn || edits || busy.length) setPendingClose({ txn, edits, running: busy.length > 0, run: go, cancel });
     else run();
   };
 
@@ -140,7 +179,7 @@ export function useTabs(onActiveChanged: () => void) {
     });
 
   /** Whether closing everything would lose something. */
-  const hasUnsaved = () => openTxns.current.size > 0 || unsaved.current.size > 0;
+  const hasUnsaved = () => openTxns.current.size > 0 || unsaved.current.size > 0 || running.current.size > 0;
   const guardAll = (run: () => void, cancel?: () => void) => guard(latest.current.tabs.map((t) => t.key), run, cancel);
 
   const confirmClose = () => {
@@ -163,6 +202,12 @@ export function useTabs(onActiveChanged: () => void) {
   const setUnsaved = (key: string, dirty: boolean) => {
     if (dirty) unsaved.current.add(key);
     else unsaved.current.delete(key);
+  };
+
+  /** A routine tab reports how to stop its run, and null once it has ended. */
+  const setRunning = (key: string, stop: (() => Promise<unknown>) | null) => {
+    if (stop) running.current.set(key, stop);
+    else running.current.delete(key);
   };
 
   /** A data source went away: drop its tabs. */
@@ -198,7 +243,13 @@ export function useTabs(onActiveChanged: () => void) {
     }
   };
 
+  /** A dropped routine's tab goes, whatever it held. */
+  const routineDropped = (connId: string, schema: string, routineKind: RoutineKind, name: string) => closeNow([routineKey(connId, schema, routineKind, name)]);
+
   return {
+    openRoutine,
+    routineSaved,
+    routineDropped,
     applySchemaDrop,
     applyTableAction,
     tabs,
@@ -225,6 +276,7 @@ export function useTabs(onActiveChanged: () => void) {
     guardAll,
     setTxn,
     setUnsaved,
+    setRunning,
     dropConnTabs,
   };
 }

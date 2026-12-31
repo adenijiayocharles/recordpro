@@ -11,7 +11,8 @@ pub const STOP_FILE: &str = "ai-access-off";
 /// The folder the window uses: the same one Tauri's `app_data_dir` gives.
 pub fn data_dir() -> PathBuf {
     let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
-    let home = || var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default();
+    // Asks the system when the variable is missing.
+    let home = || crate::platform::home_dir().unwrap_or_default();
     let base = if cfg!(target_os = "macos") {
         home().join("Library/Application Support")
     } else if cfg!(windows) {

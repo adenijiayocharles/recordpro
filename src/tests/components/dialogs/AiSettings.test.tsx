@@ -31,4 +31,11 @@ describe("AiSettings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Stop all AI access" }));
     expect(calls.aiStop).toHaveBeenCalledWith(true);
   });
+
+  it("says why when there is no path to give", async () => {
+    calls.aiCommand.mockImplementationOnce(() => Promise.reject({ code: "invalid", message: "Move RecordPro to Applications first" }));
+    render(<AiSettings />);
+    await waitFor(() => expect(screen.getByText("Move RecordPro to Applications first")).toBeTruthy());
+    expect(screen.queryByText(/claude mcp add/)).toBeNull();
+  });
 });

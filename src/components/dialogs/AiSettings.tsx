@@ -8,10 +8,11 @@ import { useFlash } from "@/lib/hooks/useFlash";
 /** How to connect an assistant, what that means, and the switch that stops them all. */
 export function AiSettings() {
   const [path, setPath] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
   const [said, flash] = useFlash<string>(2000);
   const { stopped } = useAiActivity();
   useEffect(() => {
-    api.aiCommand().then(setPath, () => undefined);
+    api.aiCommand().then(setPath, (e) => setProblem(errorMessage(e)));
   }, []);
   const command = path === null ? "" : `claude mcp add recordpro -- ${/^[\w./-]+$/.test(path) ? path : `"${path}"`} --mcp`;
   const json = path === null ? "" : JSON.stringify({ mcpServers: { recordpro: { command: path, args: ["--mcp"] } } }, null, 2);
@@ -22,16 +23,24 @@ export function AiSettings() {
       <p className="set-foot">
         An AI assistant can read your schema and run read-only queries through RecordPro. Nothing is shared until you set a data source’s AI access to Ask or Allow and save it (PostgreSQL, MySQL and SQLite).
       </p>
-      <h3>Claude Code</h3>
-      <pre className="ai-sql">{command}</pre>
-      <Button disabled={path === null} onClick={() => copy("Command", command)}>
-        Copy command
-      </Button>
-      <h3>Other assistants (MCP configuration)</h3>
-      <pre className="ai-sql">{json}</pre>
-      <Button disabled={path === null} onClick={() => copy("JSON", json)}>
-        Copy JSON
-      </Button>
+      {problem !== null ? (
+        <p role="alert" className="set-foot">
+          {problem}
+        </p>
+      ) : (
+        <>
+          <h3>Claude Code</h3>
+          <pre className="ai-sql">{command}</pre>
+          <Button disabled={path === null} onClick={() => copy("Command", command)}>
+            Copy command
+          </Button>
+          <h3>Other assistants (MCP configuration)</h3>
+          <pre className="ai-sql">{json}</pre>
+          <Button disabled={path === null} onClick={() => copy("JSON", json)}>
+            Copy JSON
+          </Button>
+        </>
+      )}
       <p role="status" className="set-foot">
         {said}
       </p>

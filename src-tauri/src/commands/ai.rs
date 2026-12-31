@@ -86,9 +86,21 @@ pub async fn ai_stop(stopped: bool, hub: State<'_, AiHub>) -> AppResult<()> {
 /// The path of this program, for the line that adds it to an assistant.
 #[tauri::command]
 pub async fn ai_command() -> AppResult<String> {
-    std::env::current_exe()
-        .map(|p| p.display().to_string())
-        .map_err(|e| AppError::Invalid(format!("Could not find the program: {e}")))
+    let exe = std::env::current_exe()
+        .map_err(|e| AppError::Invalid(format!("Could not find the program: {e}")))?;
+    lasting(&exe)
+}
+
+/// macOS runs a downloaded app that was never moved from a temporary copy,
+/// whose path is gone once the app quits.
+fn lasting(exe: &std::path::Path) -> AppResult<String> {
+    let path = exe.display().to_string();
+    if path.contains("/AppTranslocation/") {
+        return Err(AppError::Invalid(
+            "Move RecordPro to your Applications folder and open it again to get the setup line. macOS is running it from a temporary copy.".into(),
+        ));
+    }
+    Ok(path)
 }
 
 #[cfg(test)]

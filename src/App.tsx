@@ -37,6 +37,7 @@ import { useKeyboardMenu } from "@/lib/hooks/useKeyboardMenu";
 import { useShortcuts } from "@/lib/hooks/useShortcuts";
 import { secretStore } from "@/lib/app/platform";
 
+const DropRoutineDialog = lazy(() => import("@/components/routines/DropRoutineDialog").then((m) => ({ default: m.DropRoutineDialog })));
 const NewViewDialog = lazy(() => import("@/components/dialogs/NewViewDialog").then((m) => ({ default: m.NewViewDialog })));
 const DropSchemaDialog = lazy(() => import("@/components/dialogs/DropSchemaDialog").then((m) => ({ default: m.DropSchemaDialog })));
 const NewSchemaDialog = lazy(() => import("@/components/dialogs/NewSchemaDialog").then((m) => ({ default: m.NewSchemaDialog })));
@@ -48,7 +49,7 @@ const ImportDialog = lazy(() => import("@/components/dialogs/ImportDialog").then
 
 export default function App() {
   const { open: dialogs, show, close } = useDialogs();
-  const { connect: dialog, settings, remove: removing, importData: importing, newTable: creating, newView: creatingView, newSchema: creatingSchema, dropSchema: droppingSchema, exportSchema: scripting, tableAction: acting, exportData: exporting, production: prodAsk } = dialogs;
+  const { connect: dialog, settings, remove: removing, importData: importing, newTable: creating, newView: creatingView, newSchema: creatingSchema, dropSchema: droppingSchema, exportSchema: scripting, tableAction: acting, exportData: exporting, production: prodAsk, dropRoutine: droppingRoutine } = dialogs;
   const [saved, setSaved] = useState<ConnectionConfig[]>([]);
   const [conns, setConns] = useState<Conn[]>([]);
   const update = useUpdate();
@@ -88,6 +89,9 @@ export default function App() {
     openDiagram,
     openCollection,
     openRedis,
+    openRoutine,
+    routineSaved,
+    routineDropped,
     openCompare,
     openConsole,
     openHistory,
@@ -102,10 +106,12 @@ export default function App() {
     guardAll,
     setTxn,
     setUnsaved,
+    setRunning,
     dropConnTabs,
   } = useTabs(() => setStatus({}));
   useShortcuts({ search: () => show("search", true), settings: () => show("settings", {}), history: openHistory });
   const [notice, setNotice] = useState<string | null>(null);
+  const [savedNote, setSavedNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useGlobalErrors(setNotice);
@@ -266,7 +272,30 @@ export default function App() {
     then?.();
   };
 
-  const save = async (config: ConnectionConfig, secrets: Secrets): Promise<{ id: string; error: string | null }> => {
+  /** Saves and changes nothing that is open: a connection keeps what it was opened with. */
+  const saveOnly = async (config: ConnectionConfig, secrets: Secrets) => {
+    const was = conns.find((c) => c.id === config.id);
+    const stored = await api.saveConnection(config, secrets);
+    setSaved((s) => s.map((c) => (c.id === stored.id ? stored : c)));
+    close("connect");
+    setSavedNote(null);
+    if (!was) return { id: stored.id, error: null };
+    // The name and colour only change how it looks, so those show at once.
+    setConns((cs) => cs.map((c) => (c.id === stored.id ? { ...c, config: { ...c.config, name: stored.name, advanced: { ...c.config.advanced, color: stored.advanced.color } } } : c)));
+    const waiting = [
+      stored.advanced.read_only && !was.config.advanced.read_only && "not read-only",
+      stored.advanced.production && !was.config.advanced.production && "not marked as production",
+    ].filter(Boolean);
+    setSavedNote(
+      `${stored.name} was saved. The open connection keeps its old settings: disconnect and connect again to use the new ones.` +
+        (waiting.length ? ` It is ${waiting.join(" and ")} until then.` : ""),
+    );
+    return { id: stored.id, error: null };
+  };
+
+  const save = async (config: ConnectionConfig, secrets: Secrets, connect: boolean): Promise<{ id: string; error: string | null }> => {
+    if (!connect) return saveOnly(config, secrets);
+    setSavedNote(null);
     const was = conns.find((c) => c.id === config.id);
     // Saving reconnects, which closes its tabs. Ask while nothing has changed yet.
     if (was && !(await confirmLosing(was.id))) throw new Error("Nothing was saved.");
@@ -318,14 +347,15 @@ export default function App() {
 
   const closeEl = pendingClose && (
     <ConfirmDialog
-      title={pendingClose.edits ? "Discard unsaved changes?" : "Close with an open transaction?"}
+      title={pendingClose.edits ? "Discard unsaved changes?" : pendingClose.txn ? "Close with an open transaction?" : "Close with a routine running?"}
       message={[
         pendingClose.txn && "A console has changes that are not committed. Closing it rolls them back.",
-        pendingClose.edits && "A table tab has edits or structure changes that have not been applied. They will be lost.",
+        pendingClose.edits && "A tab has edits or changes that have not been applied. They will be lost.",
+        pendingClose.running && "A routine is still running. Closing stops it.",
       ]
         .filter(Boolean)
         .join(" ")}
-      confirmLabel={pendingClose.txn ? (pendingClose.edits ? "Roll back and discard" : "Roll back and close") : "Discard changes"}
+      confirmLabel={pendingClose.txn ? (pendingClose.edits ? "Roll back and discard" : "Roll back and close") : pendingClose.edits ? "Discard changes" : "Stop and close"}
       onCancel={cancelClose}
       onConfirm={confirmClose}
     />
@@ -473,6 +503,20 @@ export default function App() {
       />
     </Suspense>
   );
+  const dropRoutineEl = droppingRoutine && (
+    <Suspense fallback={null}>
+      <DropRoutineDialog
+        {...droppingRoutine}
+        onClose={() => close("dropRoutine")}
+        onDone={() => {
+          const { conn, schema, routineKind, name } = droppingRoutine;
+          close("dropRoutine");
+          routineDropped(conn.id, schema, routineKind, name);
+          void refresh(conn);
+        }}
+      />
+    </Suspense>
+  );
   const exportSchemaEl = scripting && (
     <Suspense fallback={null}>
       <ExportSchemaDialog conn={scripting.conn} schema={scripting.schema} onClose={() => close("exportSchema")} />
@@ -579,6 +623,8 @@ export default function App() {
           onTableAction={(conn, schema, table, action) => show("tableAction", { conn, schema, table, action })}
           onExport={(conn, schema, table) => show("exportData", { conn, source: { kind: "table", schema, table, columns: conn.schema.schemas.find((s) => s.name === schema)?.tables.find((t) => t.name === table)?.columns.map((c) => c.name) ?? [] } })}
           onOpenConsole={openConsole}
+          onOpenRoutine={openRoutine}
+          onDropRoutine={(conn, schema, routineKind, name) => show("dropRoutine", { conn, schema, routineKind, name })}
           onConnect={(c) => void connectConfig(c)}
           onDisconnect={disconnect}
           onRefresh={refresh}
@@ -588,6 +634,14 @@ export default function App() {
           onAdd={() => show("connect", { editing: null })}
         />
         <main className="main">
+          {savedNote && (
+            <div className="banner ok notice" role="status">
+              <span>{savedNote}</span>
+              <button type="button" className="icon-btn small" aria-label="Dismiss" onClick={() => setSavedNote(null)}>
+                <Icon d={PATHS.close} size={12} width={2.5} />
+              </button>
+            </div>
+          )}
           {notice && (
             <div className="banner error notice" role="alert">
               <span>{notice}</span>
@@ -613,8 +667,11 @@ export default function App() {
             onRefresh={(c) => void refresh(c)}
             onTxn={setTxn}
             onUnsaved={setUnsaved}
+            onRunning={setRunning}
             saved={saved}
             registerRun={registerRun}
+            onRoutineSaved={routineSaved}
+            onDropRoutine={(conn, schema, routineKind, name) => show("dropRoutine", { conn, schema, routineKind, name })}
           />
           {!activeTab && (
             <div className="main-empty">
@@ -649,6 +706,7 @@ export default function App() {
       {newViewEl}
       {newSchemaEl}
       {exportSchemaEl}
+      {dropRoutineEl}
       {tableActionEl}
       {dropSchemaEl}
       {/* Over other dialogs: its question has a time limit. */}

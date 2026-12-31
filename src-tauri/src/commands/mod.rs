@@ -34,6 +34,7 @@ pub mod data_import;
 pub mod mongo;
 pub mod query;
 pub mod redis;
+pub mod routines;
 pub mod schema;
 pub mod schema_export;
 

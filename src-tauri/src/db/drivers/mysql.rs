@@ -620,14 +620,14 @@ pub async fn run_from(
     })
 }
 
-fn result_columns(row: &MySqlRow) -> Vec<ColumnInfo> {
+pub(crate) fn result_columns(row: &MySqlRow) -> Vec<ColumnInfo> {
     row.columns()
         .iter()
         .map(|c| ColumnInfo::result(c.name().to_string(), c.type_info().name().to_string()))
         .collect()
 }
 
-fn to_query_error(e: sqlx::Error, sql: &str) -> QueryError {
+pub(crate) fn to_query_error(e: sqlx::Error, sql: &str) -> QueryError {
     match &e {
         sqlx::Error::Database(db) => {
             let my = db.try_downcast_ref::<MySqlDatabaseError>();
@@ -645,9 +645,9 @@ fn to_query_error(e: sqlx::Error, sql: &str) -> QueryError {
 }
 
 /// What the window shows: long binary values carry only their length.
-const SHOWN: Option<usize> = Some(binary::SHOWN_LIMIT);
+pub(crate) const SHOWN: Option<usize> = Some(binary::SHOWN_LIMIT);
 
-fn row_values(row: &MySqlRow, limit: Option<usize>) -> Vec<Value> {
+pub(crate) fn row_values(row: &MySqlRow, limit: Option<usize>) -> Vec<Value> {
     (0..row.len()).map(|i| cell(row, i, limit)).collect()
 }
 

@@ -1,7 +1,7 @@
 import { useCallback, useReducer } from "react";
 import type { ExportSource } from "@/components/dialogs/ExportDialog";
 import type { TableActionName } from "@/components/layout/tableActionItems";
-import type { ConnectionConfig, SchemaInfo, TableInfo } from "@/lib/api";
+import type { ConnectionConfig, RoutineKind, SchemaInfo, TableInfo } from "@/lib/api";
 import type { Conn } from "@/lib/types";
 
 /** What each dialog of the main window needs while it is open. */
@@ -21,6 +21,7 @@ export interface Dialogs {
   exportSchema: { conn: Conn; schema: string };
   tableAction: { conn: Conn; schema: string; table: TableInfo; action: TableActionName };
   exportData: { conn: Conn; source: ExportSource };
+  dropRoutine: { conn: Conn; schema: string; routineKind: RoutineKind; name: string };
   /** A write waiting for a yes on a production data source. */
   production: { what: string; answer: (yes: boolean) => void };
 }

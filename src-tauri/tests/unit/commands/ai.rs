@@ -70,3 +70,20 @@ async fn the_window_hears_of_both_switches_and_stopping_works_without_the_file()
     assert!(hub.stop(true).await.is_err());
     assert_eq!(asking.await.unwrap(), Decision::Refuse);
 }
+
+#[test]
+fn a_temporary_copy_of_the_app_gives_no_path_to_set_up() {
+    let temporary =
+        "/private/var/folders/x/T/AppTranslocation/1A2B/d/RecordPro.app/Contents/MacOS/recordpro";
+    let why = lasting(std::path::Path::new(temporary))
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("Applications"), "{why}");
+    for kept in [
+        "/Applications/RecordPro.app/Contents/MacOS/recordpro",
+        "/Volumes/Tools/RecordPro.app/Contents/MacOS/recordpro",
+        r"C:\Program Files\RecordPro\recordpro.exe",
+    ] {
+        assert_eq!(lasting(std::path::Path::new(kept)).unwrap(), kept);
+    }
+}

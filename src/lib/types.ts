@@ -1,4 +1,4 @@
-import type { ConnectionConfig, Schema } from "@/lib/api";
+import type { ConnectionConfig, Schema, RoutineKind } from "@/lib/api";
 
 /** A connected data source. `id` is the handle the Rust side knows it by. */
 export interface Conn {
@@ -27,6 +27,7 @@ export type Tab =
   | { key: string; kind: "compare"; title: string; left?: { connId: string; schema: string; table: string } }
   | { key: string; kind: "collection"; connId: string; database: string; collection: string; title: string }
   | { key: string; kind: "redis"; connId: string; db: number; pattern: string; title: string }
+  | { key: string; kind: "routine"; connId: string; schema: string; routineKind: RoutineKind; name: string | null; title: string; run?: number }
   | { key: string; kind: "history"; title: string };
 
 export interface Status {
