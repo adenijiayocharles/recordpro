@@ -54,16 +54,32 @@ describe("Routines in the Explorer", () => {
     expect(screen.queryByRole("treeitem", { name: /^procedures/ })).not.toBeNull();
   });
 
-  it("asks once, when a folder is first opened, and lists each kind in its own", async () => {
+  it("is read as soon as the source is connected, without opening a folder", async () => {
     view(conn("mysql"));
-    expect(list).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(row("procedures").textContent).toContain("1"));
+    expect(row("functions").textContent).toContain("1");
+    expect(row("procedures").getAttribute("aria-expanded")).toBe("false");
+    expect(row("functions").getAttribute("aria-expanded")).toBe("false");
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(list).toHaveBeenCalledWith("mysql", "shop");
+  });
+
+  it("lists each kind in its own folder, and each folder opens alone", async () => {
+    view(conn("mysql"));
     await open("procedures");
     await screen.findByText("add_order");
     expect(screen.queryByText("total")).toBeNull();
+    expect(row("functions").getAttribute("aria-expanded")).toBe("false");
     await open("functions");
     expect(screen.queryByText("total")).not.toBeNull();
-    expect(list).toHaveBeenCalledTimes(1);
-    expect(list).toHaveBeenCalledWith("mysql", "shop");
+  });
+
+  it("reads a database that is closed, and the server's own only when opened", async () => {
+    const c = conn("mysql");
+    c.schema.schemas.push({ name: "archive", tables: [] }, { name: "sys", tables: [] });
+    view(c);
+    await vi.waitFor(() => expect(list).toHaveBeenCalledWith("mysql", "archive"));
+    expect(list).not.toHaveBeenCalledWith("mysql", "sys");
   });
 
   it("opens, runs and drops a routine from its menu", async () => {

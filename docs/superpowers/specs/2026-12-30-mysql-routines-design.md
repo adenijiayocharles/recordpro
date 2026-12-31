@@ -26,7 +26,7 @@ procedures cannot be seen. Users can browse, read, edit, run, create and drop th
 
 ## Explorer
 
-- The two folders load when first opened (as "server objects" does). Refresh asks again.
+- Each database's routines are read as soon as the source is connected, so the folders are ready and counted without being opened. The server's own databases are read when opened, like their tables. Refresh asks again.
 - Routine menu: Open, Run…, Copy name, Drop…. Folder menu: New function… / New procedure…, Refresh.
 - In MySQL's own databases (`mysql`, `sys` and so on) routines can only be read.
 
