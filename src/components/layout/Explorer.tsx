@@ -5,7 +5,7 @@ import { ContextMenu, type MenuItem } from "@/components/common/ContextMenu";
 import { DriverIcon } from "@/components/common/driverIcons";
 import { Icon, PATHS } from "@/components/common/Icon";
 import { KINDS, kindOf } from "@/lib/grid/columnKind";
-import { api, type ColumnInfo, type ConnectionConfig, type SchemaInfo, type ServerGroup, type TableInfo } from "@/lib/api";
+import { api, type ColumnInfo, type ConnectionConfig, type SchemaInfo, type ServerGroup, type TableInfo, type RoutineInfo, type RoutineKind } from "@/lib/api";
 import { qualifiedName, quoteIdent, selectDistinct, selectTop } from "@/lib/db/sql";
 import { DRIVER_LABEL, connDetail, type ColumnActionName, type Conn, type TableViewMode } from "@/lib/types";
 import { TextInput } from "@/components/common/ui";
@@ -41,6 +41,9 @@ export interface ExplorerActions {
   onEdit: (config: ConnectionConfig) => void;
   onRemove: (config: ConnectionConfig) => void;
   onAdd: () => void;
+  /** `name` is null for a new one. */
+  onOpenRoutine: (conn: Conn, schema: string, kind: RoutineKind, name: string | null, run?: boolean) => void;
+  onDropRoutine: (conn: Conn, schema: string, kind: RoutineKind, name: string) => void;
 }
 
 interface Props extends ExplorerActions {
@@ -57,8 +60,16 @@ type Target =
   | { kind: "folder"; conn: Conn; schema: SchemaInfo; folder: "tables" | "views" }
   | { kind: "table"; conn: Conn; schema: SchemaInfo; table: TableInfo }
   | { kind: "column"; conn: Conn; schema: SchemaInfo; table: TableInfo; column: ColumnInfo }
+  | { kind: "routineFolder"; conn: Conn; schema: SchemaInfo; routineKind: RoutineKind }
+  | { kind: "routine"; conn: Conn; schema: SchemaInfo; routineKind: RoutineKind; name: string }
   | { kind: "serverFolder"; conn: Conn }
   | { kind: "serverObject"; conn: Conn; name: string };
+
+/** The two folders a MySQL database has for its code. */
+const ROUTINE_FOLDERS = [
+  { kind: "function", label: "functions" },
+  { kind: "procedure", label: "procedures" },
+] as const;
 
 /** Matches `--tree-row` for each density, and `.col-row` in styles.css. */
 const ROW_HEIGHTS = { compact: 24, comfortable: 28, roomy: 34 } as const;
@@ -121,6 +132,8 @@ export function Explorer(props: Props) {
 
   const server = useOnDemand<ServerGroup[]>();
   const system = useOnDemand<true>();
+  const code = useOnDemand<RoutineInfo[]>();
+  const routinesOf = (conn: Conn, schema: string) => code.get(`${conn.id}/${schema}`, originOf(conn.schema));
   const serverState = (conn: Conn) => server.get(conn.id, originOf(conn.schema));
   /** MySQL's own databases are only named at connect; this reads one. */
   const readSystem = (conn: Conn, s: SchemaInfo) => {
@@ -130,11 +143,16 @@ export function Explorer(props: Props) {
       return true;
     });
   };
-  // Asking only for what is open keeps connecting as fast as it was.
+  // Routines are read as soon as a source is shown, without holding up its tables. The
+  // rest, and the server's own databases, are asked for only when opened.
   useEffect(() => {
     for (const conn of conns) {
       if (hasServerObjects(conn) && (overrides.get(serverKey(conn)) ?? false)) server.ensure(conn.id, originOf(conn.schema), () => api.serverObjects(conn.id));
-      for (const s of conn.schema.schemas) if (overrides.get(`${conn.id}/${s.name}`)) readSystem(conn, s);
+      for (const s of conn.schema.schemas) {
+        if (overrides.get(`${conn.id}/${s.name}`)) readSystem(conn, s);
+        if (conn.config.driver === "mysql" && (!isSystemSchema(conn.config.driver, s.name) || (overrides.get(`${conn.id}/${s.name}`) ?? s.name === conn.schema.database)))
+          code.ensure(`${conn.id}/${s.name}`, originOf(conn.schema), () => api.listRoutines(conn.id, s.name));
+      }
     }
   });
 
@@ -147,6 +165,7 @@ export function Explorer(props: Props) {
         next.set(`${conn.id}/${s.name}`, false);
         next.set(`${conn.id}/${s.name}/tables`, false);
         next.set(`${conn.id}/${s.name}/views`, false);
+        for (const f of ROUTINE_FOLDERS) next.set(`${conn.id}/${s.name}/${f.label}`, false);
         for (const t of s.tables) next.set(`${conn.id}/${s.name}/${t.name}`, false);
       }
       if (schema === undefined) {
@@ -196,6 +215,23 @@ export function Explorer(props: Props) {
     const driver = t.kind === "source" ? t.config.driver : t.conn.config.driver;
     if (driver === "mongodb" || driver === "redis") return mongoMenu(t);
     switch (t.kind) {
+      case "routineFolder":
+        return [
+          { label: "Refresh", onSelect: () => props.onRefresh(t.conn) },
+          { separator: true },
+          { label: `New ${t.routineKind}…`, ...offWhen(routinesLocked(t.conn, t.schema.name)), onSelect: () => props.onOpenRoutine(t.conn, t.schema.name, t.routineKind, null) },
+        ];
+      case "routine": {
+        const why = routinesLocked(t.conn, t.schema.name);
+        return [
+          { label: "Open", onSelect: () => props.onOpenRoutine(t.conn, t.schema.name, t.routineKind, t.name) },
+          { label: "Run…", ...offWhen(why), onSelect: () => props.onOpenRoutine(t.conn, t.schema.name, t.routineKind, t.name, true) },
+          { separator: true },
+          { label: "Copy name", onSelect: () => copy(t.name) },
+          { separator: true },
+          { label: "Drop…", danger: true, ...offWhen(why), onSelect: () => props.onDropRoutine(t.conn, t.schema.name, t.routineKind, t.name) },
+        ];
+      }
       case "serverFolder":
         return [{ label: "Refresh", onSelect: () => props.onRefresh(t.conn) }];
       case "serverObject":
@@ -282,6 +318,9 @@ export function Explorer(props: Props) {
       }
     }
   };
+
+  /** Why routines here can only be read. */
+  const routinesLocked = (conn: Conn, schema: string) => systemHint(conn, schema) ?? (conn.config.advanced.read_only ? "This data source is read-only" : undefined);
 
   const newView = (conn: Conn, schema: string): MenuItem => ({
     label: "New view…",
@@ -438,6 +477,74 @@ export function Explorer(props: Props) {
       ),
     });
 
+  const routineMatches = (conn: Conn, schema: string) => !!routinesOf(conn, schema)?.data?.some((r) => r.name.toLowerCase().includes(needle));
+
+  const pushRoutines = (conn: Conn, schema: SchemaInfo, level: number) => {
+    if (conn.config.driver !== "mysql") return;
+    const state = routinesOf(conn, schema.name);
+    for (const f of ROUTINE_FOLDERS) {
+      const list = state?.data?.filter((r) => r.kind === f.kind && (!filtering || r.name.toLowerCase().includes(needle)));
+      if (filtering && !list?.length) continue;
+      const gKey = `${conn.id}/${schema.name}/${f.label}`;
+      const gOpen = filtering || isOpen(gKey, false);
+      items.push({
+        key: `folder:${gKey}`,
+        level,
+        height: rowHeight,
+        open: gOpen,
+        nested: true,
+        render: (aria) => (
+          <button
+            {...aria}
+            type="button"
+            className="row folder"
+            onClick={() => {
+              code.forgetFailure(`${conn.id}/${schema.name}`);
+              toggle(gKey, false);
+            }}
+            onContextMenu={(e) => onMenu(e, { kind: "routineFolder", conn, schema, routineKind: f.kind })}
+          >
+            <Chevron open={gOpen} />
+            <Icon d={PATHS.folder} size={13} color="var(--text-3)" />
+            <span>{f.label}</span>
+            {list && <span className="count">{list.length}</span>}
+          </button>
+        ),
+      });
+      if (!gOpen) continue;
+      if (!list) {
+        pushNote(`note:${gKey}`, level + 1, state?.error ?? "loading…");
+        continue;
+      }
+      for (const r of list) {
+        const openIt = () => props.onOpenRoutine(conn, schema.name, f.kind, r.name);
+        items.push({
+          key: `routine:${gKey}/${r.name}`,
+          level: level + 1,
+          height: rowHeight,
+          nested: true,
+          render: (aria) => (
+            <button
+              {...aria}
+              type="button"
+              className="row object-row"
+              title={r.name}
+              onClick={(e) => {
+                // As for a table: a key press always opens.
+                if (openTableOn === "single" || e.detail === 0) openIt();
+                else e.currentTarget.focus();
+              }}
+              onDoubleClick={openTableOn === "double" ? openIt : undefined}
+              onContextMenu={(e) => onMenu(e, { kind: "routine", conn, schema, routineKind: f.kind, name: r.name })}
+            >
+              <span className="ellipsis">{r.name}</span>
+            </button>
+          ),
+        });
+      }
+    }
+  };
+
   const objectMatches = (conn: Conn) => !!serverState(conn)?.data?.some((g) => g.objects.some((o) => o.name.toLowerCase().includes(needle)));
 
   const pushServerObjects = (conn: Conn) => {
@@ -554,7 +661,7 @@ export function Explorer(props: Props) {
     }
     const own = conn.schema.schemas.filter((s) => !isSystemSchema(config.driver, s.name)).length;
     for (const s of inNameOrder(conn)) {
-      if (filtering && !s.tables.some((t) => t.name.toLowerCase().includes(needle))) continue;
+      if (filtering && !s.tables.some((t) => t.name.toLowerCase().includes(needle)) && !routineMatches(conn, s.name)) continue;
       const sKey = `${conn.id}/${s.name}`;
       const def = (own === 1 && !isSystemSchema(config.driver, s.name)) || s.name === conn.schema.database || s.name === "public";
       const sOpen = filtering || isOpen(sKey, def);
@@ -584,7 +691,10 @@ export function Explorer(props: Props) {
       if (!sOpen) continue;
       const reading = s.tables.length === 0 && isSystemSchema(config.driver, s.name) ? system.get(sKey, originOf(conn.schema)) : undefined;
       if (reading && !reading.data) pushNote(`note:${sKey}`, 3, reading.error ?? "loading…");
-      else pushTables(conn, s, 3, true);
+      else {
+        pushTables(conn, s, 3, true);
+        pushRoutines(conn, s, 3);
+      }
     }
     if (hasServerObjects(conn)) pushServerObjects(conn);
   }
@@ -647,7 +757,7 @@ export function Explorer(props: Props) {
     virtualizer.scrollToIndex(to);
   };
 
-  const anyMatch = conns.some((c) => objectMatches(c) || c.schema.schemas.some((s) => s.tables.some((t) => t.name.toLowerCase().includes(needle))));
+  const anyMatch = conns.some((c) => objectMatches(c) || c.schema.schemas.some((s) => routineMatches(c, s.name) || s.tables.some((t) => t.name.toLowerCase().includes(needle))));
 
   return (
     <nav className="explorer" aria-label="Database explorer">

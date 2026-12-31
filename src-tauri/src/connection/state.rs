@@ -517,6 +517,18 @@ impl Connections {
         }
     }
 
+    /// Close a console's connection from the server's side, ending whatever it
+    /// is running. Returns whether there was one to close.
+    pub async fn kill(&self, id: &str, console: &str) -> AppResult<bool> {
+        let key = (id.to_string(), console.to_string());
+        let slot = self.sessions.lock().await.get(&key).cloned();
+        let Some(backend) = slot.as_ref().and_then(|s| s.get()?.backend) else {
+            return Ok(false);
+        };
+        self.get(id).await?.db.kill(backend).await?;
+        Ok(true)
+    }
+
     pub async fn get(&self, id: &str) -> AppResult<Arc<OpenConn>> {
         let conn = self
             .map

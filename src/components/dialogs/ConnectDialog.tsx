@@ -2,7 +2,6 @@ import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { Dialog } from "@/components/dialogs/Dialog";
 import { hasRefusedStartupWord, unqualifiedTables } from "@/lib/db/sql";
 import { useEffect, useRef, useState, useLayoutEffect } from "react";
-import { Icon, PATHS } from "@/components/common/Icon";
 import {
   api,
   blankConfig,
@@ -13,7 +12,7 @@ import {
 } from "@/lib/api";
 import { DRIVER_LABEL } from "@/lib/types";
 import { Button } from "@/components/common/ui";
-import { DRIVER_ICON, DriverIcon } from "@/components/common/driverIcons";
+import { DriverIcon } from "@/components/common/driverIcons";
 import { AdvancedTab } from "@/components/dialogs/connect/AdvancedTab";
 import { PASSWORD_MASK, parseConnectionUrl } from "@/lib/app/connectionUrl";
 import { GeneralTab } from "@/components/dialogs/connect/GeneralTab";
@@ -21,14 +20,12 @@ import { SshTab } from "@/components/dialogs/connect/SshTab";
 import { SslTab } from "@/components/dialogs/connect/SslTab";
 import { TestResult, type Test } from "@/components/dialogs/connect/fields";
 
-const DRIVERS = [
-  { id: "mysql", name: "MySQL", sub: "Relational", ...DRIVER_ICON.mysql },
-  { id: "postgres", name: "PostgreSQL", sub: "Relational", ...DRIVER_ICON.postgres },
-  { id: "sqlite", name: "SQLite", sub: "Embedded file", ...DRIVER_ICON.sqlite },
-  { id: "mssql", name: "SQL Server", sub: "Relational", path: PATHS.table, color: "var(--k-f7768e)" },
-  { id: "clickhouse", name: "ClickHouse", sub: "Columnar", path: PATHS.columnar, color: "var(--k-e0af68)" },
-  { id: "mongodb", name: "MongoDB", sub: "Document", ...DRIVER_ICON.mongodb },
-  { id: "redis", name: "Redis", sub: "Key-value", ...DRIVER_ICON.redis },
+const DRIVERS: { id: Driver; name: string; sub: string }[] = [
+  { id: "mysql", name: "MySQL", sub: "Relational" },
+  { id: "postgres", name: "PostgreSQL", sub: "Relational" },
+  { id: "sqlite", name: "SQLite", sub: "Embedded file" },
+  { id: "mongodb", name: "MongoDB", sub: "Document" },
+  { id: "redis", name: "Redis", sub: "Key-value" },
 ];
 
 type TabId = "general" | "ssh" | "ssl" | "advanced";
@@ -42,9 +39,9 @@ interface Props {
   /**
    * Saves, then connects. Rejects if it could not save. If it saved but could
    * not connect, resolves with the saved id and the reason, and the dialog
-   * stays open so the settings can be fixed.
+   * stays open so the settings can be fixed. Without `connect` it only saves.
    */
-  onSave: (config: ConnectionConfig, secrets: Secrets) => Promise<{ id: string; error: string | null }>;
+  onSave: (config: ConnectionConfig, secrets: Secrets, connect: boolean) => Promise<{ id: string; error: string | null }>;
 }
 
 const basename = (path: string) => path.split(/[\\/]/).pop() ?? path;
@@ -68,7 +65,10 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
   const [stored, setStored] = useState({ password: false, ssh_secret: false });
   const [test, setTest] = useState<Test>({ state: "idle" });
   const [tunnel, setTunnel] = useState<Test>({ state: "idle" });
-  const [saving, setSaving] = useState(false);
+  // What the running save is doing, or false.
+  const [saving, setSaving] = useState<false | "Saving…" | "Connecting…">(false);
+  // Which button sent the form, kept while the session setup question is answered.
+  const connectAfter = useRef(true);
   const [error, setError] = useState<string | null>(null);
 
   const server = cfg.driver !== "sqlite";
@@ -212,10 +212,10 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
       setAskStartup(true);
       return;
     }
-    setSaving(true);
+    setSaving(connectAfter.current ? "Connecting…" : "Saving…");
     setError(null);
     try {
-      const r = await onSave(prepared(), secrets());
+      const r = await onSave(prepared(), secrets(), connectAfter.current);
       if (r.error) {
         // Saved, but the connection failed: the next Save must update this one.
         setCfg((c) => ({ ...c, id: r.id }));
@@ -255,7 +255,6 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
           <div className="drivers">
             <span className="section-label">Driver</span>
             {DRIVERS.map((d) => {
-              const supported = d.id === "sqlite" || d.id === "postgres" || d.id === "mysql" || d.id === "mongodb" || d.id === "redis";
               const current = d.id === cfg.driver;
               const locked = !!editing && !current;
               return (
@@ -264,14 +263,14 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                   type="button"
                   className={"driver" + (current ? " active" : "")}
                   aria-pressed={current}
-                  disabled={!supported || locked}
-                  title={!supported ? "Not available yet" : locked ? "A saved data source keeps its driver" : undefined}
-                  onClick={() => supported && pickDriver(d.id as Driver)}
+                  disabled={locked}
+                  title={locked ? "A saved data source keeps its driver" : undefined}
+                  onClick={() => pickDriver(d.id)}
                 >
-                  {d.id in DRIVER_ICON ? <DriverIcon driver={d.id as Driver} size={18} /> : <Icon d={d.path} size={18} color={d.color} />}
+                  <DriverIcon driver={d.id} size={18} />
                   <span className="driver-text">
                     <span>{d.name}</span>
-                    <span className="driver-sub">{supported ? d.sub : "Not available yet"}</span>
+                    <span className="driver-sub">{d.sub}</span>
                   </span>
                 </button>
               );
@@ -327,8 +326,21 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
           <Button type="button" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" variant="primary" disabled={!ready || saving}>
-            {saving ? "Connecting…" : editing ? (connected ? "Save & reconnect" : "Save & connect") : "Save & connect"}
+          {editing && (
+            <Button
+              type="button"
+              disabled={!ready || !!saving}
+              onClick={() => {
+                connectAfter.current = false;
+                formRef.current?.requestSubmit();
+              }}
+            >
+              Save
+            </Button>
+          )}
+          {/* Enter in a field presses this one. */}
+          <Button type="submit" variant="primary" disabled={!ready || !!saving} onClick={() => (connectAfter.current = true)}>
+            {saving ? saving : connected ? "Save & reconnect" : "Save & connect"}
           </Button>
         </div>
     </Dialog>

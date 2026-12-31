@@ -13,7 +13,7 @@ use crate::error::{AppError, AppResult};
 
 /// Text out of a column that may arrive as bytes (information_schema and SHOW
 /// output use utf8 or binary depending on the server).
-fn text(r: &MySqlRow, i: usize) -> AppResult<Option<String>> {
+pub(crate) fn text(r: &MySqlRow, i: usize) -> AppResult<Option<String>> {
     if let Ok(v) = r.try_get_unchecked::<Option<String>, _>(i) {
         return Ok(v);
     }

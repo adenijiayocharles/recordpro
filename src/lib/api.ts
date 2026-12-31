@@ -19,6 +19,52 @@ export interface TableInfo {
 }
 
 export type ExportContents = "structure_and_data" | "structure" | "data";
+export type RoutineKind = "function" | "procedure";
+
+export interface RoutineInfo {
+  name: string;
+  kind: RoutineKind;
+}
+
+export interface RoutineParameter {
+  name: string;
+  mode: "in" | "out" | "inout";
+  data_type: string;
+  type_label: string;
+}
+
+export interface RoutineDetail {
+  name: string;
+  kind: RoutineKind;
+  /** Null when the server does not let this user see the code. */
+  definition: string | null;
+  sql_mode: string;
+  charset: string;
+  collation: string;
+  parameters: RoutineParameter[];
+  returns: string | null;
+  /** Set after a save lost the routine, so the next one creates it under these settings. */
+  gone?: boolean;
+}
+
+export interface RoutineSavePlan {
+  statements: string[];
+  grants: string[];
+  grants_unknown: boolean;
+}
+
+export type RoutineSaveOutcome =
+  | { outcome: "saved"; name: string; kind: RoutineKind; warnings: string[] }
+  | { outcome: "restored"; error: string; warnings: string[] }
+  | { outcome: "lost"; error: string; definition: string; grants: string[] };
+
+export interface RoutineRun {
+  results: QueryResult[];
+  output: QueryResult | null;
+  more_results: boolean;
+  error: QueryError | null;
+}
+
 export type ExportKind = "tables" | "views" | "materialized_views" | "functions" | "triggers" | "events" | "types" | "sequences" | "grants";
 
 export interface ExportInfo {
@@ -567,6 +613,14 @@ export const api = {
     return invoke<ExportReport>("schema_export", { id, job, request, path, overwrite, toolsDir: getSettings().toolsDir, onProgress: channel });
   },
   cancelExport: (job: string) => invoke<void>("cancel_export", { job }),
+  listRoutines: (id: string, schema: string) => invoke<RoutineInfo[]>("list_routines", { id, schema }),
+  routineDetail: (id: string, schema: string, name: string, kind: RoutineKind) => invoke<RoutineDetail>("routine_detail", { id, schema, name, kind }),
+  previewRoutineSave: (id: string, schema: string, sql: string, original: RoutineDetail | null) => invoke<RoutineSavePlan>("preview_routine_save", { id, schema, sql, original }),
+  saveRoutine: (id: string, schema: string, sql: string, original: RoutineDetail | null, acceptGrantLoss: boolean) =>
+    write(id, `save a routine in ${schema}`, (confirmed) => invoke<RoutineSaveOutcome>("save_routine", { id, schema, sql, original, acceptGrantLoss, confirmed })),
+  dropRoutine: (id: string, schema: string, name: string, kind: RoutineKind) => write(id, `drop ${kind} ${name}`, (confirmed) => invoke<void>("drop_routine", { id, schema, name, kind, confirmed })),
+  runRoutine: (id: string, schema: string, name: string, kind: RoutineKind, args: (string | null)[], console: string) =>
+    write(id, `run ${kind} ${name}`, (confirmed) => invoke<RoutineRun>("run_routine", { id, schema, name, kind, args, console, confirmed })),
   listCharsets: (id: string) => invoke<Charset[]>("list_charsets", { id }),
   previewNewSchema: (id: string, name: string, encoding: Encoding) => invoke<Planned[]>("preview_new_schema", { id, name, encoding }),
   createSchema: (id: string, name: string, encoding: Encoding) => write(id, `create ${name}`, (confirmed) => invoke<ApplyReport>("create_schema", { id, name, encoding, confirmed })),
@@ -658,6 +712,7 @@ export const api = {
     invoke<ExportOutcome>("mongo_export", { id, request, format, encoding, to }),
   /** `console` pins one connection to that console, so BEGIN and SET last between runs. */
   cancelQuery: (id: string, console: string) => invoke<boolean>("cancel_query", { id, console }),
+  stopRoutine: (id: string, console: string) => invoke<boolean>("stop_routine", { id, console }),
   runQuery: (id: string, sql: string, console?: string, skip?: number, confirmed?: boolean) =>
     invoke<QueryRun>("run_query", { id, sql, console: console ?? null, skip: skip ?? null, confirmed: confirmed ?? false }),
   /** The database's own syntax check of each statement, without running it: one answer per statement. */
