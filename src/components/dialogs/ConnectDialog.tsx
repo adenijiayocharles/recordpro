@@ -39,9 +39,9 @@ interface Props {
   /**
    * Saves, then connects. Rejects if it could not save. If it saved but could
    * not connect, resolves with the saved id and the reason, and the dialog
-   * stays open so the settings can be fixed.
+   * stays open so the settings can be fixed. Without `connect` it only saves.
    */
-  onSave: (config: ConnectionConfig, secrets: Secrets) => Promise<{ id: string; error: string | null }>;
+  onSave: (config: ConnectionConfig, secrets: Secrets, connect: boolean) => Promise<{ id: string; error: string | null }>;
 }
 
 const basename = (path: string) => path.split(/[\\/]/).pop() ?? path;
@@ -65,7 +65,10 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
   const [stored, setStored] = useState({ password: false, ssh_secret: false });
   const [test, setTest] = useState<Test>({ state: "idle" });
   const [tunnel, setTunnel] = useState<Test>({ state: "idle" });
-  const [saving, setSaving] = useState(false);
+  // What the running save is doing, or false.
+  const [saving, setSaving] = useState<false | "Saving…" | "Connecting…">(false);
+  // Which button sent the form, kept while the session setup question is answered.
+  const connectAfter = useRef(true);
   const [error, setError] = useState<string | null>(null);
 
   const server = cfg.driver !== "sqlite";
@@ -209,10 +212,10 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
       setAskStartup(true);
       return;
     }
-    setSaving(true);
+    setSaving(connectAfter.current ? "Connecting…" : "Saving…");
     setError(null);
     try {
-      const r = await onSave(prepared(), secrets());
+      const r = await onSave(prepared(), secrets(), connectAfter.current);
       if (r.error) {
         // Saved, but the connection failed: the next Save must update this one.
         setCfg((c) => ({ ...c, id: r.id }));
@@ -323,8 +326,21 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
           <Button type="button" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" variant="primary" disabled={!ready || saving}>
-            {saving ? "Connecting…" : editing ? (connected ? "Save & reconnect" : "Save & connect") : "Save & connect"}
+          {editing && (
+            <Button
+              type="button"
+              disabled={!ready || !!saving}
+              onClick={() => {
+                connectAfter.current = false;
+                formRef.current?.requestSubmit();
+              }}
+            >
+              Save
+            </Button>
+          )}
+          {/* Enter in a field presses this one. */}
+          <Button type="submit" variant="primary" disabled={!ready || !!saving} onClick={() => (connectAfter.current = true)}>
+            {saving ? saving : connected ? "Save & reconnect" : "Save & connect"}
           </Button>
         </div>
     </Dialog>
