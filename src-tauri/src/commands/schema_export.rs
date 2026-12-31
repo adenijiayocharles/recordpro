@@ -8,9 +8,9 @@ use tauri::State;
 use tauri::ipc::Channel;
 
 use crate::commands::blocking;
-use crate::connection::config::{Driver, Secrets};
+use crate::connection::config::{ConnectionConfig, Driver, Secrets};
 use crate::connection::state::{AppState, OpenConn};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::storage::secrets;
 use crate::transfer::schema_export::choose::{self, Access};
 use crate::transfer::schema_export::output::{Output, Progress};
@@ -34,6 +34,23 @@ pub async fn schema_export_info(
     Ok(info)
 }
 
+/// The saved password, for a connection that is already open. It may have been
+/// saved again since, for another server, while this connection stayed on the
+/// old one: the password goes only where it was saved for.
+pub(super) fn password_for(
+    store: &dyn secrets::SecretStore,
+    saved: Option<&ConnectionConfig>,
+    open: &ConnectionConfig,
+) -> AppResult<Option<secrets::Secret>> {
+    secrets::check_password_stays(store, saved, open, &Secrets::default()).map_err(|_| {
+        AppError::Invalid(
+            "The data source was changed since it was connected. Disconnect and connect again first."
+                .into(),
+        )
+    })?;
+    Ok(secrets::resolve(store, &open.id, &Secrets::default())?.0)
+}
+
 /// The saved password, for a tool that connects by itself.
 async fn password(
     state: &AppState,
@@ -44,10 +61,9 @@ async fn password(
         return Ok(None);
     }
     let store = state.secrets.clone();
-    let account = id.to_string();
-    let (password, _) =
-        blocking(move || secrets::resolve(store.as_ref(), &account, &Secrets::default())).await?;
-    Ok(password)
+    let saved = state.store.list()?.into_iter().find(|c| c.id == id);
+    let open = conn.config.clone();
+    blocking(move || password_for(store.as_ref(), saved.as_ref(), &open)).await
 }
 
 fn access<'a>(conn: &'a OpenConn, password: Option<&'a str>, tools_dir: &'a str) -> Access<'a> {
