@@ -546,6 +546,11 @@ pub fn read_only_violation(sql: &str) -> Option<&'static str> {
     if !is_single_statement(sql) {
         return Some("A read-only data source runs one statement at a time");
     }
+    // PostgreSQL ends a `--` comment at a carriage return and MySQL does not,
+    // so where a lone one stands, the first word cannot be told.
+    if sql.replace("\r\n", "\n").contains('\r') {
+        return Some("A read-only data source does not accept a lone carriage return");
+    }
     // Databases disagree about block comments (MySQL runs the inside of
     // `/*! ... */`, PostgreSQL nests them), so none are accepted here; `--`
     // comments are read the same by a statement's first word either way.
@@ -578,6 +583,9 @@ pub fn read_only_violation(sql: &str) -> Option<&'static str> {
         "QUERY_TO_XML_AND_XMLSCHEMA",
         "CURSOR_TO_XML",
         "CURSOR_TO_XMLSCHEMA",
+        // These run a query given to them as text.
+        "TS_STAT",
+        "TS_REWRITE",
     ];
     const FAMILIES: &[&str] = &[
         "DBLINK",
