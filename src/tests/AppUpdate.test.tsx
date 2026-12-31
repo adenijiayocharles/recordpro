@@ -15,7 +15,7 @@ vi.mock("@/lib/app/updater", () => {
     CHECK_EVERY_MS: 0,
   };
 });
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => Promise.resolve([])) }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn((command: string) => Promise.resolve(command === "ai_state" ? { stopped: false, waiting: [], activity: [] } : [])) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ onCloseRequested: () => Promise.resolve(() => {}) }) }));
 

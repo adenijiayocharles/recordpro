@@ -231,3 +231,18 @@ fn a_data_source_saved_without_a_colour_has_none_and_one_picked_is_kept() {
     let back: ConnectionConfig = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
     assert_eq!(back.advanced.color, "red");
 }
+
+#[test]
+fn ai_access_is_off_by_default_and_production_is_never_allow() {
+    let old: AdvancedConfig = serde_json::from_str("{}").unwrap();
+    assert_eq!(old.ai_access, AiAccess::Off);
+    let mut c = pg();
+    c.advanced.ai_access = AiAccess::Allow;
+    assert_eq!(c.effective_ai_access(), AiAccess::Allow);
+    c.advanced.production = true;
+    assert_eq!(c.effective_ai_access(), AiAccess::Ask);
+    c.driver = Driver::Redis;
+    assert_eq!(c.effective_ai_access(), AiAccess::Off);
+    let back: AdvancedConfig = serde_json::from_str(r#"{"ai_access":"ask"}"#).unwrap();
+    assert_eq!(back.ai_access, AiAccess::Ask);
+}

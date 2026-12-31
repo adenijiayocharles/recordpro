@@ -21,6 +21,7 @@ beforeEach(() => {
   invoke.mockReset();
   invoke.mockImplementation((command: string, args?: { config?: ConnectionConfig }) => {
     if (command === "list_connections") return Promise.resolve([source]);
+    if (command === "ai_state") return Promise.resolve({ stopped: false, waiting: [], activity: [] });
     if (command === "save_connection") return Promise.resolve(args!.config);
     if (command === "secret_status") return Promise.resolve({ password: true, ssh_secret: false });
     if (command === "connect") return Promise.resolve({ id: "s1", schema: { version: "8", database: "", schemas: [] } });

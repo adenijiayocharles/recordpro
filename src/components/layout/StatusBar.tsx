@@ -1,3 +1,4 @@
+import type { AiState } from "@/lib/api";
 import type { Conn, Status, Tab } from "@/lib/types";
 import { scopeOf } from "@/lib/app/scope";
 import { useUpdate } from "@/lib/app/updater";
@@ -12,9 +13,12 @@ interface Props {
   onRestartUpdate: () => void;
   /** The user clicked "Update failed"; Settings shows the reason. */
   onUpdateProblem: () => void;
+  /** What assistants are doing, to say so. */
+  ai?: Pick<AiState, "stopped" | "waiting" | "activity">;
+  onAi?: () => void;
 }
 
-export function StatusBar({ conn, tab, status, onInstallUpdate, onRestartUpdate, onUpdateProblem }: Props) {
+export function StatusBar({ conn, tab, status, onInstallUpdate, onRestartUpdate, onUpdateProblem, ai, onAi }: Props) {
   const update = useUpdate();
   const scope = scopeOf(conn, tab);
   return (
@@ -30,6 +34,18 @@ export function StatusBar({ conn, tab, status, onInstallUpdate, onRestartUpdate,
       )}
       {status.rows && <span>{status.rows}</span>}
       <div className="grow" />
+      {ai && ai.waiting.length > 0 ? (
+        <button type="button" className="status-link warn" onClick={onAi}>
+          AI waiting for approval
+        </button>
+      ) : (
+        ai &&
+        (ai.stopped || ai.activity.length > 0) && (
+          <button type="button" className="status-link" onClick={onAi}>
+            {ai.stopped ? "AI access stopped" : "AI activity"}
+          </button>
+        )
+      )}
       {update.phase === "available" && (
         <button type="button" className="status-link" onClick={onInstallUpdate} title="Download the update and restart RecordPro">
           Update {update.version} available

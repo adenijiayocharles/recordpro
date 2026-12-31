@@ -25,7 +25,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["mysql", "mysql-rsa", "postgres", "runtime-tokio", "sqlite", "tls-rustls-ring-native-roots"] }
 tempfile = "3.27.0"
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "sync", "macros", "process", "time", "net", "io-util"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "sync", "macros", "process", "time", "net", "io-util", "io-std", "signal"] }
 thiserror = "2.0.21"
 tauri-plugin-dialog = "2.9.0"
 # Only for `sqlite3_complete`; the version must match the one sqlx builds.
@@ -40,10 +40,15 @@ tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 roxmltree = "0.20"
 plist = "1"
+rmcp = { version = "3.17.1", features = ["server", "transport-io"] }
+sha2 = "0.11"
+tokio-util = "0.7"
 
 [dev-dependencies]
 # The mock window the command tests run in.
 tauri = { version = "2", features = ["test"] }
+# A clock the approval tests can move.
+tokio = { version = "1.54.2", features = ["test-util"] }
 
 # Keep target/ small: line tables only for our code, no debug info for dependencies.
 [profile.dev]

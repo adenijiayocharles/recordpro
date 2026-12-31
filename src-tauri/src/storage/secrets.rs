@@ -30,6 +30,11 @@ pub fn ssh_account(id: &str) -> String {
     format!("{id}:ssh")
 }
 
+/// The user's yes to AI access, with the login it covers (see `mcp::grant`).
+pub fn ai_account(id: &str) -> String {
+    format!("{id}:ai")
+}
+
 /// The macOS Keychain (or the platform's own store elsewhere).
 pub struct Keychain;
 
@@ -137,7 +142,8 @@ pub fn status(store: &dyn SecretStore, id: &str) -> AppResult<SecretStatus> {
 
 pub fn remove_all(store: &dyn SecretStore, id: &str) -> AppResult<()> {
     store.delete(&db_account(id))?;
-    store.delete(&ssh_account(id))
+    store.delete(&ssh_account(id))?;
+    store.delete(&ai_account(id))
 }
 
 fn same_host(a: &str, b: &str) -> bool {

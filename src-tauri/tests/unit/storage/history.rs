@@ -33,6 +33,7 @@ fn statements_with_passwords_are_not_kept_but_reads_are() {
 async fn the_file_never_holds_a_password_statement() {
     let h = History::open_memory().await.unwrap();
     let entry = |sql| NewEntry {
+        client: None,
         connection_id: "s",
         connection: "c",
         database: "d",
@@ -48,6 +49,7 @@ async fn the_file_never_holds_a_password_statement() {
     h.add(entry("SELECT 1")).await.unwrap();
     // A failed password statement: the error echoes the value.
     h.add(NewEntry {
+        client: None,
         connection_id: "s",
         ok: false,
         message: Some("syntax error near 'hunter2'"),
@@ -79,6 +81,7 @@ fn long_statements_and_messages_are_clipped_on_a_character_boundary() {
 
 fn entry<'a>(sql: &'a str, ok: bool) -> NewEntry<'a> {
     NewEntry {
+        client: None,
         connection_id: "s",
         connection: "local",
         database: "main",
@@ -364,4 +367,29 @@ async fn only_the_latest_damaged_copy_is_kept() {
     let (_, aside) = History::open_or_replace(&path).await.unwrap();
 
     assert_eq!(set_aside_files(dir.path()), vec![aside.unwrap()]);
+}
+
+#[tokio::test]
+async fn a_history_file_from_before_assistants_gains_the_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.sqlite");
+    let h = History::open(&path).await.unwrap();
+    h.add(entry("SELECT 1", true)).await.unwrap();
+    sqlx::query("ALTER TABLE history DROP COLUMN client")
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    h.pool.close().await;
+    let h = History::open(&path).await.unwrap();
+    h.add(NewEntry {
+        client: Some("claude-code"),
+        ..entry("SELECT 2", true)
+    })
+    .await
+    .unwrap();
+    let all = h.list(None, 10).await.unwrap();
+    assert_eq!(
+        all.iter().map(|e| e.client.as_deref()).collect::<Vec<_>>(),
+        [Some("claude-code"), None]
+    );
 }

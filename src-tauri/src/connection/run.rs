@@ -197,6 +197,7 @@ pub async fn run(
             duration_ms: ms,
             rows,
             message: message.as_deref(),
+            client: None,
         })
         .await;
     Ok(run)

@@ -3,6 +3,7 @@ mod commands;
 mod connection;
 mod db;
 mod error;
+mod mcp;
 mod menu;
 mod platform;
 mod storage;
@@ -10,7 +11,7 @@ mod transfer;
 
 use std::sync::Arc;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 /// Where connections and history live. A debug build (`pnpm tauri dev`) uses a
 /// sibling folder with `.dev` added, so running from source never reads or
@@ -28,6 +29,21 @@ fn data_dir(release_dir: std::path::PathBuf) -> std::path::PathBuf {
 /// and returns true when this run is for that; see `connection::tunnel`.
 pub fn answer_askpass() -> bool {
     connection::tunnel::answer_askpass()
+}
+
+/// An assistant runs the app with `--mcp` to use it as an MCP server. Serves it
+/// and returns true when this run is for that.
+pub fn answer_mcp() -> bool {
+    if !std::env::args().skip(1).any(|a| a == "--mcp") {
+        return false;
+    }
+    if let Err(why) = mcp::run_stdio() {
+        // Standard output carries the protocol, so this goes to the error log
+        // the assistant keeps.
+        eprintln!("RecordPro: {why}");
+        std::process::exit(1);
+    }
+    true
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -48,6 +64,27 @@ pub fn run() {
             let (history, history_set_aside) = tauri::async_runtime::block_on(
                 storage::history::History::open_or_replace(&dir.join("history.sqlite")),
             )?;
+            let ai_log = storage::errorlog::ErrorLog::new(
+                dir.join("errors.log"),
+                app.package_info().version.to_string(),
+            );
+            let window = app.handle().clone();
+            let broker = Arc::new(mcp::approval::Broker::new(Box::new(move || {
+                let _ = window.emit("ai-changed", ());
+            })));
+            app.manage(commands::ai::AiHub::new(dir.clone(), broker.clone()));
+            let (ai_dir, app_handle) = (dir.clone(), app.handle().clone());
+            tauri::async_runtime::spawn(async move {
+                match mcp::start_in_app(ai_dir, broker).await {
+                    Ok(service) => {
+                        let _ = app_handle
+                            .state::<commands::ai::AiHub>()
+                            .service
+                            .set(service);
+                    }
+                    Err(e) => ai_log.ai_listen_failed(&e),
+                }
+            });
             app.manage(connection::state::AppState {
                 log: storage::errorlog::ErrorLog::new(
                     dir.join("errors.log"),
@@ -66,6 +103,11 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::ai::ai_state,
+            commands::ai::ai_decide,
+            commands::ai::ai_cancel,
+            commands::ai::ai_stop,
+            commands::ai::ai_command,
             commands::connections::list_connections,
             commands::connections::log_screen_error,
             commands::connections::stop_leftovers,

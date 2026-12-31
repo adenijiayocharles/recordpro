@@ -28,6 +28,11 @@ impl ErrorLog {
 
     /// An error the window caught. All three come from the page, so each is
     /// checked before it is written.
+    /// The app could not start listening for assistants.
+    pub fn ai_listen_failed(&self, error: &AppError) {
+        self.write(&format!("ai listen failed: {}", kind(error)));
+    }
+
     pub fn screen_failed(&self, source: &str, name: &str, place: &str) {
         let source = match source {
             "draw" | "event" | "promise" => source,

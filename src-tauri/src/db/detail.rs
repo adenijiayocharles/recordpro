@@ -605,6 +605,9 @@ pub fn read_only_violation(sql: &str) -> Option<&'static str> {
         "PG_STOP_",
         "PG_LOGICAL_",
         "PG_REPLICATION_",
+        "PG_COPY_",
+        "PG_BACKUP_",
+        "PG_STAT_RESET",
     ];
     if words
         .iter()

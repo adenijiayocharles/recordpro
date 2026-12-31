@@ -195,6 +195,8 @@ export interface ConnectionConfig {
     auth_source: string;
     /** Keep what is run on this data source in the query history. */
     record_history: boolean;
+    /** What an AI assistant may do with this source. */
+    ai_access: "off" | "ask" | "allow";
   };
 }
 
@@ -247,7 +249,43 @@ export interface HistoryEntry {
   duration_ms: number;
   rows: number | null;
   message: string | null;
+  /** The AI assistant that ran it; null when you did. */
+  client: string | null;
 }
+
+/** A query an assistant is waiting for you to allow. */
+export interface AiWaiting {
+  id: string;
+  /** What the assistant calls itself. */
+  client: string;
+  source_id: string;
+  source: string;
+  production: boolean;
+  sql: string;
+}
+
+/** One thing an assistant asked for. */
+export interface AiActivity {
+  id: string;
+  at_ms: number;
+  client: string;
+  source_id: string;
+  source: string;
+  action: "list_tables" | "describe_table" | "run_query" | "explain_query";
+  table: string | null;
+  sql: string | null;
+  status: "running" | "ok" | "refused" | "failed";
+  duration_ms: number | null;
+}
+
+export interface AiState {
+  stopped: boolean;
+  waiting: AiWaiting[];
+  /** Oldest first. */
+  activity: AiActivity[];
+}
+
+export type AiAnswer = "once" | "session" | "refuse";
 
 /** Commands reject with a plain string. */
 export interface ColumnDetail {
@@ -605,6 +643,11 @@ export interface ServerGroup {
 }
 
 export const api = {
+  aiState: () => invoke<AiState>("ai_state"),
+  aiDecide: (request: string, answer: AiAnswer) => invoke<void>("ai_decide", { request, answer }),
+  aiCancel: (request: string) => invoke<void>("ai_cancel", { request }),
+  aiStop: (stopped: boolean) => invoke<void>("ai_stop", { stopped }),
+  aiCommand: () => invoke<string>("ai_command"),
   schemaExportInfo: (id: string, schema: string) => invoke<ExportInfo>("schema_export_info", { id, schema, toolsDir: getSettings().toolsDir }),
   schemaPreview: (id: string, request: SchemaExportRequest) => invoke<string>("schema_preview", { id, request }),
   schemaExport: (id: string, job: string, request: SchemaExportRequest, path: string, overwrite: boolean, onProgress: (p: ExportProgress) => void) => {
@@ -870,6 +913,7 @@ export function blankConfig(driver: Driver): ConnectionConfig {
       allow_insecure: false,
       auth_source: "",
       record_history: true,
+      ai_access: "off",
     },
   };
 }
