@@ -180,11 +180,13 @@ async fn account_name(pool: &MySqlPool, stored: String, host: &str) -> AppResult
     .bind(&stored)
     .bind(&stored)
     .fetch_all(pool)
-    .await;
-    // A user who may not read the accounts is left with the name as stored.
-    let Ok(rows) = rows else {
-        return Ok(stored);
-    };
+    .await
+    // The name as stored may be another account's, so without them it is unknown.
+    .map_err(|_| {
+        invalid(format!(
+            "A permission is held by {stored}, and this user cannot check which account that is"
+        ))
+    })?;
     match rows.as_slice() {
         [] => Ok(stored),
         [row] => Ok(text(row, 0)?.unwrap_or(stored)),

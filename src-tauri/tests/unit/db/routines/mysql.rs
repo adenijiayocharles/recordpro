@@ -458,6 +458,40 @@ async fn live_a_name_that_could_be_two_accounts_is_not_guessed() {
 }
 
 #[tokio::test]
+async fn live_a_non_ascii_name_that_cannot_be_checked_is_not_granted() {
+    let Some((pool, db)) = live().await else {
+        return;
+    };
+    let account = literal(Driver::Mysql, "rp_\u{e9}");
+    for sql in [
+        format!("DROP USER IF EXISTS {account}"),
+        format!("CREATE USER {account} IDENTIFIED BY 'rp-grantee-1'"),
+        format!("GRANT EXECUTE ON PROCEDURE `{db}`.rp_read TO {account}"),
+        "DROP USER IF EXISTS rp_blind".to_string(),
+        "CREATE USER rp_blind IDENTIFIED BY 'rp-blind-only'".to_string(),
+        // Sees who holds permissions on routines, but not the accounts.
+        "GRANT SELECT ON mysql.procs_priv TO rp_blind".to_string(),
+        format!("GRANT EXECUTE ON `{db}`.* TO rp_blind"),
+    ] {
+        run(&pool, &sql).await;
+    }
+    let (mut cfg, _) = config().unwrap();
+    cfg.user = "rp_blind".into();
+    let limited = connect(&cfg, Some("rp-blind-only"), None).await.unwrap();
+    let read = grants(&limited, &db, "rp_read", RoutineKind::Procedure).await;
+    assert!(read.is_err(), "{read:?}");
+    limited.close().await;
+    // Dropping the account alone leaves the garbled permission behind.
+    run(
+        &pool,
+        &format!("REVOKE EXECUTE ON PROCEDURE `{db}`.rp_read FROM {account}"),
+    )
+    .await;
+    run(&pool, &format!("DROP USER {account}")).await;
+    run(&pool, "DROP USER rp_blind").await;
+}
+
+#[tokio::test]
 async fn live_grants_are_not_read_in_the_routines_character_set() {
     let Some((pool, db)) = live().await else {
         return;
