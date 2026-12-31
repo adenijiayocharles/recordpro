@@ -349,6 +349,111 @@ async fn live_a_function_the_user_may_not_create_leaves_the_original() {
     run(&pool, "DROP USER rp_writer").await;
 }
 
+/// A procedure written under other session settings, with `user` allowed to run it.
+/// Saves a change to it and checks that the same account keeps the permission.
+async fn save_keeps_the_grant(pool: &MySqlPool, db: &str, name: &str, settings: &str, user: &str) {
+    let account = literal(Driver::Mysql, user);
+    let mut conn = session(pool).await;
+    for sql in [
+        format!("DROP USER IF EXISTS {account}"),
+        format!("CREATE USER {account} IDENTIFIED BY 'rp-grantee-1'"),
+        format!("DROP PROCEDURE IF EXISTS {name}"),
+        settings.to_string(),
+        format!("CREATE PROCEDURE {name}() SELECT 1"),
+    ] {
+        send(&mut conn, &sql)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {}", e.why));
+    }
+    // Granted apart, under the settings the values are written for.
+    run(
+        pool,
+        &format!("GRANT EXECUTE ON PROCEDURE `{db}`.{name} TO {account}"),
+    )
+    .await;
+    let before = grants(pool, db, name, RoutineKind::Procedure)
+        .await
+        .unwrap();
+    assert_eq!(before.len(), 1, "{before:?}");
+    assert!(before[0].contains(&account), "{before:?}");
+    let original = read(pool, db, name).await;
+    let sql = original
+        .definition
+        .clone()
+        .unwrap()
+        .replace("SELECT 1", "SELECT 2");
+    let saved = save_as(pool, db, &sql, Some(&original)).await.unwrap();
+    assert!(
+        matches!(&saved, SaveOutcome::Saved { warnings, .. } if warnings.is_empty()),
+        "{saved:?}"
+    );
+    let after = grants(pool, db, name, RoutineKind::Procedure)
+        .await
+        .unwrap();
+    assert_eq!(after, before);
+    run(pool, &format!("DROP PROCEDURE {name}")).await;
+    run(pool, &format!("DROP USER {account}")).await;
+}
+
+// MySQL keeps such a name garbled in `mysql.procs_priv`.
+#[tokio::test]
+async fn live_grants_to_an_account_with_a_non_ascii_name_are_kept() {
+    let Some((pool, db)) = live().await else {
+        return;
+    };
+    save_keeps_the_grant(&pool, &db, "rp_name", "SET NAMES utf8mb4", "rp_\u{e9}").await;
+}
+
+#[tokio::test]
+async fn live_grants_are_not_read_in_the_routines_character_set() {
+    let Some((pool, db)) = live().await else {
+        return;
+    };
+    save_keeps_the_grant(&pool, &db, "rp_gbk", "SET NAMES gbk", "rp_\u{20ac}").await;
+}
+
+#[tokio::test]
+async fn live_grants_are_not_read_in_the_routines_sql_mode() {
+    let Some((pool, db)) = live().await else {
+        return;
+    };
+    let mode = "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'";
+    save_keeps_the_grant(&pool, &db, "rp_slash", mode, "rp\\b").await;
+}
+
+#[tokio::test]
+async fn live_another_character_set_needs_an_ascii_database_name() {
+    let Some((pool, _)) = live().await else {
+        return;
+    };
+    let db = "rp_test_\u{20ac}";
+    let mut conn = session(&pool).await;
+    for sql in [
+        format!("DROP DATABASE IF EXISTS `{db}`"),
+        format!("CREATE DATABASE `{db}`"),
+        format!("USE `{db}`"),
+        "SET NAMES gbk".to_string(),
+        "CREATE PROCEDURE rp_far() SELECT 1".to_string(),
+    ] {
+        send(&mut conn, &sql)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {}", e.why));
+    }
+    let original = read(&pool, db, "rp_far").await;
+    let sql = original
+        .definition
+        .clone()
+        .unwrap()
+        .replace("SELECT 1", "SELECT 2");
+    let refused = save_as(&pool, db, &sql, Some(&original)).await.unwrap_err();
+    assert!(refused.to_string().contains("ASCII"), "{refused}");
+    assert_eq!(
+        read(&pool, db, "rp_far").await.definition,
+        original.definition
+    );
+    run(&pool, &format!("DROP DATABASE `{db}`")).await;
+}
+
 fn param(name: &str, mode: ParamMode, data_type: &str) -> Parameter {
     Parameter {
         name: name.into(),

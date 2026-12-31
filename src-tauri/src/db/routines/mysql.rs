@@ -164,6 +164,26 @@ async fn single(conn: &mut MySqlConnection, sql: &'static str) -> AppResult<Stri
     Ok(text(&row, 0)?.unwrap_or_default())
 }
 
+/// The account's name as it is. MySQL 8 keeps a non-ASCII one in `procs_priv`
+/// with its UTF-8 bytes read as latin1, and a `GRANT` to that names nobody.
+async fn account_name(pool: &MySqlPool, stored: String, host: &str) -> String {
+    if stored.is_ascii() {
+        return stored;
+    }
+    let real = sqlx::query(
+        "SELECT CAST(User AS CHAR) FROM mysql.user \
+         WHERE CONVERT(CAST(User AS BINARY) USING latin1) = ? AND Host = ?",
+    )
+    .bind(&stored)
+    .bind(host)
+    .fetch_optional(pool)
+    .await;
+    match real {
+        Ok(Some(row)) => text(&row, 0).ok().flatten().unwrap_or(stored),
+        _ => stored,
+    }
+}
+
 /// The `GRANT`s that give back the permissions held on one routine.
 pub(super) async fn grants(
     pool: &MySqlPool,
@@ -192,6 +212,8 @@ pub(super) async fn grants(
         if privileges.is_empty() && !option {
             continue;
         }
+        let host = text(r, 1)?.unwrap_or_default();
+        let user = account_name(pool, text(r, 0)?.unwrap_or_default(), &host).await;
         out.push(format!(
             "GRANT {} ON {} {} TO {}@{}{}",
             if privileges.is_empty() {
@@ -201,8 +223,8 @@ pub(super) async fn grants(
             },
             kind.sql(),
             qualified(schema, name),
-            literal(Driver::Mysql, &text(r, 0)?.unwrap_or_default()),
-            literal(Driver::Mysql, &text(r, 1)?.unwrap_or_default()),
+            literal(Driver::Mysql, &user),
+            literal(Driver::Mysql, &host),
             if option { " WITH GRANT OPTION" } else { "" },
         ));
     }
@@ -337,9 +359,11 @@ async fn settle(
         let charset = plain(&c.charset)?;
         // The text goes out as UTF-8, which another character set would misread.
         let old = c.definition.as_deref().unwrap_or_default();
-        if !charset.starts_with("utf8") && !(sql.is_ascii() && old.is_ascii()) {
+        // The database's name is written into the statements too.
+        if !charset.starts_with("utf8") && !(sql.is_ascii() && old.is_ascii() && schema.is_ascii())
+        {
             return Err(invalid(format!(
-                "This routine was written in {charset}, so it can only be saved while it holds plain ASCII"
+                "This routine was written in {charset}, so it can only be saved while it and its database name are plain ASCII"
             )));
         }
         script.push(format!(
@@ -351,6 +375,27 @@ async fn settle(
         send(conn, &statement).await.map_err(|e| invalid(e.why))?;
     }
     Ok(())
+}
+
+/// Gives back the permissions, and says which could not be. The routine's own
+/// character set and `sql_mode` are left first: under them an account name in a
+/// `GRANT` can be read as another one, or past its closing quote.
+async fn regrant(conn: &mut MySqlConnection, grants: &[String]) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if grants.is_empty() {
+        return warnings;
+    }
+    for setting in ["SET NAMES utf8mb4", "SET SESSION sql_mode = ''"] {
+        if let Err(e) = send(conn, setting).await {
+            return grants.iter().map(|g| format!("{g}: {}", e.why)).collect();
+        }
+    }
+    for grant in grants {
+        if let Err(e) = send(conn, grant).await {
+            warnings.push(format!("{grant}: {}", e.why));
+        }
+    }
+    warnings
 }
 
 /// Creates the routine under another name and drops it again, so that a mistake
@@ -498,15 +543,11 @@ async fn replace(
             }
         }
     };
-    let mut warnings = Vec::new();
-    if create.is_ok() || matches!(restore, Some(Ok(()))) {
-        let conn = own.as_mut().unwrap_or(conn);
-        for grant in &prepared.grants {
-            if let Err(e) = send(conn, grant).await {
-                warnings.push(format!("{grant}: {}", e.why));
-            }
-        }
-    }
+    let warnings = if create.is_ok() || matches!(restore, Some(Ok(()))) {
+        regrant(own.as_mut().unwrap_or(conn), &prepared.grants).await
+    } else {
+        Vec::new()
+    };
     let grants = (prepared.grants.clone(), warnings);
     Ok(outcome(saved, create, restore, definition, grants))
 }
