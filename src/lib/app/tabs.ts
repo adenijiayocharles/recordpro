@@ -27,9 +27,9 @@ export function afterDrop(tabs: Tab[], activeKey: string | null, connId: string)
   return { rest, activeKey: rest.length ? rest[rest.length - 1].key : null, activeChanged: true };
 }
 
-/** Closes the table and diagram tabs of a schema that was dropped. */
+/** Closes the table, diagram and routine tabs of a schema that was dropped. */
 export function afterSchemaDrop(tabs: Tab[], activeKey: string | null, connId: string, schema: string) {
-  const gone = tabs.filter((t) => (t.kind === "table" || t.kind === "diagram") && t.connId === connId && t.schema === schema);
+  const gone = tabs.filter((t) => (t.kind === "table" || t.kind === "diagram" || t.kind === "routine") && t.connId === connId && t.schema === schema);
   return afterClose(tabs, activeKey, new Set(gone.map((t) => t.key)));
 }
 

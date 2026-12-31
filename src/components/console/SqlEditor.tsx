@@ -48,6 +48,9 @@ interface Props {
   onRun: (text: string, from: number) => void;
   /** Filled in once the editor exists. */
   handle?: Ref<EditorHandle>;
+  /** For text that is not run as a script, such as a routine: no Execute or Format. */
+  plain?: boolean;
+  readOnly?: boolean;
 }
 
 // MongoDB and Redis never open a SQL editor; their entries only complete the type.
@@ -212,7 +215,7 @@ export interface EditorHandle {
   current: () => { text: string; from: number } | null;
 }
 
-export function SqlEditor({ initialDoc, driver, schema, error, onChange, onCheck, onRun, handle }: Props) {
+export function SqlEditor({ initialDoc, driver, schema, error, onChange, onCheck, onRun, handle, plain = false, readOnly = false }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const language = useRef(new Compartment());
@@ -320,6 +323,7 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onCheck
       timer = setTimeout(() => void live(v, mine), 600);
     };
     formatRef.current = (v) => {
+      if (plain) return true;
       const { from, to } = v.state.selection.main;
       const whole = from === to;
       const [a, b] = whole ? [0, v.state.doc.length] : [from, to];
@@ -338,7 +342,7 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onCheck
     };
     const menuItems = (v: EditorView, selected: boolean, blank: boolean): MenuItem[] => {
     const sel = () => v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to);
-    return [
+    const items: MenuItem[] = [
       { label: selected ? "Execute selection" : "Execute", disabled: blank, hint: blank ? "Write a statement first" : undefined, onSelect: () => runMenuRef.current(v) },
       ...(splitStatements(v.state.doc.toString()).length > 1
         ? [{ label: "Execute all", hint: show(bindingFor("runAll", settingsRef.current.keys)), onSelect: () => runAllRef.current(v) } as MenuItem]
@@ -365,6 +369,9 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onCheck
       { separator: true },
       { label: selected ? "Format selection" : "Format SQL", disabled: blank, onSelect: () => formatRef.current(v) },
     ];
+    if (!plain) return items;
+    // From Cut up to Select all: what a text box offers.
+    return items.slice(items.findIndex((i) => "label" in i && i.label === "Cut"), -2);
   };
     const state = EditorState.create({
       doc: initialDoc,
@@ -386,7 +393,8 @@ export function SqlEditor({ initialDoc, driver, schema, error, onChange, onCheck
         }),
         language.current.of(languageExt),
         syntaxHighlighting(highlight),
-        placeholder(`Write SQL here. ${show(bindingFor("run", settingsRef.current.keys))} runs the statement under the cursor.`),
+        placeholder(plain ? "" : `Write SQL here. ${show(bindingFor("run", settingsRef.current.keys))} runs the statement under the cursor.`),
+        EditorState.readOnly.of(readOnly),
         theme,
         runKey.current.of(editorKeymap(settingsRef.current.keys, runHereRef, runAllRef, formatRef)),
         keymap.of([...closeBracketsKeymap, ...historyKeymap, indentWithTab, ...defaultKeymap]),

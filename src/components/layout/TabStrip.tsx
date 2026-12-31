@@ -13,6 +13,7 @@ const ICONS: Record<Tab["kind"], string> = {
   collection: PATHS.document,
   redis: PATHS.key,
   history: PATHS.history,
+  routine: PATHS.console,
 };
 
 interface Props {

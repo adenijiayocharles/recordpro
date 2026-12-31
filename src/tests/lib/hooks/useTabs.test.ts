@@ -99,3 +99,43 @@ describe("useTabs", () => {
     await expect(answer).resolves.toBe(true);
   });
 });
+
+describe("useTabs with a routine running", () => {
+  const key = "routine:c1/shop/procedure/p";
+  const open = () => {
+    const hook = renderHook(() => useTabs(() => undefined));
+    act(() => hook.result.current.openRoutine(conn, "shop", "procedure", "p"));
+    return hook;
+  };
+
+  it("asks before closing its tab, and stops it on yes", async () => {
+    const { result } = open();
+    const stop = vi.fn(() => Promise.resolve(true));
+    act(() => result.current.setRunning(key, stop));
+    expect(result.current.hasUnsaved()).toBe(true);
+    act(() => result.current.closeTabs([key]));
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.pendingClose).toMatchObject({ running: true, edits: false });
+    expect(stop).not.toHaveBeenCalled();
+    await act(async () => result.current.confirmClose());
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(result.current.tabs).toHaveLength(0);
+  });
+
+  it("closes without asking once it has finished", () => {
+    const { result } = open();
+    act(() => result.current.setRunning(key, () => Promise.resolve()));
+    act(() => result.current.setRunning(key, null));
+    act(() => result.current.closeTabs([key]));
+    expect(result.current.tabs).toHaveLength(0);
+  });
+
+  it("stops it when the routine is dropped", () => {
+    const { result } = open();
+    const stop = vi.fn(() => Promise.resolve());
+    act(() => result.current.setRunning(key, stop));
+    act(() => result.current.routineDropped("c1", "shop", "procedure", "p"));
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(result.current.tabs).toHaveLength(0);
+  });
+});
