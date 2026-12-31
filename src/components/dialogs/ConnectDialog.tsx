@@ -2,7 +2,6 @@ import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { Dialog } from "@/components/dialogs/Dialog";
 import { hasRefusedStartupWord, unqualifiedTables } from "@/lib/db/sql";
 import { useEffect, useRef, useState, useLayoutEffect } from "react";
-import { Icon, PATHS } from "@/components/common/Icon";
 import {
   api,
   blankConfig,
@@ -13,7 +12,7 @@ import {
 } from "@/lib/api";
 import { DRIVER_LABEL } from "@/lib/types";
 import { Button } from "@/components/common/ui";
-import { DRIVER_ICON, DriverIcon } from "@/components/common/driverIcons";
+import { DriverIcon } from "@/components/common/driverIcons";
 import { AdvancedTab } from "@/components/dialogs/connect/AdvancedTab";
 import { PASSWORD_MASK, parseConnectionUrl } from "@/lib/app/connectionUrl";
 import { GeneralTab } from "@/components/dialogs/connect/GeneralTab";
@@ -21,14 +20,12 @@ import { SshTab } from "@/components/dialogs/connect/SshTab";
 import { SslTab } from "@/components/dialogs/connect/SslTab";
 import { TestResult, type Test } from "@/components/dialogs/connect/fields";
 
-const DRIVERS = [
-  { id: "mysql", name: "MySQL", sub: "Relational", ...DRIVER_ICON.mysql },
-  { id: "postgres", name: "PostgreSQL", sub: "Relational", ...DRIVER_ICON.postgres },
-  { id: "sqlite", name: "SQLite", sub: "Embedded file", ...DRIVER_ICON.sqlite },
-  { id: "mssql", name: "SQL Server", sub: "Relational", path: PATHS.table, color: "var(--k-f7768e)" },
-  { id: "clickhouse", name: "ClickHouse", sub: "Columnar", path: PATHS.columnar, color: "var(--k-e0af68)" },
-  { id: "mongodb", name: "MongoDB", sub: "Document", ...DRIVER_ICON.mongodb },
-  { id: "redis", name: "Redis", sub: "Key-value", ...DRIVER_ICON.redis },
+const DRIVERS: { id: Driver; name: string; sub: string }[] = [
+  { id: "mysql", name: "MySQL", sub: "Relational" },
+  { id: "postgres", name: "PostgreSQL", sub: "Relational" },
+  { id: "sqlite", name: "SQLite", sub: "Embedded file" },
+  { id: "mongodb", name: "MongoDB", sub: "Document" },
+  { id: "redis", name: "Redis", sub: "Key-value" },
 ];
 
 type TabId = "general" | "ssh" | "ssl" | "advanced";
@@ -255,7 +252,6 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
           <div className="drivers">
             <span className="section-label">Driver</span>
             {DRIVERS.map((d) => {
-              const supported = d.id === "sqlite" || d.id === "postgres" || d.id === "mysql" || d.id === "mongodb" || d.id === "redis";
               const current = d.id === cfg.driver;
               const locked = !!editing && !current;
               return (
@@ -264,14 +260,14 @@ export function ConnectDialog({ editing, connected, onClose, onSave }: Props) {
                   type="button"
                   className={"driver" + (current ? " active" : "")}
                   aria-pressed={current}
-                  disabled={!supported || locked}
-                  title={!supported ? "Not available yet" : locked ? "A saved data source keeps its driver" : undefined}
-                  onClick={() => supported && pickDriver(d.id as Driver)}
+                  disabled={locked}
+                  title={locked ? "A saved data source keeps its driver" : undefined}
+                  onClick={() => pickDriver(d.id)}
                 >
-                  {d.id in DRIVER_ICON ? <DriverIcon driver={d.id as Driver} size={18} /> : <Icon d={d.path} size={18} color={d.color} />}
+                  <DriverIcon driver={d.id} size={18} />
                   <span className="driver-text">
                     <span>{d.name}</span>
-                    <span className="driver-sub">{supported ? d.sub : "Not available yet"}</span>
+                    <span className="driver-sub">{d.sub}</span>
                   </span>
                 </button>
               );

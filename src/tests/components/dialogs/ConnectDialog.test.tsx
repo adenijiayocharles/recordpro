@@ -24,6 +24,15 @@ const noop = () => undefined;
 const saveStub = () => Promise.resolve({ id: "x", error: null });
 
 describe("ConnectDialog", () => {
+  it("offers only the databases that can be connected", () => {
+    render(<ConnectDialog editing={null} connected={false} onClose={noop} onSave={saveStub} />);
+    for (const name of ["MySQL", "PostgreSQL", "SQLite", "MongoDB", "Redis"]) {
+      expect(screen.getByRole("button", { name: new RegExp(`^${name}`) })).toBeTruthy();
+    }
+    expect(screen.queryByText("SQL Server")).toBeNull();
+    expect(screen.queryByText("ClickHouse")).toBeNull();
+  });
+
   it("shows the General fields for a server and switches to the other tabs", async () => {
     render(<ConnectDialog editing={null} connected={false} onClose={noop} onSave={saveStub} />);
     expect(screen.getByRole("dialog", { name: "New data source" })).toBeTruthy();
