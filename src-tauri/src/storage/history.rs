@@ -176,6 +176,8 @@ pub struct HistoryEntry {
     /// Milliseconds since the Unix epoch.
     pub ts_ms: i64,
     pub connection: String,
+    /// The assistant that ran it; none when the user did.
+    pub client: Option<String>,
     /// The data source it ran on; none for entries from before this was recorded.
     pub connection_id: Option<String>,
     pub database: String,
@@ -198,6 +200,8 @@ pub struct NewEntry<'a> {
     pub duration_ms: u64,
     pub rows: Option<u64>,
     pub message: Option<&'a str>,
+    /// The assistant that ran it; `None` when the user did.
+    pub client: Option<&'a str>,
 }
 
 pub struct History {
@@ -280,6 +284,16 @@ impl History {
                 .execute(&pool)
                 .await?;
         }
+        let has_client: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('history') WHERE name = 'client'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        if has_client == 0 {
+            sqlx::query("ALTER TABLE history ADD COLUMN client TEXT")
+                .execute(&pool)
+                .await?;
+        }
         sqlx::query("CREATE INDEX IF NOT EXISTS history_ts ON history (ts_ms)")
             .execute(&pool)
             .await?;
@@ -311,8 +325,8 @@ impl History {
     pub async fn add_at(&self, e: NewEntry<'_>, ts_ms: i64) -> AppResult<()> {
         let (sql, message) = kept(e.sql, e.message);
         sqlx::query(
-            "INSERT INTO history (ts_ms, connection, database, sql, status, duration_ms, rows, message, connection_id) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO history (ts_ms, connection, database, sql, status, duration_ms, rows, message, connection_id, client) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )
         .bind(ts_ms)
         .bind(e.connection)
@@ -323,6 +337,7 @@ impl History {
         .bind(e.rows.map(|r| r as i64))
         .bind(message)
         .bind(e.connection_id)
+        .bind(e.client)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -339,7 +354,7 @@ impl History {
             )
         });
         let rows = sqlx::query(
-            "SELECT id, ts_ms, connection, database, sql, status, duration_ms, rows, message, connection_id FROM history \
+            "SELECT id, ts_ms, connection, database, sql, status, duration_ms, rows, message, connection_id, client FROM history \
              WHERE (?1 IS NULL OR sql LIKE ?1 ESCAPE '\\') ORDER BY ts_ms DESC, id DESC LIMIT ?2",
         )
         .bind(pattern)
@@ -359,6 +374,7 @@ impl History {
                     rows: r.try_get("rows")?,
                     message: r.try_get("message")?,
                     connection_id: r.try_get("connection_id")?,
+                    client: r.try_get("client")?,
                 })
             })
             .collect()

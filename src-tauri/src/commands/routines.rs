@@ -178,6 +178,7 @@ pub async fn run_routine(
                 duration_ms: started.elapsed().as_millis() as u64,
                 rows: Some(rows),
                 message,
+                client: None,
             })
             .await;
     }

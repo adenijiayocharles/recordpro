@@ -389,3 +389,38 @@ fn a_where_that_is_always_true_does_not_count() {
         assert_eq!(asks(sql), [false; 3], "{sql}");
     }
 }
+
+#[test]
+fn a_bare_carriage_return_cannot_hide_the_statement_behind_a_comment() {
+    // PostgreSQL ends a `--` comment at a carriage return; reading on to the
+    // next line would take the wrong first word.
+    for sql in [
+        "--\rCOPY (SELECT 1) TO PROGRAM 'true --\nSELECT 1'",
+        "SELECT 1 --\rx",
+        "--\rDELETE FROM t",
+    ] {
+        assert!(read_only_violation(sql).is_some(), "{sql:?}");
+    }
+    assert_eq!(read_only_violation("-- note\r\nSELECT 1\r\n"), None);
+}
+
+#[test]
+fn functions_that_run_text_as_sql_are_refused() {
+    for sql in [
+        "SELECT * FROM ts_stat('select ' || 'to_tsvector(1)')",
+        "SELECT ts_rewrite('a'::tsquery, 'select 1')",
+    ] {
+        assert!(read_only_violation(sql).is_some(), "{sql}");
+    }
+}
+
+#[test]
+fn functions_that_hold_server_resources_are_refused() {
+    for sql in [
+        "SELECT pg_copy_logical_replication_slot('a', 'b')",
+        "SELECT pg_backup_start('x')",
+        "SELECT pg_stat_reset()",
+    ] {
+        assert!(read_only_violation(sql).is_some(), "{sql}");
+    }
+}

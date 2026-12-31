@@ -70,6 +70,19 @@ impl Default for SshConfig {
     }
 }
 
+/// What an AI assistant connected through `--mcp` may do with a data source.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AiAccess {
+    /// Not even listed to the assistant.
+    #[default]
+    Off,
+    /// The schema is read freely; each query waits for the user.
+    Ask,
+    /// Read-only queries run without asking.
+    Allow,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AdvancedConfig {
@@ -97,6 +110,7 @@ pub struct AdvancedConfig {
     pub auth_source: String,
     /// Keep what is run on this data source in the query history.
     pub record_history: bool,
+    pub ai_access: AiAccess,
 }
 
 impl Default for AdvancedConfig {
@@ -115,6 +129,7 @@ impl Default for AdvancedConfig {
             allow_insecure: false,
             auth_source: String::new(),
             record_history: true,
+            ai_access: AiAccess::Off,
         }
     }
 }
@@ -158,6 +173,18 @@ impl ConnectionConfig {
             ssl: SslConfig::default(),
             ssh: SshConfig::default(),
             advanced: AdvancedConfig::default(),
+        }
+    }
+
+    /// The AI access that applies, whatever the file says: only SQL databases
+    /// have it, and a production source is never queried without asking.
+    pub fn effective_ai_access(&self) -> AiAccess {
+        match self.driver {
+            Driver::Mongodb | Driver::Redis => AiAccess::Off,
+            _ if self.advanced.production && self.advanced.ai_access == AiAccess::Allow => {
+                AiAccess::Ask
+            }
+            _ => self.advanced.ai_access,
         }
     }
 

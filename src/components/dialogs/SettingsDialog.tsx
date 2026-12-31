@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { AiSettings } from "@/components/dialogs/AiSettings";
 import { Dialog } from "@/components/dialogs/Dialog";
 import { ACTIONS, FIXED, bindingFor, bindingFromEvent, conflict, show, type ActionId } from "@/lib/app/keymap";
 import { ACCENTS, DEFAULTS, ZOOMS, getSettings, saveSettings, useSettings, type Settings } from "@/lib/app/settings";
@@ -8,13 +9,14 @@ import { appVersion, updater, useUpdate } from "@/lib/app/updater";
 import { isWindows } from "@/lib/app/platform";
 import { useFlash } from "@/lib/hooks/useFlash";
 
-type Section = "appearance" | "editor" | "data" | "keymap" | "queries" | "updates" | "drivers";
+type Section = "appearance" | "editor" | "data" | "keymap" | "queries" | "ai" | "updates" | "drivers";
 const SECTIONS: { id: Section; label: string }[] = [
   { id: "appearance", label: "Appearance" },
   { id: "editor", label: "Editor" },
   { id: "data", label: "Data views" },
   { id: "keymap", label: "Keymap" },
   { id: "queries", label: "Queries and history" },
+  { id: "ai", label: "AI access" },
   { id: "updates", label: "Updates" },
   { id: "drivers", label: "Drivers" },
 ];
@@ -316,6 +318,7 @@ export function SettingsDialog({ onClose, onInstall, section: first }: { onClose
                 <p className="set-foot">Statements that change data without a WHERE clause, and DROP or TRUNCATE, always ask first. That cannot be turned off.</p>
               </>
             )}
+            {section === "ai" && <AiSettings />}
             {section === "updates" && (
               <>
                 <h2>Updates</h2>
