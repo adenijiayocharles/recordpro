@@ -165,22 +165,43 @@ async fn single(conn: &mut MySqlConnection, sql: &'static str) -> AppResult<Stri
 }
 
 /// The account's name as it is. MySQL 8 keeps a non-ASCII one in `procs_priv`
-/// with its UTF-8 bytes read as latin1, and a `GRANT` to that names nobody.
-async fn account_name(pool: &MySqlPool, stored: String, host: &str) -> String {
+/// with its UTF-8 bytes read as latin1, and a `GRANT` to that names nobody. When
+/// accounts exist under both readings, neither is guessed.
+async fn account_name(pool: &MySqlPool, stored: String, host: &str) -> AppResult<String> {
     if stored.is_ascii() {
-        return stored;
+        return Ok(stored);
     }
-    let real = sqlx::query(
-        "SELECT CAST(User AS CHAR) FROM mysql.user \
-         WHERE CONVERT(CAST(User AS BINARY) USING latin1) = ? AND Host = ?",
+    let rows = sqlx::query(
+        "SELECT CAST(User AS CHAR) FROM mysql.user WHERE Host = ? AND \
+         (CAST(User AS BINARY) = CAST(? AS BINARY) OR \
+         CAST(CONVERT(CONVERT(CAST(User AS BINARY) USING latin1) USING utf8mb4) AS BINARY) = CAST(? AS BINARY))",
     )
-    .bind(&stored)
     .bind(host)
-    .fetch_optional(pool)
+    .bind(&stored)
+    .bind(&stored)
+    .fetch_all(pool)
     .await;
-    match real {
-        Ok(Some(row)) => text(&row, 0).ok().flatten().unwrap_or(stored),
-        _ => stored,
+    // A user who may not read the accounts is left with the name as stored.
+    let Ok(rows) = rows else {
+        return Ok(stored);
+    };
+    match rows.as_slice() {
+        [] => Ok(stored),
+        [row] => Ok(text(row, 0)?.unwrap_or(stored)),
+        _ => Err(invalid(format!(
+            "A permission is held by {stored}, which could be either of two accounts"
+        ))),
+    }
+}
+
+/// The account of one permission, as a `GRANT` names it. MariaDB keeps a role
+/// with no host, and is granted by name alone.
+fn grantee(user: &str, host: &str, mariadb: bool) -> String {
+    let user = literal(Driver::Mysql, user);
+    if mariadb && host.is_empty() {
+        user
+    } else {
+        format!("{user}@{}", literal(Driver::Mysql, host))
     }
 }
 
@@ -200,6 +221,8 @@ pub(super) async fn grants(
     .bind(kind.sql())
     .fetch_all(pool)
     .await?;
+    let version = sqlx::raw_sql("SELECT VERSION()").fetch_one(pool).await?;
+    let mariadb = text(&version, 0)?.unwrap_or_default().contains("MariaDB");
     let mut out = Vec::new();
     for r in &rows {
         let held = text(r, 2)?.unwrap_or_default().to_uppercase();
@@ -213,9 +236,9 @@ pub(super) async fn grants(
             continue;
         }
         let host = text(r, 1)?.unwrap_or_default();
-        let user = account_name(pool, text(r, 0)?.unwrap_or_default(), &host).await;
+        let user = account_name(pool, text(r, 0)?.unwrap_or_default(), &host).await?;
         out.push(format!(
-            "GRANT {} ON {} {} TO {}@{}{}",
+            "GRANT {} ON {} {} TO {}{}",
             if privileges.is_empty() {
                 "USAGE".to_string()
             } else {
@@ -223,8 +246,7 @@ pub(super) async fn grants(
             },
             kind.sql(),
             qualified(schema, name),
-            literal(Driver::Mysql, &user),
-            literal(Driver::Mysql, &host),
+            grantee(&user, &host, mariadb),
             if option { " WITH GRANT OPTION" } else { "" },
         ));
     }
@@ -377,6 +399,21 @@ async fn settle(
     Ok(())
 }
 
+/// The `sql_mode` that permissions are given back under. Where a `GRANT` to a
+/// missing account would create it, the mode that stops that is kept. MySQL 8
+/// never does, and no longer has the mode.
+fn grant_mode(version: &str) -> &'static str {
+    let major = version
+        .split('.')
+        .next()
+        .and_then(|n| n.parse::<u32>().ok());
+    if version.contains("MariaDB") || major.is_some_and(|n| n < 8) {
+        "NO_AUTO_CREATE_USER"
+    } else {
+        ""
+    }
+}
+
 /// Gives back the permissions, and says which could not be. The routine's own
 /// character set and `sql_mode` are left first: under them an account name in a
 /// `GRANT` can be read as another one, or past its closing quote.
@@ -385,9 +422,15 @@ async fn regrant(conn: &mut MySqlConnection, grants: &[String]) -> Vec<String> {
     if grants.is_empty() {
         return warnings;
     }
-    for setting in ["SET NAMES utf8mb4", "SET SESSION sql_mode = ''"] {
+    let unset = |why: &str| grants.iter().map(|g| format!("{g}: {why}")).collect();
+    let version = match single(conn, "SELECT VERSION()").await {
+        Ok(version) => version,
+        Err(e) => return unset(&e.to_string()),
+    };
+    let mode = format!("SET SESSION sql_mode = '{}'", grant_mode(&version));
+    for setting in ["SET NAMES utf8mb4", mode.as_str()] {
         if let Err(e) = send(conn, setting).await {
-            return grants.iter().map(|g| format!("{g}: {}", e.why)).collect();
+            return unset(&e.why);
         }
     }
     for grant in grants {
@@ -582,7 +625,7 @@ pub async fn save(
     let prepared = prepare(conn, pool, schema, sql, original).await?;
     if prepared.grants_unknown && !accept_grant_loss {
         return Err(invalid(
-            "This user cannot see the permissions granted on the routine, so saving may remove them. Accept that to save",
+            "The permissions granted on the routine cannot be read, so saving may remove them. Accept that to save",
         ));
     }
     let settings = prepared.current.as_ref().or(original);

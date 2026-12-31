@@ -29,7 +29,7 @@ export function SaveRoutineDialog({ plan, busy, onSave, onClose }: Props) {
         {plan.grants_unknown && (
           <label className="check">
             <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />
-            I cannot see the permissions granted on this routine, and they may be removed
+            The permissions granted on this routine cannot be read, and may be removed
           </label>
         )}
       </div>

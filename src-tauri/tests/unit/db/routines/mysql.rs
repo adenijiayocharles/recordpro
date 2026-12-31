@@ -404,6 +404,59 @@ async fn live_grants_to_an_account_with_a_non_ascii_name_are_kept() {
     save_keeps_the_grant(&pool, &db, "rp_name", "SET NAMES utf8mb4", "rp_\u{e9}").await;
 }
 
+// Without that mode, MariaDB and MySQL 5.7 create a missing account, with no password.
+#[test]
+fn permissions_are_given_back_without_creating_accounts() {
+    assert_eq!(grant_mode("5.7.44-log"), "NO_AUTO_CREATE_USER");
+    assert_eq!(
+        grant_mode("10.11.6-MariaDB-0+deb12u1"),
+        "NO_AUTO_CREATE_USER"
+    );
+    // MySQL 8 never creates one, and refuses the name of the mode.
+    assert_eq!(grant_mode("8.4.3"), "");
+    assert_eq!(grant_mode("9.1.0"), "");
+}
+
+#[test]
+fn a_mariadb_role_is_granted_by_its_name_alone() {
+    assert_eq!(grantee("readers", "", true), "'readers'");
+    assert_eq!(grantee("ann", "%", true), "'ann'@'%'");
+    assert_eq!(grantee("ann", "", false), "'ann'@''");
+}
+
+#[tokio::test]
+async fn live_a_name_that_could_be_two_accounts_is_not_guessed() {
+    let Some((pool, db)) = live().await else {
+        return;
+    };
+    // The second name is how the server keeps the first one.
+    let (first, second) = ("rp_\u{e9}", "rp_\u{c3}\u{a9}");
+    for account in [first, second] {
+        let account = literal(Driver::Mysql, account);
+        run(&pool, &format!("DROP USER IF EXISTS {account}")).await;
+        run(
+            &pool,
+            &format!("CREATE USER {account} IDENTIFIED BY 'rp-grantee-1'"),
+        )
+        .await;
+    }
+    let account = literal(Driver::Mysql, first);
+    run(
+        &pool,
+        &format!("GRANT EXECUTE ON PROCEDURE `{db}`.rp_read TO {account}"),
+    )
+    .await;
+    let read = grants(&pool, &db, "rp_read", RoutineKind::Procedure).await;
+    assert!(read.is_err(), "{read:?}");
+    for account in [first, second] {
+        run(
+            &pool,
+            &format!("DROP USER {}", literal(Driver::Mysql, account)),
+        )
+        .await;
+    }
+}
+
 #[tokio::test]
 async fn live_grants_are_not_read_in_the_routines_character_set() {
     let Some((pool, db)) = live().await else {
